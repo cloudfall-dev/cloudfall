@@ -108,10 +108,12 @@ Because a series lasts nine months, moving to the next one is part of the kind:
 - before the first node stops, the role enables every stable feature flag, which RabbitMQ
   requires of a cluster that is about to run two versions; after the last node it enables
   the flags the new version brings
-- before a node stops, the cluster must have no alarm, and stopping that node must leave
-  every quorum queue with its majority (`rabbitmq-diagnostics
-  check_if_node_is_quorum_critical`). After it starts, the role waits until the node is
-  healthy (below) before it moves on. With one node the change is a short stop of the service
+- before a node stops, the cluster must have no alarm, the role waits until stopping that
+  node leaves every quorum queue with its majority (`rabbitmq-upgrade
+  await_online_quorum_plus_one`), and then moves the node's clients and queue leaders to
+  the others (`rabbitmq-upgrade drain`). After it starts, the role takes it out of
+  maintenance (`rabbitmq-upgrade revive`) and waits until the node is healthy (below)
+  before it moves on. With one node the change is a short stop of the service
 - an older `version` than the installed one, and a series that is not the installed one or
   the next accepted one, are refused by the role before anything changes. RabbitMQ does not
   support downgrades
