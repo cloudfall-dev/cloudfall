@@ -1,6 +1,6 @@
 # S-011: Host requirements, satisfied by Cloudfall
 
-status: approved
+status: built
 serves: G-1, G-3
 
 ## Problem
@@ -148,11 +148,74 @@ requirement type is a new provider, not new code in every role. v1 ships these b
 
 ## Issues
 
+Feature issue cloudfall-dev/cloudfall#213. The spec was built in slices without build issues,
+by cloudfall-dev/cloudfall#203, #204, #205, #208, #210, #211, #212, #215, #234 and #238, with
+volumes through S-014 (#248, #249, #253), and proven live in #262; the build issue below closes
+it out.
+
+- cloudfall-dev/cloudfall#653: S-011-1, S-011-2, S-011-3, S-011-4, S-011-5, S-011-6, S-011-7, S-011-8, S-011-9, S-011-10
+
 ## Verification
 
 Proving run on two Debian 13 hosts, 2026-11-13 (`docs/proving-runs/2026-11-13-hetzner-s011.md`):
-S-011-1, S-011-2, S-011-4, S-011-5, S-011-6 and S-011-9 held live, and S-011-7 for volumes and
-certificates; S-011-3, S-011-8 and S-011-10 rest on unit tests. Landed, slice by slice:
+S-011-1, S-011-2, S-011-4, S-011-5, S-011-6 and S-011-9 held live, and S-011-7 for volumes;
+S-011-3, S-011-8, S-011-10 and S-011-7 for ports and expiring certificates rest on unit tests.
+Per criterion:
+
+- S-011-1: held live, the proving run's project validated; `test_s011_1_a_single_host_stack_with_a_pool_validates`
+  runs `config validate` on the examples cut to one server as backend and only collector,
+  `migration.mode: none` and one storage pool, exit 0
+- S-011-2: held live, the plan listed every requirement per server, `grafana-admin-password` as
+  `will-create` and the SMTP password as `needs-input`;
+  `test_s011_2_the_plan_lists_each_requirement_with_its_state` on the S-011-1 project. The plan
+  reads the project only, so a secret has its state there and a host-side type (volume,
+  certificate, package, DNS name) says `unchecked`; `logging deploy --yes` then reports each
+  certificate as `will-create` and each volume as `create`
+- S-011-3: unit tests only, `test_s011_3_the_plan_off_a_terminal_names_the_input_and_its_command`:
+  `logging deploy --yes` off a terminal exits 4, `error.context.code` `INPUT_REQUIRED`,
+  `error.context.missing` names `smtp-password-operations-email`, and `error.suggestion` names
+  `cloudfall secrets input`; not exercised live
+- S-011-4: held live, every provider met its requirement on a fresh Debian 13 host with no step
+  by hand, Loki and Prometheus on their own LVs with `RequiresMountsFor`, logs and metrics from
+  both hosts reached the backend; on the controller, `test_the_deploy_generates_stages_and_removes_each_secret`
+  and `test_s014_4_missing_volumes_are_created_linear_on_primary`
+- S-011-5: held live, the second deploy kept both volumes, found all three certificates `met`,
+  generated nothing and restarted no unit; `test_the_role_delivers_a_missing_file_and_keeps_an_existing_one`
+  and `test_the_role_pins_the_name_once_and_keeps_other_lines` (`changed=0` on the second run),
+  `test_the_state_of_a_held_certificate` and `test_s014_5_an_existing_volume_is_kept_grown_but_never_shrunk`
+- S-011-6: held live, nftables admitted tcp/3101 only from the collector's IPv4 and IPv6
+  network, `openssl verify` passed every certificate against the project CA, and no key left
+  its host; `test_the_gateway_opens_to_the_remote_collector_networks`,
+  `test_a_signed_certificate_carries_only_what_the_requirement_grants` and
+  `test_hosts_make_their_own_keys_and_hand_over_requests_only`
+- S-011-7: volumes held live, `volume.loki` drift once its LV was unmounted
+  (`test_s014_8_unmounted_without_a_mapper_path_is_drift`); a removed gateway rule and a
+  certificate within 30 days of expiry rest on observation fixtures,
+  `test_a_removed_gateway_rule_is_drift`, `test_a_certificate_within_30_days_of_expiry_is_drift`
+  and `test_the_state_of_a_held_certificate`
+- S-011-8: unit tests only. A port taken by another workload:
+  `test_s011_8_a_gateway_port_another_service_takes_is_refused` (`logging_gateway_port_taken`,
+  a `Service` on the backend listening on the gateway port) and
+  `test_a_collector_with_no_ip_is_refused_behind_a_firewall`
+  (`logging_gateway_collector_unaddressed`). A pool that cannot hold a volume:
+  `config validate` refuses a volume with no pool or an unknown one
+  (`test_s014_2_a_backend_baseline_without_pools_is_refused`,
+  `test_s014_2_an_unknown_pool_is_refused`); free space is the host's to know, so a pool with
+  too few free extents is refused on the host before any change (S-014-7,
+  `test_s014_7_too_little_free_space_is_refused`), not by `config validate`
+- S-011-9: held live, answers named keys and SHA-256 only; `test_s011_9_secret_values_stay_in_the_store`
+  (no value in any answer, the rendered inventory or any project file outside `secrets/`, and
+  the SHA-256 of each value in the answers) and `test_the_role_delivers_a_missing_file_and_keeps_an_existing_one`
+  (no value in the playbook output)
+- S-011-10: unit tests only. A file already on the host is kept
+  (`test_the_role_delivers_a_missing_file_and_keeps_an_existing_one`), so is a host key
+  (`test_hosts_make_their_own_keys_and_hand_over_requests_only`), and a certificate the operator's
+  own CA or the project CA signed is `foreign` or `met` and staged for no copy
+  (`test_s011_10_a_hand_provided_certificate_is_kept`). An `input` secret the host already holds
+  still needs a value in the store before `logging deploy --yes` runs, which the role then does
+  not copy over the file
+
+Landed, slice by slice:
 
 - `migration.mode: none` (cloudfall-dev/cloudfall#203), part of S-011-1
 - `cloudfall requirements show`: the requirements every declared `LoggingStack` places on its

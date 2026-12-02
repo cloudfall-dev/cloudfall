@@ -118,6 +118,7 @@ def test_a_half_stored_ca_is_refused(tmp_path: Path) -> None:
     assert error.value.code == ERROR_CA_INVALID
 
 
+# proves: S-011-6
 def test_a_signed_certificate_carries_only_what_the_requirement_grants(
     tmp_path: Path,
 ) -> None:
@@ -153,6 +154,7 @@ def test_a_request_that_is_not_a_csr_is_refused(tmp_path: Path) -> None:
     assert error.value.code == ERROR_CSR_INVALID
 
 
+# proves: S-011-5, S-011-7
 def test_the_state_of_a_held_certificate(tmp_path: Path) -> None:
     ca, _ = load_or_create_ca(_store(tmp_path), PRODUCTION, NOW)
     other_ca, _ = load_or_create_ca(_store(tmp_path / "other"), PRODUCTION, NOW)
