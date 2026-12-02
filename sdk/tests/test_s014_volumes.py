@@ -269,6 +269,7 @@ def test_s014_7_a_by_id_path_on_a_device_outside_the_group_is_refused(
     assert f"physical volume {BY_ID_PRIMARY} ({PRIMARY}) is not in vg_data" in reason
 
 
+# proves: S-011-4
 def test_s014_4_missing_volumes_are_created_linear_on_primary() -> None:
     servers = _servers()
     planned = plan_volumes(servers, {"h1": normalize_report(_raw())})  # type: ignore[arg-type]
@@ -289,6 +290,7 @@ def test_s014_4_missing_volumes_are_created_linear_on_primary() -> None:
     }
 
 
+# proves: S-011-5
 def test_s014_5_an_existing_volume_is_kept_grown_but_never_shrunk() -> None:
     raw = _raw(
         lvs=[_linear("lv_loki", 10 * GIB), _linear("lv_prometheus", 4 * GIB)],
@@ -659,6 +661,7 @@ def test_s014_8_a_by_id_pool_on_another_or_no_device_is_drift(
     assert _volume_check(tmp_path, _resolved(resolved), project)[0] == "drift"
 
 
+# proves: S-011-7
 def test_s014_8_unmounted_without_a_mapper_path_is_drift(tmp_path: Path) -> None:
     """Q-1: a missing ``lv_dm_path`` must not let an unmounted LV match None."""
 
