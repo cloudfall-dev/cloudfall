@@ -82,10 +82,12 @@ def test_volume_group_names_refuse_dot_names(name: str) -> None:
         VolumeGroupName(name)
 
 
+# proves: S-011-8
 def test_s014_2_a_backend_baseline_without_pools_is_refused(tmp_path: Path) -> None:
     assert _code(_project(tmp_path, "")) == "volume_requirement_pool_missing"
 
 
+# proves: S-011-8
 def test_s014_2_an_unknown_pool_is_refused(tmp_path: Path) -> None:
     project = _project(
         tmp_path,
