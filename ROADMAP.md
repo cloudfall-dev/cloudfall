@@ -351,7 +351,9 @@ against a Cloudfall project first and re-rooted in M16.
 - **Operations catalog** — an `Operation` resource that registers an
   existing playbook with typed inputs, a risk level (`read`, `mutating`,
   `destructive`), a target scope, preconditions and a verify playbook; the
-  existing engine roles ship as a starter catalog
+  existing engine roles ship as a starter catalog. Preconditions are
+  declared and shown to the agent in the tool description, not checked,
+  until health on a team's repository exists (#618)
 - **Risk as MCP annotations** — the MCP tool list is generated from the
   catalog, with `readOnlyHint` and `destructiveHint` set from the risk
   level, so any client gates on it without Cloudfall's help
@@ -368,9 +370,10 @@ against a Cloudfall project first and re-rooted in M16.
 
 Exit: an agent drives a declared mutating operation through the MCP server
 on a proving host, the client gates it from the annotation alone, the run
-is refused until its precondition holds, and afterwards `cloudfall why`
-returns the audit entry with snapshot, diff, approver and verify result
-without any human having written a note.
+is refused until its precondition holds (not built: preconditions are not
+checked until health on a repository exists, #618), and afterwards
+`cloudfall why` returns the audit entry with snapshot, diff, approver and
+verify result without any human having written a note.
 
 ## M16 — Brownfield: the team's Ansible as the config
 

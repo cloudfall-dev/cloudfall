@@ -290,8 +290,11 @@ def operation_tool_description(operation: Operation) -> str:
         )
         lines.append(f"Inputs: {declared}.")
     if operation.preconditions:
+        # Nothing checks a precondition yet: health on a team's repository
+        # does not exist (#618), so the agent is told to confirm it (#659).
         lines.append(
-            "Preconditions: "
+            "Preconditions (declared, not checked yet: confirm they hold "
+            "yourself before a person approves the run): "
             + ", ".join(condition.value for condition in operation.preconditions)
             + "."
         )
