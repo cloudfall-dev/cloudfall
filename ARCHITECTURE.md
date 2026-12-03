@@ -286,13 +286,22 @@ Operating servers is the same evidence discipline running continuously:
   explicit confirmation regardless of autonomy level
 - **Record** — receipts are the audit log: schema-validated, written under
   the project's committed `record/` (decision records under `decisions/`),
-  one per decision or operation, holding the evidence,
-  the action, the approver and the outcome. "Why did the agent do that" is
-  answered from the record, not from the agent's memory
+  holding the evidence, the action, the approver and the outcome. A catalog
+  operation's call writes a decision record, an operator proposal writes a
+  proposal receipt, and a gated MCP call in a project writes an agent record
+  or proposal to the same store (S-018); each deploy, backup and drill writes
+  its own receipts, the deployment receipt one file per component. "Why did
+  the agent do that" is answered from the record by `cloudfall why`, not from
+  the agent's memory. Not recorded yet: a command typed at the CLI and
+  `backup run` write their receipts but no record entry of their own
+  (S-018-18), and a person's rejection of a proposal leaves no entry
 - **Verify** — a run is not an outcome. Deploys are gated on health, backups
   on a timer-driven restore drill, migrations on row counts, audits on
-  observed drift. The brownfield design generalises this into a verify step
-  declared on every operation
+  observed drift, and a gated MCP run ends `verified` only when its tool's
+  own check passed (S-018). On a team's repository the catalog requires a
+  verify playbook on every mutating or destructive operation, run after the
+  approved playbook; on a read operation it is optional. A catalog operation's
+  preconditions are shown to the agent but not checked yet (#659)
 
 ## Direction: the team's Ansible as the config
 
