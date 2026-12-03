@@ -7,6 +7,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from cloudfall.agent_server import operation_tool_description
 from cloudfall.catalog import (
     InputType,
     Precondition,
@@ -87,6 +88,25 @@ def test_an_operation_carries_its_risk_targets_and_verify_step(
     assert deploy.verify.playbook == Path("playbooks/health.yml")
     assert deploy.preconditions == (Precondition.HEALTH_OK,)
     assert deploy.description == "Deploy one component release"
+
+
+def test_a_declared_precondition_is_described_as_not_checked(
+    tmp_path: Path,
+) -> None:
+    """Nothing checks a precondition yet (#659), so the agent must not assume it."""
+    catalog = load_catalog(_repository(tmp_path), SCHEMAS)
+
+    description = operation_tool_description(
+        catalog.get(ResourceId.from_boundary("deploy"))
+    )
+
+    assert (
+        "Preconditions (declared, not checked yet: confirm they hold yourself "
+        "before a person approves the run): health:ok."
+    ) in description.splitlines()
+    assert "Preconditions" not in operation_tool_description(
+        catalog.get(ResourceId.from_boundary("facts"))
+    )
 
 
 def test_an_input_is_a_type_name_or_a_described_object(tmp_path: Path) -> None:
