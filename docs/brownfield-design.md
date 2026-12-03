@@ -225,8 +225,11 @@ hosts and a library of verify steps is the product.
 
 Status: built (0.4.0). Operations are declared in `operations/` and read by
 `cloudfall operations list|show`; each risk level is exported as MCP tool
-annotations, and the verify playbook runs after an approved run. Cloudfall's
-own roles are not packaged as starter operations yet (part 7).
+annotations, and the verify playbook runs after an approved run.
+Preconditions are declared and shown to the agent in the tool description,
+not checked: a call previews and an approved run goes ahead whatever their
+state, until health on a team's repository exists (#618). Cloudfall's own
+roles are not packaged as starter operations yet (part 7).
 
 Every playbook or role the team already runs becomes an operation:
 
