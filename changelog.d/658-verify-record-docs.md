@@ -1,0 +1,3 @@
+### Fixed
+
+- Docs said there was no declared verify step and no query of the record, and read as if every decision and operation had its own record entry and verify step: `docs/fleet-goals.md` (requirements 12 and 13) and `ARCHITECTURE.md` (**Record**, **Verify**) now say that the catalog requires `verify` on a mutating or destructive operation, that a gated MCP call writes its record (S-018) and that `cloudfall why` answers from the record, and that a command typed at the CLI and `backup run` write no record entry of their own, a person's rejection of a proposal is not recorded, and a catalog operation's preconditions are not checked (#658)
