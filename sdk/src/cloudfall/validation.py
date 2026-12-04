@@ -654,7 +654,8 @@ class StateValidator:
             spec = _required_mapping(document.content, "spec", document.source)
             _REFERENCE_VALIDATORS[document.key.kind](document, spec, index)
         _validate_logging_uniqueness(documents)
-        _validate_service_uniqueness(documents)
+        listeners = _validate_service_uniqueness(documents)
+        _validate_logging_gateway_ports(documents, listeners)
         _validate_elasticsearch_files(documents, project_directory)
         _validate_mariadb_project(documents, project_directory)
 
@@ -2089,7 +2090,10 @@ def _validate_elasticsearch_existing_cluster(
             ) from error
 
 
-def _validate_service_uniqueness(documents: Sequence[ResourceDocument]) -> None:
+def _validate_service_uniqueness(
+    documents: Sequence[ResourceDocument],
+) -> dict[tuple[ResourceId, int], ResourceDocument]:
+    """Refuse two services on one server's port; return each service listener."""
     placements: dict[tuple[ResourceId, str], ResourceDocument] = {}
     ports: dict[tuple[ResourceId, int], ResourceDocument] = {}
     nodes_taken: dict[ResourceId, ResourceDocument] = {}
@@ -2153,6 +2157,48 @@ def _validate_service_uniqueness(documents: Sequence[ResourceDocument]) -> None:
             )
             raise ConfigValidationError(issue)
         ports[listener] = document
+    return ports
+
+
+def _validate_logging_gateway_ports(
+    documents: Sequence[ResourceDocument],
+    listeners: Mapping[tuple[ResourceId, int], ResourceDocument],
+) -> None:
+    """Refuse a gateway port a service already listens on at the backend (S-011-8).
+
+    The gateway's port requirement opens that port on the backend, so no
+    provider can meet it while another workload there holds it.
+    """
+    for document in documents:
+        if document.key.kind is not ResourceKind.LOGGING_STACK:
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        backend = _required_mapping(spec, "backend", document.source)
+        backend_id = _resource_id_value(backend, "server", document.source)
+        gateway = _required_mapping(spec, "gateway", document.source)
+        port = gateway.get("port")
+        if isinstance(port, bool) or not isinstance(port, int):
+            issue = ValidationIssue(
+                code="internal_state_shape_invalid",
+                message="validated logging gateway port is not an integer",
+                source=document.source,
+                field_path=("spec", "gateway", "port"),
+            )
+            raise ConfigValidationError(issue)
+        taken = listeners.get((backend_id, port))
+        if taken is None:
+            continue
+        issue = ValidationIssue(
+            code="logging_gateway_port_taken",
+            message=(
+                f"the logging gateway needs port {port} on Server/{backend_id}, "
+                f"but Service/{taken.key.resource_id} declared at "
+                f"{taken.source.display()} already listens there; move one of them"
+            ),
+            source=document.source,
+            field_path=("spec", "gateway", "port"),
+        )
+        raise ConfigValidationError(issue)
 
 
 def _service_kind_and_port(
