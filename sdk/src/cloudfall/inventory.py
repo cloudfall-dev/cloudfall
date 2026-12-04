@@ -36,6 +36,7 @@ from cloudfall.domain import (
     DnsMode,
     DomainRoutePath,
     EmailAddress,
+    ErrorClassField,
     FileMode,
     FilesystemName,
     FirewallPolicy,
@@ -50,8 +51,10 @@ from cloudfall.domain import (
     Ipv4Address,
     Ipv6NetworkCidr,
     LinuxUser,
+    LogFormat,
     LoggingMigrationMode,
     LoggingStorageType,
+    MetricsPath,
     NetworkProtocol,
     OpenSshPublicKey,
     OperatingSystemDistribution,
@@ -477,6 +480,94 @@ class SecretReference:
 
 
 @dataclass(frozen=True, slots=True)
+class PrometheusEndpoint:
+    """A component's Prometheus endpoint, scraped on loopback (S-029)."""
+
+    component_id: ResourceId
+    port: TcpPort
+    path: MetricsPath
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the endpoint as the application declares it."""
+        return {
+            "component": self.component_id.value,
+            "port": self.port.value,
+            "path": self.path.value,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationLogSource:
+    """One log source of an application: a component's journal or a file source.
+
+    Exactly one of ``component_id`` and ``file_id`` is set; ``file_id`` names a
+    ``LoggingStack`` ``collectors.files`` entry of the application.
+    """
+
+    component_id: ResourceId | None
+    file_id: ResourceId | None
+    log_format: LogFormat
+    error_class_field: ErrorClassField | None
+
+    def __post_init__(self) -> None:
+        """Reject a source naming both or neither, and a text error class field."""
+        if (self.component_id is None) == (self.file_id is None):
+            message = "an application log source names exactly one component or file"
+            raise ValueError(message)
+        if self.log_format is LogFormat.TEXT and self.error_class_field is not None:
+            message = "errorClassField needs format json"
+            raise ValueError(message)
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the source, ``errorClassField`` only when declared."""
+        result: dict[str, object] = {}
+        if self.component_id is not None:
+            result["component"] = self.component_id.value
+        if self.file_id is not None:
+            result["file"] = self.file_id.value
+        result["format"] = self.log_format.value
+        if self.error_class_field is not None:
+            result["errorClassField"] = self.error_class_field.value
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationTelemetry:
+    """What an application gives out: metrics endpoints and log sources (S-029)."""
+
+    prometheus: tuple[PrometheusEndpoint, ...]
+    logs: tuple[ApplicationLogSource, ...]
+
+    def __post_init__(self) -> None:
+        """Reject a telemetry that declares nothing."""
+        if not self.prometheus and not self.logs:
+            message = "application telemetry declares at least metrics or logs"
+            raise ValueError(message)
+
+    @property
+    def component_ids(self) -> tuple[ResourceId, ...]:
+        """Return each component the telemetry names, in declaration order."""
+        named = [endpoint.component_id for endpoint in self.prometheus]
+        named.extend(
+            source.component_id
+            for source in self.logs
+            if source.component_id is not None
+        )
+        return tuple(dict.fromkeys(named))
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the telemetry, each part only when declared."""
+        result: dict[str, object] = {}
+        if self.prometheus:
+            result["metrics"] = {
+                "prometheus": [endpoint.as_dict() for endpoint in self.prometheus]
+            }
+        if self.logs:
+            result["logs"] = [source.as_dict() for source in self.logs]
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ApplicationInventory:
     """Composition and ownership data for one SaaS application."""
 
@@ -485,15 +576,20 @@ class ApplicationInventory:
     approval: DeploymentApproval
     component_ids: tuple[ResourceId, ...]
     secret_refs: tuple[SecretReference, ...] = ()
+    telemetry: ApplicationTelemetry | None = None
+    """``spec.telemetry`` (S-029); ``None`` collects nothing of the application."""
 
     def as_dict(self) -> dict[str, object]:
-        """Serialize application composition for inventory consumers."""
-        return {
+        """Serialize application composition, ``telemetry`` only when declared."""
+        result: dict[str, object] = {
             "id": self.resource_id.value,
             "linuxUser": self.linux_user.value,
             "approval": self.approval.value,
             "components": [component.value for component in self.component_ids],
         }
+        if self.telemetry is not None:
+            result["telemetry"] = self.telemetry.as_dict()
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -2318,6 +2414,47 @@ def _application_inventory(document: ResourceDocument) -> ApplicationInventory:
         approval=DeploymentApproval.from_boundary(spec.get("approval")),
         component_ids=_resource_ids(spec.get("components"), "application components"),
         secret_refs=_secret_references(spec.get("secretRefs")),
+        telemetry=_application_telemetry(spec.get("telemetry")),
+    )
+
+
+def _application_telemetry(value: object) -> ApplicationTelemetry | None:
+    if value is None:
+        return None
+    telemetry = _boundary_mapping(value, "application telemetry")
+    metrics = telemetry.get("metrics")
+    endpoints = (
+        ()
+        if metrics is None
+        else _mapping_list(
+            _boundary_mapping(metrics, "telemetry metrics").get("prometheus"),
+            "telemetry prometheus endpoints",
+        )
+    )
+    raw_logs = telemetry.get("logs")
+    logs = () if raw_logs is None else _mapping_list(raw_logs, "telemetry logs")
+    return ApplicationTelemetry(
+        prometheus=tuple(
+            PrometheusEndpoint(
+                component_id=ResourceId.from_boundary(endpoint.get("component")),
+                port=TcpPort.from_boundary(endpoint.get("port")),
+                path=MetricsPath.from_boundary(endpoint.get("path")),
+            )
+            for endpoint in endpoints
+        ),
+        logs=tuple(_application_log_source(source) for source in logs),
+    )
+
+
+def _application_log_source(content: Mapping[str, object]) -> ApplicationLogSource:
+    raw_field = content.get("errorClassField")
+    return ApplicationLogSource(
+        component_id=_optional_resource_id(content.get("component")),
+        file_id=_optional_resource_id(content.get("file")),
+        log_format=LogFormat.from_boundary(content.get("format")),
+        error_class_field=(
+            None if raw_field is None else ErrorClassField.from_boundary(raw_field)
+        ),
     )
 
 
