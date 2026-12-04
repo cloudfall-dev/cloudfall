@@ -55,3 +55,8 @@ argument_specs:
         elements: dict
         default: []
         description: The Elasticsearch services of this server, one of them the cluster Kibana reads
+      cloudfall_inspect_rabbitmq_services:
+        type: list
+        elements: dict
+        default: []
+        description: The RabbitMQ services of this server, whose cluster accounts are read
