@@ -40,6 +40,7 @@ from cloudfall.clickhouse import (
 from cloudfall.clickhouse import supported_series as clickhouse_series
 from cloudfall.clickhouse import supported_series_text as clickhouse_series_text
 from cloudfall.domain import (
+    AlertRuleSource,
     ConnectionAddress,
     DomainRoutePath,
     IpAddress,
@@ -5039,15 +5040,15 @@ def _validate_alert_rule_references(
     index: Mapping[ResourceKey, ResourceDocument],
 ) -> None:
     environment = _resource_id_value(spec, "environment", document.source)
-    stack_environments = set()
+    stacks: dict[ResourceId, Mapping[str, object]] = {}
     for key, stack in index.items():
         if key.kind is not ResourceKind.LOGGING_STACK:
             continue
         stack_spec = _required_mapping(stack.content, "spec", stack.source)
-        stack_environments.add(
-            _resource_id_value(stack_spec, "environment", stack.source)
+        stacks[_resource_id_value(stack_spec, "environment", stack.source)] = (
+            stack_spec
         )
-    if environment not in stack_environments:
+    if environment not in stacks:
         issue = ValidationIssue(
             code="alert_rule_environment_unmonitored",
             message=(
@@ -5058,6 +5059,60 @@ def _validate_alert_rule_references(
             field_path=("spec", "environment"),
         )
         raise ConfigValidationError(issue)
+    if spec.get("application") is not None:
+        application_id = _resource_id_value(spec, "application", document.source)
+        key = ResourceKey(kind=ResourceKind.APPLICATION, resource_id=application_id)
+        if key not in index:
+            issue = ValidationIssue(
+                code="alert_rule_application_missing",
+                message=f"Application/{application_id} is not declared",
+                source=document.source,
+                field_path=("spec", "application"),
+            )
+            raise ConfigValidationError(issue)
+    if (
+        spec.get("source") == AlertRuleSource.LOGS.value
+        and stacks[environment].get("alerting") is None
+    ):
+        issue = ValidationIssue(
+            code="alert_rule_logs_without_alerting",
+            message=(
+                f"the LoggingStack of environment {environment} declares no "
+                "alerting, so a log rule's alert has nowhere to go"
+            ),
+            source=document.source,
+            field_path=("spec", "source"),
+        )
+        raise ConfigValidationError(issue)
+
+
+ALERT_RULE_WARNING_UNLABELLED = "ALERT_RULE_UNLABELLED"
+
+
+def alert_rule_warnings(config: ValidatedConfig) -> tuple[ServiceWarning, ...]:
+    """Return ``ALERT_RULE_UNLABELLED`` per metric rule without measure and kind.
+
+    S-029: such a rule still validates and renders as before; the warning
+    names the rule and the two fields a router and the operator match on.
+    """
+    warnings: list[ServiceWarning] = []
+    for document in config.resources(ResourceKind.ALERT_RULE):
+        spec = _required_mapping(document.content, "spec", document.source)
+        if spec.get("measure") is not None:
+            continue
+        rule = document.key.resource_id
+        warnings.append(
+            ServiceWarning(
+                code=ALERT_RULE_WARNING_UNLABELLED,
+                message=(
+                    f"AlertRule/{rule} declares no measure and kind, so its "
+                    "alert says neither what it measures nor whether users "
+                    "feel it; add spec.measure and spec.kind"
+                ),
+                context={"rule": rule.value, "fields": "measure, kind"},
+            )
+        )
+    return tuple(warnings)
 
 
 def _validate_operator_policy_references(

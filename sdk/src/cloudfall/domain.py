@@ -1317,21 +1317,69 @@ class AlertSeverity(StrEnum):
 
 
 @dataclass(frozen=True, slots=True)
-class PromqlExpression:
-    """Validated single-line PromQL expression safe for rule rendering."""
+class AlertExpression:
+    """Validated single-line rule expression safe for rule rendering.
+
+    PromQL for a metric rule, a LogQL metric query for a log rule (S-029).
+    """
 
     value: str
 
     def __post_init__(self) -> None:
         """Reject control characters and unbounded expressions."""
         if not re.fullmatch(r"[^\x00-\x1f\x7f]{1,1000}", self.value):
-            message = f"invalid promql expression: {self.value!r}"
+            message = f"invalid alert expression: {self.value!r}"
             raise ValueError(message)
 
     @classmethod
-    def from_boundary(cls, value: object) -> PromqlExpression:
-        """Coerce a boundary value into a PromQL expression."""
-        return cls(_required_string(value, "promql expression"))
+    def from_boundary(cls, value: object) -> AlertExpression:
+        """Coerce a boundary value into a rule expression."""
+        return cls(_required_string(value, "alert expression"))
+
+
+class AlertRuleSource(StrEnum):
+    """Who evaluates an alert rule: Prometheus or Loki's ruler (S-029)."""
+
+    METRICS = "metrics"
+    LOGS = "logs"
+
+    @classmethod
+    def from_boundary(cls, value: object) -> AlertRuleSource:
+        """Coerce a boundary value into an alert rule source."""
+        return cls(_required_string(value, "alert rule source"))
+
+
+class AlertKind(StrEnum):
+    """Whether an alert is a symptom users feel or a cause behind one (S-029)."""
+
+    SYMPTOM = "symptom"
+    CAUSE = "cause"
+
+    @classmethod
+    def from_boundary(cls, value: object) -> AlertKind:
+        """Coerce a boundary value into an alert kind."""
+        return cls(_required_string(value, "alert kind"))
+
+
+@dataclass(frozen=True, slots=True)
+class AlertMeasure:
+    """Slug naming what an alert rule measures, such as ``request-errors``."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept the resource id pattern: a lowercase slug of 63 at most."""
+        if (
+            not _RESOURCE_ID_PATTERN.fullmatch(self.value)
+            or len(self.value) > _RESOURCE_ID_MAX_LENGTH
+        ):
+            message = f"invalid alert measure: {self.value!r}"
+            raise ValueError(message)
+
+    @classmethod
+    def from_boundary(cls, value: object) -> AlertMeasure:
+        """Coerce a boundary value into an alert measure."""
+        return cls(_required_string(value, "alert measure"))
 
 
 @dataclass(frozen=True, slots=True)

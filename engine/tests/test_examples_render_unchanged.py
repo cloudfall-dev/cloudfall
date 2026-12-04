@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+import yaml
 from cloudfall.ansible_data import unmarked
 from cloudfall_engine.cli import main
 from examples_project import copy_examples
@@ -24,6 +25,12 @@ EXAMPLES = ROOT / "config" / "examples"
 SCHEMAS = ROOT / "config" / "schemas" / "v1"
 ROLES = ROOT / "engine" / "ansible" / "roles"
 GOLDEN = Path(__file__).parent / "golden" / "examples"
+# S-029-4: the logging files a project without application telemetry or a
+# log rule renders byte for byte as before spec 029
+LOGGING_BACKEND_TEMPLATES = {
+    "loki.yaml": "loki.yaml.j2",
+    "cloudfall-rules.yaml": "prometheus-rules.yaml.j2",
+}
 POSTGRESQL_TEMPLATES = {
     "cloudfall.conf": "cloudfall.conf.j2",
     "backup.sh": "backup.sh.j2",
@@ -72,6 +79,7 @@ def render_examples(output: Path, project: Path = EXAMPLES) -> dict[str, str]:
     firewall = _environment("cloudfall_firewall").get_template("nftables.conf.j2")
     postgresql = _environment("cloudfall_postgresql")
     for host, variables in sorted(servers.items()):
+        rendered.update(_render_logging(host, variables))
         if "cloudfall_firewall" in variables:
             rendered[f"{host}/nftables.conf"] = firewall.render(
                 cloudfall_firewall_ruleset=variables["cloudfall_firewall"]
@@ -87,6 +95,40 @@ def render_examples(output: Path, project: Path = EXAMPLES) -> dict[str, str]:
     return rendered
 
 
+def _role_defaults(role: str) -> dict[str, object]:
+    defaults = ROLES / role / "defaults" / "main.yml"
+    return cast("dict[str, object]", yaml.safe_load(defaults.read_text("utf-8")))
+
+
+def _render_logging(host: str, variables: dict[str, object]) -> dict[str, str]:
+    """Render what S-029-4 keeps byte for byte: Loki, the rules and Alloy."""
+    rendered: dict[str, str] = {}
+    if "cloudfall_logging_backend" in variables:
+        backend = _environment("cloudfall_logging_backend")
+        context = {
+            **_role_defaults("cloudfall_logging_backend"),
+            **variables,
+            "cloudfall_logging_backend_stack": variables["cloudfall_logging_backend"],
+        }
+        for name, template in LOGGING_BACKEND_TEMPLATES.items():
+            rendered[f"{host}/{name}"] = backend.get_template(template).render(
+                **context
+            )
+    if "cloudfall_logging_collector" in variables:
+        collector = _environment("cloudfall_logging_collector")
+        context = {
+            **_role_defaults("cloudfall_logging_collector"),
+            **variables,
+            "cloudfall_logging_collector_stack": variables[
+                "cloudfall_logging_collector"
+            ],
+        }
+        rendered[f"{host}/cloudfall.alloy"] = collector.get_template(
+            "config.alloy.j2"
+        ).render(**context)
+    return rendered
+
+
 def _golden() -> dict[str, str]:
     return {
         path.relative_to(GOLDEN).as_posix(): path.read_text(encoding="utf-8")
@@ -96,6 +138,7 @@ def _golden() -> dict[str, str]:
 
 
 # proves: S-006-12
+# proves: S-029-4
 def test_s006_12_examples_render_byte_identical(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

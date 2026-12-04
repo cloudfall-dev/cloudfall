@@ -24,7 +24,8 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 1000,
-          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+          "description": "PromQL for a metric rule, a LogQL metric query for a log rule"
         },
         "for": {
           "type": "string",
@@ -41,6 +42,28 @@
           "minLength": 1,
           "maxLength": 200,
           "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "source": {
+          "description": "Who evaluates the rule: Prometheus (metrics, the default) or Loki's ruler (logs) (S-029)",
+          "enum": [
+            "metrics",
+            "logs"
+          ]
+        },
+        "application": {
+          "description": "The Application the rule is about; renders as the label application",
+          "$ref": "common.schema.json#/$defs/resourceId"
+        },
+        "measure": {
+          "description": "What the rule measures, such as request-errors or error-class; renders as the label measure",
+          "$ref": "common.schema.json#/$defs/resourceId"
+        },
+        "kind": {
+          "description": "symptom: users feel it now; cause: something that leads to a symptom; renders as the label kind",
+          "enum": [
+            "symptom",
+            "cause"
+          ]
         }
       },
       "required": [
@@ -50,7 +73,34 @@
         "severity",
         "summary"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentRequired": {
+        "measure": [
+          "kind"
+        ],
+        "kind": [
+          "measure"
+        ],
+        "application": [
+          "measure"
+        ]
+      },
+      "if": {
+        "properties": {
+          "source": {
+            "const": "logs"
+          }
+        },
+        "required": [
+          "source"
+        ]
+      },
+      "then": {
+        "required": [
+          "measure",
+          "kind"
+        ]
+      }
     }
   },
   "required": [

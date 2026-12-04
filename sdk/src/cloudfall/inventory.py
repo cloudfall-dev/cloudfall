@@ -15,6 +15,10 @@ from cloudfall.domain import (
     ARTIFACT_CLONE_TIMEOUT_SECONDS,
     AbsolutePath,
     AlertDuration,
+    AlertExpression,
+    AlertKind,
+    AlertMeasure,
+    AlertRuleSource,
     AlertSeverity,
     AlertSummary,
     BlockDevicePath,
@@ -58,7 +62,6 @@ from cloudfall.domain import (
     PostgresDatabaseName,
     PostgresMajorVersion,
     PostgresRoleName,
-    PromqlExpression,
     ProviderServerId,
     RaidLevel,
     RelativeDirectory,
@@ -1531,14 +1534,41 @@ class AlertRuleInventory:
 
     resource_id: ResourceId
     environment: ResourceId
-    expr: PromqlExpression
+    expr: AlertExpression
     for_duration: AlertDuration
     severity: AlertSeverity
     summary: AlertSummary
+    source: AlertRuleSource | None = None
+    """``spec.source`` as declared; ``None`` is a metric rule (S-029)."""
+    application_id: ResourceId | None = None
+    measure: AlertMeasure | None = None
+    kind: AlertKind | None = None
+
+    def __post_init__(self) -> None:
+        """Hold the label set's pairs, and a log rule to its measure and kind."""
+        if (self.measure is None) != (self.kind is None):
+            message = f"alert rule {self.resource_id}: measure and kind come together"
+            raise ValueError(message)
+        if self.application_id is not None and self.measure is None:
+            message = f"alert rule {self.resource_id} with application needs measure"
+            raise ValueError(message)
+        if self.is_log_rule and self.measure is None:
+            message = f"log rule {self.resource_id} needs measure and kind"
+            raise ValueError(message)
+
+    @property
+    def is_log_rule(self) -> bool:
+        """Return whether Loki's ruler evaluates the rule, not Prometheus."""
+        return self.source is AlertRuleSource.LOGS
+
+    @property
+    def is_labelled(self) -> bool:
+        """Return whether the rule declares ``measure`` and ``kind``."""
+        return self.measure is not None
 
     def as_dict(self) -> dict[str, object]:
-        """Serialize the alert rule for rendering and evidence."""
-        return {
+        """Serialize the alert rule, each S-029 field only when declared."""
+        result: dict[str, object] = {
             "id": self.resource_id.value,
             "environment": self.environment.value,
             "expr": self.expr.value,
@@ -1546,6 +1576,15 @@ class AlertRuleInventory:
             "severity": self.severity.value,
             "summary": self.summary.value,
         }
+        if self.source is not None:
+            result["source"] = self.source.value
+        if self.application_id is not None:
+            result["application"] = self.application_id.value
+        if self.measure is not None:
+            result["measure"] = self.measure.value
+        if self.kind is not None:
+            result["kind"] = self.kind.value
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -2980,10 +3019,26 @@ def _alert_rule_inventory(document: ResourceDocument) -> AlertRuleInventory:
     return AlertRuleInventory(
         resource_id=document.key.resource_id,
         environment=ResourceId.from_boundary(spec.get("environment")),
-        expr=PromqlExpression.from_boundary(spec.get("expr")),
+        expr=AlertExpression.from_boundary(spec.get("expr")),
         for_duration=AlertDuration.from_boundary(spec.get("for")),
         severity=AlertSeverity.from_boundary(spec.get("severity")),
         summary=AlertSummary.from_boundary(spec.get("summary")),
+        source=(
+            None
+            if spec.get("source") is None
+            else AlertRuleSource.from_boundary(spec.get("source"))
+        ),
+        application_id=_optional_resource_id(spec.get("application")),
+        measure=(
+            None
+            if spec.get("measure") is None
+            else AlertMeasure.from_boundary(spec.get("measure"))
+        ),
+        kind=(
+            None
+            if spec.get("kind") is None
+            else AlertKind.from_boundary(spec.get("kind"))
+        ),
     )
 
 
