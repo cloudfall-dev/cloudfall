@@ -1,3 +1,13 @@
+{# S-029: what the applications with a component on this server declare #}
+{% set telemetry = cloudfall_logging_telemetry | default({'scrapes': [], 'journals': [], 'files': []}) %}
+{% set classified_journals = telemetry.journals | selectattr('errorClassField', 'defined') | list %}
+{% set classified_files = telemetry.files | map(attribute='id') | list %}
+{# A unit is <resource id>.service: the dot is the one regex character in it #}
+{% macro unit_regex(unit) %}{{ unit | replace('.', '\\\\.') }}{% endmacro %}
+{# An Alloy string: its backslashes and double quotes escaped #}
+{% macro alloy_string(value) %}{{ value | replace('\\', '\\\\') | replace('"', '\\"') }}{% endmacro %}
+{# Each segment quoted, so JMESPath reads a segment such as 0 as a key #}
+{% macro json_path(field) %}\"{{ field.split('.') | join('\\".\\"') }}\"{% endmacro %}
 logging {
   level  = "info"
   format = "logfmt"
@@ -10,6 +20,22 @@ loki.relabel "journal" {
     source_labels = ["__journal__systemd_unit"]
     target_label  = "unit"
   }
+{% for journal in telemetry.journals %}
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    regex         = "{{ unit_regex(journal.unit) }}"
+    target_label  = "application"
+    replacement   = "{{ journal.application }}"
+  }
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    regex         = "{{ unit_regex(journal.unit) }}"
+    target_label  = "component"
+    replacement   = "{{ journal.component }}"
+  }
+{% endfor %}
 }
 
 loki.write "cloudfall" {
@@ -32,13 +58,40 @@ loki.write "cloudfall" {
 }
 
 loki.source.journal "systemd" {
+{% if classified_journals %}
+  forward_to    = [loki.process.journal.receiver]
+{% else %}
   forward_to    = [loki.write.cloudfall.receiver]
+{% endif %}
   relabel_rules = loki.relabel.journal.rules
   max_age       = "{{ cloudfall_logging_collector_stack.collectors.journal.maxAgeHours }}h"
   labels = {
     source = "journal",
   }
 }
+{% if classified_journals %}
+
+{# The error class goes to structured metadata, never a label, so a new class
+   makes no new stream; a line that is not JSON, or lacks the field, passes
+   unchanged (S-029) #}
+loki.process "journal" {
+  forward_to = [loki.write.cloudfall.receiver]
+{% for journal in classified_journals %}
+
+  stage.match {
+    selector = "{application=\"{{ journal.application }}\", component=\"{{ journal.component }}\"}"
+
+    stage.json {
+      expressions = { error_class = "{{ json_path(journal.errorClassField) }}" }
+    }
+
+    stage.structured_metadata {
+      values = { error_class = "" }
+    }
+  }
+{% endfor %}
+}
+{% endif %}
 
 prometheus.exporter.unix "host" {
 }
@@ -67,6 +120,32 @@ prometheus.remote_write "cloudfall" {
     }
   }
 }
+{% for scrape in telemetry.scrapes %}
+{# Component ids have no "--", so the "__" keeps these apart from a service's #}
+{% set name = 'component__' ~ (scrape.component | replace('-', '_')) %}
+
+prometheus.relabel "{{ name }}" {
+  forward_to = [prometheus.remote_write.cloudfall.receiver]
+
+  rule {
+    target_label = "application"
+    replacement  = "{{ scrape.application }}"
+  }
+
+  rule {
+    target_label = "component"
+    replacement  = "{{ scrape.component }}"
+  }
+}
+
+prometheus.scrape "{{ name }}" {
+  targets         = [{"__address__" = "127.0.0.1:{{ scrape.port }}"}]
+  metrics_path    = "{{ alloy_string(scrape.path) }}"
+  job_name        = "{{ scrape.component }}"
+  forward_to      = [prometheus.relabel.{{ name }}.receiver]
+  scrape_interval = "{{ cloudfall_logging_collector_stack.metrics.collection.intervalSeconds }}s"
+}
+{% endfor %}
 {% for service in cloudfall_services | default([]) %}
 {% if service.metrics is defined and service.serviceKind in ('postgresql', 'redis', 'elasticsearch', 'mariadb') %}
 {% set component = service.id | replace('-', '_') %}
@@ -145,8 +224,26 @@ local.file_match "{{ item.id | replace('-', '_') }}" {
 
 loki.source.file "{{ item.id | replace('-', '_') }}" {
   targets       = local.file_match.{{ item.id | replace('-', '_') }}.targets
+{% if item.id in classified_files %}
+  forward_to    = [loki.process.{{ item.id | replace('-', '_') }}.receiver]
+{% else %}
   forward_to    = [loki.write.cloudfall.receiver]
+{% endif %}
   tail_from_end = true
 }
+{% for source in telemetry.files if source.id == item.id %}
+
+loki.process "{{ item.id | replace('-', '_') }}" {
+  forward_to = [loki.write.cloudfall.receiver]
+
+  stage.json {
+    expressions = { error_class = "{{ json_path(source.errorClassField) }}" }
+  }
+
+  stage.structured_metadata {
+    values = { error_class = "" }
+  }
+}
+{% endfor %}
 {% endif %}
 {% endfor %}
