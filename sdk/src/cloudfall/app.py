@@ -442,6 +442,7 @@ from cloudfall.validation import (
     SchemaCatalog,
     ServiceWarning,
     ValidatedConfig,
+    alert_rule_warnings,
     clickhouse_warnings,
     elasticsearch_versions_ending,
     kibana_warnings,
@@ -927,7 +928,8 @@ def config_validate(
     ``RABBITMQ_SINGLE_NODE`` when it is one node in production. A ClickHouse
     service gets ``CLICKHOUSE_VERSION_ENDING`` the same way, and
     ``CLICKHOUSE_SINGLE_REPLICA`` when it is one replica in production. A
-    Kibana service a Domain publishes gets ``KIBANA_PUBLISHED``.
+    Kibana service a Domain publishes gets ``KIBANA_PUBLISHED``. A metric
+    alert rule without ``measure`` and ``kind`` gets ``ALERT_RULE_UNLABELLED``.
     """
     today = datetime.now(UTC).date()
     _warn_deprecated_names(ctx, fleet)
@@ -937,6 +939,7 @@ def config_validate(
     _warn_services(ctx, clickhouse_warnings(fleet.state, today))
     for warning in kibana_warnings(fleet.state):
         ctx.warn(warning.code, warning.message, **warning.context)
+    _warn_services(ctx, alert_rule_warnings(fleet.state))
     return ValidatedPayload(fleet.state.as_dict())
 
 

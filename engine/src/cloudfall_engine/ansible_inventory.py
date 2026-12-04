@@ -490,7 +490,7 @@ def _host_logging(
             for rule in sorted(
                 alert_rules, key=lambda rule: rule.resource_id.value
             )
-            if rule.environment == backend.environment
+            if rule.environment == backend.environment and not rule.is_log_rule
         ]
     if collector is not None:
         variables["cloudfall_logging_collector"] = collector.as_dict()

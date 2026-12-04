@@ -226,3 +226,16 @@ argument_specs:
           summary:
             type: str
             required: true
+          source:
+            type: str
+            choices:
+              - metrics
+          application:
+            type: str
+          measure:
+            type: str
+          kind:
+            type: str
+            choices:
+              - symptom
+              - cause

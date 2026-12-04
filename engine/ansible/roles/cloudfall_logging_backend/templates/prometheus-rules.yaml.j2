@@ -12,6 +12,9 @@ groups:
           severity: {{ rule.severity }}
           environment: {{ rule.environment }}
           cloudfall_rule: {{ rule.id }}
+{% for label in ('application', 'measure', 'kind') if label in rule %}
+          {{ label }}: {{ rule[label] }}
+{% endfor %}
         annotations:
           summary: {{ rule.summary | tojson }}
 {% endfor %}

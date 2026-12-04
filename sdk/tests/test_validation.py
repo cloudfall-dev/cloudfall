@@ -386,9 +386,11 @@ def test_cli_emits_structured_success(
     document = json.loads(captured.out)
     assert exit_code == 0
     assert (document["ok"], document["error"]) == (True, None)
-    # The examples are a resource set with no pyproject.toml, so format 0.
+    # The examples are a resource set with no pyproject.toml, so format 0,
+    # and their one alert rule declares no measure and kind (S-029-4).
     assert [warning["code"] for warning in document["warnings"]] == [
-        "PROJECT_FORMAT_OLD"
+        "PROJECT_FORMAT_OLD",
+        "ALERT_RULE_UNLABELLED",
     ]
     assert document["meta"]["command"] == "config.validate"
     assert document["data"] == {
