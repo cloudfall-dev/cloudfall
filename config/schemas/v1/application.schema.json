@@ -107,7 +107,10 @@
           "type": "string",
           "pattern": "^/[^\\u0000-\\u001f\\u007f]*$",
           "maxLength": 200,
-          "default": "/metrics"
+          "default": "/metrics",
+          "not": {
+            "pattern": "\\n"
+          }
         }
       },
       "required": [
@@ -133,7 +136,10 @@
         },
         "errorClassField": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+){0,7}$"
+          "pattern": "^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+){0,7}$",
+          "not": {
+            "pattern": "\\n"
+          }
         }
       },
       "required": [

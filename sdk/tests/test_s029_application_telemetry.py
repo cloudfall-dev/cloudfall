@@ -270,6 +270,9 @@ def test_s029_2_the_refusals_reach_config_validate(
         ),
         TELEMETRY.replace("error.fingerprint", "error..fingerprint"),
         TELEMETRY.replace("path: /metrics", "path: metrics"),
+        # The schema's `$` matches before a final newline in Python's `re`
+        TELEMETRY.replace("path: /metrics", 'path: "/metrics\\n"'),
+        TELEMETRY.replace("error.fingerprint", '"error.fingerprint\\n"'),
     ],
     ids=[
         "error-class-field-under-text",
@@ -279,6 +282,8 @@ def test_s029_2_the_refusals_reach_config_validate(
         "neither-component-nor-file",
         "error-class-field-not-dotted",
         "relative-path",
+        "path-trailing-newline",
+        "error-class-field-trailing-newline",
     ],
 )
 def test_s029_2_schema_errors_are_refused(tmp_path: Path, telemetry: str) -> None:
