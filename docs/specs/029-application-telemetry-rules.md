@@ -311,6 +311,12 @@ labelled metric rule and a log rule.
 
 ## Issues
 
+- cloudfall-dev/cloudfall#664: S-029-1, S-029-2
+- cloudfall-dev/cloudfall#665: S-029-3, S-029-4, S-029-7
+- cloudfall-dev/cloudfall#666: S-029-5, S-029-6
+- cloudfall-dev/cloudfall#667: S-029-8, S-029-9
+- cloudfall-dev/cloudfall#668: S-029-10, S-029-11
+
 ## Verification
 
 Filled in when the spec reaches `built`: one line per criterion id, saying how it was
