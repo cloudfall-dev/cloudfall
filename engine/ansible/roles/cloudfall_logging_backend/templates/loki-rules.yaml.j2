@@ -1,0 +1,18 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+groups:
+  - name: cloudfall
+    rules:
+{% for rule in cloudfall_log_rules %}
+      - alert: {{ rule.id | replace('-', '_') }}
+        expr: {{ rule.expr | tojson }}
+        for: {{ rule['for'] }}
+        labels:
+          severity: {{ rule.severity }}
+          environment: {{ rule.environment }}
+          cloudfall_rule: {{ rule.id }}
+{% for label in ('application', 'measure', 'kind') if label in rule %}
+          {{ label }}: {{ rule[label] }}
+{% endfor %}
+        annotations:
+          summary: {{ rule.summary | tojson }}
+{% endfor %}

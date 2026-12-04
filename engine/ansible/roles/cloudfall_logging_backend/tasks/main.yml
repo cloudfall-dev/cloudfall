@@ -264,6 +264,32 @@
     mode: "0640"
   notify: Restart Loki
 
+- name: Create the Loki tenant rules directory for declared log rules
+  ansible.builtin.file:
+    path: "{{ cloudfall_logging_backend_stack.backend.storage.path }}/rules/fake"
+    state: directory
+    owner: loki
+    group: loki
+    mode: "0750"
+  when: cloudfall_log_rules | default([]) | length > 0
+
+- name: Install declared log rules for Loki's ruler
+  ansible.builtin.template:
+    src: loki-rules.yaml.j2
+    dest: "{{ cloudfall_logging_backend_stack.backend.storage.path }}/rules/fake/cloudfall.yaml"
+    owner: root
+    group: loki
+    mode: "0640"
+  when: cloudfall_log_rules | default([]) | length > 0
+  notify: Restart Loki
+
+- name: Remove the log rules file once no log rule is declared
+  ansible.builtin.file:
+    path: "{{ cloudfall_logging_backend_stack.backend.storage.path }}/rules/fake/cloudfall.yaml"
+    state: absent
+  when: cloudfall_log_rules | default([]) | length == 0
+  notify: Restart Loki
+
 - name: Install Loki systemd guard before package configuration
   ansible.builtin.template:
     src: loki-systemd-override.conf.j2

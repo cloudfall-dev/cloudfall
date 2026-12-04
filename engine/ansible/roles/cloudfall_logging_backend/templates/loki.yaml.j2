@@ -47,3 +47,17 @@ limits_config:
 
 analytics:
   reporting_enabled: false
+{% if cloudfall_log_rules | default([]) %}
+
+# S-029: the log rules under rules/fake/ (fake is the tenant without
+# auth_enabled), sent to the stack's Alertmanager
+ruler:
+  storage:
+    type: local
+    local:
+      directory: {{ cloudfall_logging_backend_stack.backend.storage.path }}/rules
+  rule_path: {{ cloudfall_logging_backend_stack.backend.storage.path }}/ruler
+  alertmanager_url: http://{{ cloudfall_logging_backend_stack.alerting.alertmanager.listenAddress }}:{{ cloudfall_logging_backend_stack.alerting.alertmanager.port }}
+  evaluation_interval: {{ cloudfall_logging_backend_stack.metrics.collection.intervalSeconds }}s
+  enable_api: true
+{% endif %}
