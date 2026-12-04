@@ -654,6 +654,9 @@ class StateValidator:
         for document in documents:
             spec = _required_mapping(document.content, "spec", document.source)
             _REFERENCE_VALIDATORS[document.key.kind](document, spec, index)
+        # After every resource's own references, so a missing server is named
+        # as missing rather than as uncollected (S-029)
+        _validate_application_telemetries(documents, index)
         _validate_logging_uniqueness(documents)
         _validate_service_uniqueness(documents)
         _validate_elasticsearch_files(documents, project_directory)
@@ -706,13 +709,25 @@ def _validate_application_references(
             document.source,
             ("spec", "components"),
         )
-    if spec.get("telemetry") is not None:
-        _validate_application_telemetry(
-            document, spec, frozenset(component_ids), index
-        )
 
 
 _TELEMETRY_PATH = ("spec", "telemetry")
+
+
+def _validate_application_telemetries(
+    documents: Sequence[ResourceDocument],
+    index: Mapping[ResourceKey, ResourceDocument],
+) -> None:
+    for document in documents:
+        if document.key.kind is not ResourceKind.APPLICATION:
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        if spec.get("telemetry") is None:
+            continue
+        component_ids = _resource_id_list(spec, "components", document.source)
+        _validate_application_telemetry(
+            document, spec, frozenset(component_ids), index
+        )
 
 
 def _validate_application_telemetry(

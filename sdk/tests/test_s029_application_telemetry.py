@@ -240,6 +240,31 @@ def test_s029_2_a_component_on_an_uncollected_server_is_refused(
     assert "h2" in error.value.issue.message
 
 
+@pytest.mark.parametrize(
+    "resource",
+    [
+        Path("components") / "crm-backend.yaml",
+        Path("logging-stacks") / "operations.yaml",
+    ],
+    ids=["component-server", "collector-server"],
+)
+def test_s029_2_an_undeclared_server_is_refused_as_missing_not_uncollected(
+    tmp_path: Path, resource: Path
+) -> None:
+    project = _project(tmp_path)
+    _replace(
+        project / resource,
+        "    servers:\n      - h1\n      - h2\n",
+        "    servers:\n      - h1\n      - h9\n",
+    )
+
+    with pytest.raises(ConfigValidationError) as error:
+        validate_config(project, SCHEMAS)
+
+    assert error.value.issue.code == "resource_reference_missing"
+    assert "Server/h9" in error.value.issue.message
+
+
 def test_s029_2_the_refusals_reach_config_validate(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
