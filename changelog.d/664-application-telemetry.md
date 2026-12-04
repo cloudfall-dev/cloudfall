@@ -1,0 +1,3 @@
+### Added
+
+- An `Application` may declare what it gives out in `spec.telemetry`: `metrics.prometheus` (a component's `port` and `path`, default `/metrics`) and `logs` (a component's journal or a `LoggingStack` `collectors.files` id, its `format`, and for `json` the `errorClassField` that names the error class). `config validate` refuses a component outside `spec.components` (`telemetry_component_not_in_application`), a component or file named twice (`telemetry_component_duplicated`), a file that is not a source of the application (`telemetry_log_file_missing`), and a component on a server no `LoggingStack` collects (`telemetry_server_not_collected`). Collecting what is declared comes in the next parts of spec 029 (#664)

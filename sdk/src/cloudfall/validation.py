@@ -654,6 +654,9 @@ class StateValidator:
         for document in documents:
             spec = _required_mapping(document.content, "spec", document.source)
             _REFERENCE_VALIDATORS[document.key.kind](document, spec, index)
+        # After every resource's own references, so a missing server is named
+        # as missing rather than as uncollected (S-029)
+        _validate_application_telemetries(documents, index)
         _validate_logging_uniqueness(documents)
         _validate_service_uniqueness(documents)
         _validate_elasticsearch_files(documents, project_directory)
@@ -706,6 +709,228 @@ def _validate_application_references(
             document.source,
             ("spec", "components"),
         )
+
+
+_TELEMETRY_PATH = ("spec", "telemetry")
+
+
+def _validate_application_telemetries(
+    documents: Sequence[ResourceDocument],
+    index: Mapping[ResourceKey, ResourceDocument],
+) -> None:
+    for document in documents:
+        if document.key.kind is not ResourceKind.APPLICATION:
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        if spec.get("telemetry") is None:
+            continue
+        component_ids = _resource_id_list(spec, "components", document.source)
+        _validate_application_telemetry(
+            document, spec, frozenset(component_ids), index
+        )
+
+
+def _validate_application_telemetry(
+    document: ResourceDocument,
+    spec: Mapping[str, object],
+    component_ids: frozenset[ResourceId],
+    index: Mapping[ResourceKey, ResourceDocument],
+) -> None:
+    """Refuse a telemetry naming what the application or the stacks don't hold.
+
+    S-029: a component outside ``spec.components``, a component or file named
+    twice in one list, a file source of another application, and a component
+    on a server no ``LoggingStack`` collects.
+    """
+    telemetry = _required_mapping(spec, "telemetry", document.source)
+    named: dict[ResourceId, tuple[str | int, ...]] = {}
+    if telemetry.get("metrics") is not None:
+        metrics = _required_mapping(telemetry, "metrics", document.source)
+        endpoints = _telemetry_entries(metrics, "prometheus", document.source)
+        seen: set[ResourceId] = set()
+        for position, endpoint in enumerate(endpoints):
+            field_path: tuple[str | int, ...] = (
+                *_TELEMETRY_PATH,
+                "metrics",
+                "prometheus",
+                position,
+                "component",
+            )
+            component_id = _telemetry_component(
+                endpoint, component_ids, seen, document.source, field_path
+            )
+            named.setdefault(component_id, field_path)
+    if telemetry.get("logs") is not None:
+        sources = _telemetry_entries(telemetry, "logs", document.source)
+        seen_components: set[ResourceId] = set()
+        seen_files: set[ResourceId] = set()
+        for position, log_source in enumerate(sources):
+            entry_path: tuple[str | int, ...] = (*_TELEMETRY_PATH, "logs", position)
+            if log_source.get("component") is not None:
+                field_path = (*entry_path, "component")
+                component_id = _telemetry_component(
+                    log_source,
+                    component_ids,
+                    seen_components,
+                    document.source,
+                    field_path,
+                )
+                named.setdefault(component_id, field_path)
+                continue
+            file_id = _resource_id_value(log_source, "file", document.source)
+            if file_id in seen_files:
+                _refuse_telemetry_duplicate(
+                    f"file source {file_id}", document.source, (*entry_path, "file")
+                )
+            seen_files.add(file_id)
+            _require_application_log_file(
+                document.key.resource_id,
+                file_id,
+                index,
+                document.source,
+                (*entry_path, "file"),
+            )
+    collected = _collected_server_ids(index)
+    for component_id, field_path in named.items():
+        _require_component_collected(
+            component_id, collected, index, document.source, field_path
+        )
+
+
+def _telemetry_entries(
+    content: Mapping[str, object], key: str, source: SourceLocation
+) -> tuple[Mapping[str, object], ...]:
+    value = content.get(key)
+    if not isinstance(value, list) or not all(
+        isinstance(item, dict) and all(isinstance(name, str) for name in item)
+        for item in value
+    ):
+        issue = ValidationIssue(
+            code="internal_state_shape_invalid",
+            message=f"validated telemetry field {key!r} is not a list of objects",
+            source=source,
+            field_path=(*_TELEMETRY_PATH, key),
+        )
+        raise ConfigValidationError(issue)
+    return tuple(cast("Mapping[str, object]", item) for item in value)
+
+
+def _telemetry_component(
+    entry: Mapping[str, object],
+    component_ids: frozenset[ResourceId],
+    seen: set[ResourceId],
+    source: SourceLocation,
+    field_path: tuple[str | int, ...],
+) -> ResourceId:
+    component_id = _resource_id_value(entry, "component", source)
+    if component_id not in component_ids:
+        issue = ValidationIssue(
+            code="telemetry_component_not_in_application",
+            message=(
+                f"Component/{component_id} is not in this application's "
+                "spec.components"
+            ),
+            source=source,
+            field_path=field_path,
+        )
+        raise ConfigValidationError(issue)
+    if component_id in seen:
+        _refuse_telemetry_duplicate(f"Component/{component_id}", source, field_path)
+    seen.add(component_id)
+    return component_id
+
+
+def _refuse_telemetry_duplicate(
+    subject: str, source: SourceLocation, field_path: tuple[str | int, ...]
+) -> None:
+    issue = ValidationIssue(
+        code="telemetry_component_duplicated",
+        message=f"{subject} is named twice in the same telemetry list; name it once",
+        source=source,
+        field_path=field_path,
+    )
+    raise ConfigValidationError(issue)
+
+
+def _logging_stack_specs(
+    index: Mapping[ResourceKey, ResourceDocument],
+) -> tuple[tuple[ResourceDocument, Mapping[str, object]], ...]:
+    return tuple(
+        (stack, _required_mapping(stack.content, "spec", stack.source))
+        for key, stack in index.items()
+        if key.kind is ResourceKind.LOGGING_STACK
+    )
+
+
+def _require_application_log_file(
+    application_id: ResourceId,
+    file_id: ResourceId,
+    index: Mapping[ResourceKey, ResourceDocument],
+    source: SourceLocation,
+    field_path: tuple[str | int, ...],
+) -> None:
+    owners: list[str] = []
+    for stack, stack_spec in _logging_stack_specs(index):
+        collectors = _required_mapping(stack_spec, "collectors", stack.source)
+        for entry in _telemetry_entries(collectors, "files", stack.source):
+            if _resource_id_value(entry, "id", stack.source) != file_id:
+                continue
+            owner = entry.get("application")
+            if owner == application_id.value:
+                return
+            owners.append(
+                f"LoggingStack/{stack.key.resource_id} gives it "
+                + ("no application" if owner is None else f"Application/{owner}")
+            )
+    found = "; ".join(owners) if owners else "no LoggingStack declares it"
+    issue = ValidationIssue(
+        code="telemetry_log_file_missing",
+        message=(
+            f"file source {file_id} is not a collectors.files entry of "
+            f"Application/{application_id}: {found}"
+        ),
+        source=source,
+        field_path=field_path,
+    )
+    raise ConfigValidationError(issue)
+
+
+def _collected_server_ids(
+    index: Mapping[ResourceKey, ResourceDocument],
+) -> frozenset[ResourceId]:
+    collected: set[ResourceId] = set()
+    for stack, stack_spec in _logging_stack_specs(index):
+        collectors = _required_mapping(stack_spec, "collectors", stack.source)
+        collected.update(_resource_id_list(collectors, "servers", stack.source))
+    return frozenset(collected)
+
+
+def _require_component_collected(
+    component_id: ResourceId,
+    collected: frozenset[ResourceId],
+    index: Mapping[ResourceKey, ResourceDocument],
+    source: SourceLocation,
+    field_path: tuple[str | int, ...],
+) -> None:
+    component = _require_resource(
+        index, ResourceKind.COMPONENT, component_id, source, field_path
+    )
+    component_spec = _required_mapping(component.content, "spec", component.source)
+    deployment = _required_mapping(component_spec, "deployment", component.source)
+    servers = _resource_id_list(deployment, "servers", component.source)
+    missing = [server.value for server in servers if server not in collected]
+    if missing:
+        issue = ValidationIssue(
+            code="telemetry_server_not_collected",
+            message=(
+                f"Component/{component_id} runs on {', '.join(missing)}, which no "
+                "LoggingStack lists in collectors.servers, so nothing would "
+                "collect its telemetry there"
+            ),
+            source=source,
+            field_path=field_path,
+        )
+        raise ConfigValidationError(issue)
 
 
 def _validate_ssh_public_key_references(

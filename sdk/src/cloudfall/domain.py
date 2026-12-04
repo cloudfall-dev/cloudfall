@@ -492,6 +492,77 @@ class LoggingMigrationMode(StrEnum):
         return cls(_required_string(value, "logging migration mode"))
 
 
+_METRICS_PATH_MAX_LENGTH = 200
+_METRICS_PATH_DEFAULT = "/metrics"
+# One to eight segments of letters, digits and ``_`` joined by ``.`` (S-029)
+_ERROR_CLASS_FIELD_PATTERN = re.compile(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+){0,7}")
+
+
+@dataclass(frozen=True, slots=True)
+class MetricsPath:
+    """HTTP path of an application's Prometheus endpoint, scraped on loopback."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept ``/`` then at most 199 characters, none of them a control one."""
+        if (
+            not self.value.startswith("/")
+            or len(self.value) > _METRICS_PATH_MAX_LENGTH
+            or _CONTROL_CHARACTER_PATTERN.search(self.value)
+        ):
+            message = (
+                f"invalid metrics path: {self.value!r} must start with '/', have "
+                "no control characters and be at most 200 characters"
+            )
+            raise ValueError(message)
+
+    @classmethod
+    def from_boundary(cls, value: object) -> MetricsPath:
+        """Coerce an optional boundary value; absent (None) means ``/metrics``."""
+        if value is None:
+            return cls(_METRICS_PATH_DEFAULT)
+        return cls(_required_string(value, "metrics path"))
+
+
+class LogFormat(StrEnum):
+    """How an application's log lines are written (S-029)."""
+
+    JSON = "json"
+    TEXT = "text"
+
+    @classmethod
+    def from_boundary(cls, value: object) -> LogFormat:
+        """Coerce a boundary value into a log format."""
+        return cls(_required_string(value, "log format"))
+
+
+@dataclass(frozen=True, slots=True)
+class ErrorClassField:
+    """Dotted path of the JSON field that names a log line's error class."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept one to eight segments of letters, digits and ``_``."""
+        if not _ERROR_CLASS_FIELD_PATTERN.fullmatch(self.value):
+            message = (
+                f"invalid error class field: {self.value!r} must be one to eight "
+                "segments of letters, digits and '_' joined by '.'"
+            )
+            raise ValueError(message)
+
+    @property
+    def segments(self) -> tuple[str, ...]:
+        """Return the path's segments, outermost first."""
+        return tuple(self.value.split("."))
+
+    @classmethod
+    def from_boundary(cls, value: object) -> ErrorClassField:
+        """Coerce a boundary value into an error class field."""
+        return cls(_required_string(value, "error class field"))
+
+
 class LoggingStorageType(StrEnum):
     """Storage backend supported by the first logging implementation slice."""
 
