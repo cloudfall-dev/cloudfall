@@ -266,6 +266,12 @@ def test_s030_16_the_rule_waits_one_evaluation_of_the_stacks_prometheus(
 def test_s030_16_a_server_out_of_the_collectors_is_in_neither_file(
     host_down: Path,
 ) -> None:
+    """``h2`` leaves the collectors, and ``crm``'s telemetry with it.
+
+    Validation refuses telemetry on a server no stack collects, so
+    ``collect_h1_only`` drops the example's; ``crm`` still runs on ``h1``
+    and ``h2``, and ``billing`` and ``shop`` on ``h2`` only.
+    """
     collect_h1_only(host_down)
 
     (rule,) = _yaml(RULES, host_down)["groups"][1]["rules"]
@@ -287,10 +293,20 @@ def test_s030_16_the_delay_is_120_seconds_when_none_is_declared(
     assert rule["annotations"]["summary"].endswith("for 120 seconds")
 
 
+@pytest.mark.parametrize("kept", [(), ("crm-payment-declined",)])
 def test_s030_16_a_stack_with_no_declared_rule_has_the_host_alert_alone(
-    host_down: Path,
+    host_down: Path, kept: tuple[str, ...]
 ) -> None:
-    (host_down / "alert-rules" / "postgresql-down.yaml").unlink()
+    """No rule of the stack's Prometheus is declared; a log rule may be.
+
+    The example's log rule goes to Loki's ruler (S-029) and not into this
+    file, so the host alert is alone with it too.
+    """
+    declared = sorted(path.stem for path in (host_down / "alert-rules").iterdir())
+    assert declared == ["crm-payment-declined", "crm-request-errors", "postgresql-down"]
+    for rule in declared:
+        if rule not in kept:
+            (host_down / "alert-rules" / f"{rule}.yaml").unlink()
 
     rules = _yaml(RULES, host_down)
 

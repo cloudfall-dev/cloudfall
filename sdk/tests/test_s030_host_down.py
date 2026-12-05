@@ -76,6 +76,14 @@ def _rule(inventory: PlatformInventory) -> HostDownRule:
     return host_down_rule(stack, host_down)
 
 
+def _servers_of(inventory: PlatformInventory) -> dict[ResourceId, set[ResourceId]]:
+    """Return the servers each application's components run on."""
+    placed: dict[ResourceId, set[ResourceId]] = {}
+    for component in inventory.components:
+        placed.setdefault(component.application_id, set()).update(component.server_ids)
+    return placed
+
+
 def test_s030_16_the_rule_covers_the_stacks_collector_servers(tmp_path: Path) -> None:
     inventory = inventory_of(host_down_project(tmp_path / "project"))
 
@@ -87,12 +95,24 @@ def test_s030_16_the_rule_covers_the_stacks_collector_servers(tmp_path: Path) ->
 
 
 def test_s030_16_a_server_out_of_the_collectors_is_not_watched(tmp_path: Path) -> None:
+    """``h2`` leaves the collectors, and ``crm``'s telemetry with it.
+
+    An application with telemetry cannot run on a server no stack collects,
+    so ``collect_h1_only`` drops the example's telemetry; the applications
+    stay where they run.
+    """
     project = host_down_project(tmp_path / "project")
     collect_h1_only(project)
 
-    rule = _rule(inventory_of(project))
+    inventory = inventory_of(project)
+    rule = _rule(inventory)
 
     # h2 still runs crm, billing and shop; the stack no longer collects it
+    assert _servers_of(inventory) == {
+        CRM: {H1, H2},
+        BILLING: {H2},
+        SHOP: {H2},
+    }
     assert rule.servers == (H1,)
     assert rule.expression == _expression("h1", 300)
 
@@ -159,12 +179,22 @@ def test_s030_16_applications_are_named_in_id_order(tmp_path: Path) -> None:
 def test_s030_16_a_server_the_stack_does_not_collect_silences_nothing(
     tmp_path: Path,
 ) -> None:
+    """``h2`` leaves the collectors, and ``crm``'s telemetry with it.
+
+    ``billing`` and ``shop``, which declare no telemetry, are the
+    applications on a server outside the collectors that this case is about.
+    """
     project = host_down_project(tmp_path / "project")
     collect_h1_only(project)
 
     inventory = inventory_of(project)
 
     # billing and shop run on h2 only, and no host alert can fire for h2
+    assert _servers_of(inventory) == {
+        CRM: {H1, H2},
+        BILLING: {H2},
+        SHOP: {H2},
+    }
     assert host_inhibitions(inventory, _stack(inventory)) == ()
     assert host_down_variable(inventory, _stack(inventory)) == {
         "expr": _expression("h1", 300),

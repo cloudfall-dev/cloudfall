@@ -2,6 +2,18 @@
 groups:
   - name: cloudfall
     rules:
+      - alert: crm_request_errors
+        expr: "sum(rate(http_requests_total{application=\"crm\", code=~\"5..\"}[5m])) \u003e 0"
+        for: 5m
+        labels:
+          severity: critical
+          environment: production
+          cloudfall_rule: crm-request-errors
+          application: crm
+          measure: request-errors
+          kind: symptom
+        annotations:
+          summary: "The CRM API answers with server errors"
       - alert: postgresql_down
         expr: "pg_up{service=\"postgresql-main\"} == 0"
         for: 1m

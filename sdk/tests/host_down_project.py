@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from examples_project import copy_examples
+from examples_project import copy_examples, without_telemetry
 from receivers_project import (
     BRIDGE,
     RECEIVERS,
@@ -73,7 +73,15 @@ def without_host_down(project: Path, block: str | None = None) -> None:
 
 
 def collect_h1_only(project: Path) -> None:
-    """Take ``h2`` out of the stack's collector servers and its file source."""
+    """Take ``h2`` out of the stack's collector servers and its file source.
+
+    The example's ``crm`` declares telemetry (S-029) on ``crm-backend``, which
+    runs on ``h2`` too, and validation refuses telemetry on a server no stack
+    collects (``telemetry_server_not_collected``). So the telemetry goes with
+    the server: ``crm`` still runs on ``h1`` and ``h2``, ``billing`` and
+    ``shop`` on ``h2`` only, and none of them declares telemetry.
+    """
+    without_telemetry(project)
     stack = project / "logging-stacks" / "operations.yaml"
     replace_in(
         stack,
