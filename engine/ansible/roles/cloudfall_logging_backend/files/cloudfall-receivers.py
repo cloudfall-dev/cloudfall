@@ -111,7 +111,10 @@ the issue as written and counted, writes
 
 The webhook receiver gets one ``POST`` per notification and per ``measure``,
 ``kind`` and ``severity`` in it (one, unless two rules share a measure), after
-the github-issue receivers ran, whatever their outcome. Its JSON body holds
+the github-issue receivers ran, and only for a delivery answered ``200``: one
+answered ``503`` calls no webhook, and Alertmanager's retry, once it
+succeeds, does. An application with webhook receivers alone is always
+answered ``200`` and always called. Its JSON body holds
 ``environment``, ``application``, ``measure``, ``kind``, ``severity``,
 ``status`` (``firing`` while any alert in it fires, else ``resolved``),
 ``issues`` (``number`` and ``url`` of each issue this notification opened or
@@ -1647,11 +1650,15 @@ class Bridge:
             target = receiver.destination
             if isinstance(target, GithubIssue) and accepted:
                 succeeded &= self._issues(receiver, target, accepted, written)
+        if not succeeded:
+            # No wake for a delivery Alertmanager will send again: the one
+            # that succeeds wakes once, and carries the issue's URL.
+            return _HTTP_UNAVAILABLE
         for receiver, accepted in matched:
             target = receiver.destination
             if isinstance(target, Webhook) and accepted:
                 self._call_webhook(receiver, target, accepted, written)
-        return _HTTP_OK if succeeded else _HTTP_UNAVAILABLE
+        return _HTTP_OK
 
     def _issues(
         self,

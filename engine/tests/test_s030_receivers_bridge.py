@@ -361,6 +361,8 @@ def test_s030_8_unlabelled_issue_stops_the_receiver_and_is_kept_as_written(
         assert len(github.requests) == before
         line = "receiver-skipped application=crm receiver=incidents repository=acme/crm"
         assert bridge.journal().count(line) == 4
+        # Nor does a delivery answered 503 wake anyone again.
+        assert len(webhook.requests) == 1
 
 
 def test_s030_8_unlabelled_issue_stops_the_keys_left_in_its_notification(
@@ -876,7 +878,8 @@ def test_s030_13_token_is_in_the_authorization_header_and_nowhere_else(
         " ".join(bridge.argv),
     ):
         assert SENTINEL not in text
-    assert len(webhook.requests) == 4
+    # One wake for each delivery answered 200, none for the two answered 503.
+    assert len(webhook.requests) == 2
 
 
 @pytest.mark.parametrize(
@@ -991,18 +994,37 @@ def test_s030_14_failing_webhook_is_tried_four_times_and_opens_no_second_issue(
     assert issue.comments == []
 
 
-def test_s030_14_webhook_is_called_whatever_the_github_receiver_did(
+def test_s030_14_webhook_is_called_once_by_the_delivery_that_succeeds(
     github: GithubStandIn, webhook: WebhookStandIn, start: Start
 ) -> None:
     bridge = start(config(github, issues_receiver(), webhook_receiver(webhook)))
     github.fail_with = 500
 
-    # The wake does not wait for GitHub: Alertmanager retries the issue.
-    assert bridge.notify("crm", alert(**DECLINED)).status == 503
+    # Alertmanager sends a notification again until it is answered 200; a
+    # delivery answered 503 wakes nobody, or every retry would.
+    for _ in range(5):
+        assert bridge.notify("crm", alert(**DECLINED)).status == 503
+    assert webhook.requests == []
+
+    github.fail_with = None
+    assert bridge.notify("crm", alert(**DECLINED)).status == 200
 
     [request] = webhook.requests
-    assert request.json()["issues"] == []
+    assert request.json()["issues"] == [{"number": 1, "url": ISSUE_URL}]
     assert request.headers["x-cloudfall-signature"] == _signature(request.body)
+
+
+def test_s030_14_webhook_is_not_called_while_another_receiver_is_not_ready(
+    github: GithubStandIn, webhook: WebhookStandIn, prepare: Start
+) -> None:
+    bridge = prepare(config(github, issues_receiver(), webhook_receiver(webhook)))
+    (bridge.credentials_dir / "crm.incidents-token").unlink()
+    bridge.start()
+
+    assert bridge.notify("crm", alert(**DECLINED)).status == 503
+
+    assert webhook.requests == []
+    assert github.requests == []
 
 
 def test_s030_14_webhook_alone_never_makes_the_bridge_answer_503(
