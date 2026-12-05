@@ -1907,9 +1907,8 @@ class GatewayWakeRoute:
             raise ValueError(message)
         context = _gateway_context(self.ca_path, self.certificate_path, self.key_path)
         timeout = min(patience_seconds, self.timeout_seconds)
-        query = urllib.parse.urlencode({"after": -1 if after is None else after.value})
         request = urllib.request.Request(  # noqa: S310 - declared https gateway
-            f"{self.url}?{query}"
+            self._ask_url(after)
         )
         try:
             with urllib.request.urlopen(  # noqa: S310 - declared https gateway
@@ -1934,6 +1933,13 @@ class GatewayWakeRoute:
             message = f"wake route answer is longer than a sequence: {self.url}"
             raise WakeRouteError(ERROR_WAKE_ROUTE_UNAVAILABLE, message)
         return parse_wake_answer(body)
+
+    def _ask_url(self, after: WakeSequence | None) -> str:
+        """Return the route's URL with ``after`` added to the query it has."""
+        parts = urllib.parse.urlsplit(self.url)
+        asked = urllib.parse.urlencode({"after": -1 if after is None else after.value})
+        query = f"{parts.query}&{asked}" if parts.query else asked
+        return urllib.parse.urlunsplit(parts._replace(query=query))
 
 
 def _timed_out(error: OSError | http.client.HTTPException) -> bool:
@@ -1961,9 +1967,15 @@ def parse_wake_answer(raw: bytes) -> WakeSequence:
 
 
 def gateway_wake_route(feed: GatewayAlertFeed) -> GatewayWakeRoute:
-    """Build the wait route's client beside a gateway feed, with its TLS material."""
+    """Build the wait route's client beside a gateway feed, with its TLS material.
+
+    The route is the feed's path plus ``/wait``: a trailing slash of the
+    path does not double, and a query the feed's URL carries stays the query.
+    """
+    parts = urllib.parse.urlsplit(feed.url)
+    path = f"{parts.path.removesuffix('/')}/wait"
     return GatewayWakeRoute(
-        url=f"{feed.url}/wait",
+        url=urllib.parse.urlunsplit(parts._replace(path=path)),
         ca_path=feed.ca_path,
         certificate_path=feed.certificate_path,
         key_path=feed.key_path,
@@ -1981,20 +1993,25 @@ class Wake:
 _WAKE_MIN_ASK_SECONDS = 1.0
 """Shortest time one ask may take, and the least time left worth asking for.
 
-A route that answers early with nothing new is asked again a second after
-the last ask at the earliest, and with less than a second of the interval
-left the loop sleeps it out: so does an interval of a second or less.
+A route that answers early is not asked in a spin: with nothing new it is
+asked again a second after the last ask at the earliest, and a round it
+woke starts a second after the wait began at the earliest. With a second
+of the interval left, or less, the loop sleeps it out: so does an interval
+of a second or less, whose route is never asked.
 """
+_WAKE_LEARN_SECONDS = 5.0
+"""Longest the ask for the route's current sequence waits: it is answered at once."""
 
 
 @dataclass(slots=True)
 class _WakeWait:
-    """The wait between two rounds: on the wake route while it answers.
+    """The waits between rounds: on the wake route while it answers.
 
-    The first answer only teaches the route's sequence. After it, an answer
-    with another sequence ends the wait: the route counted a notification,
-    or restarted and counts from a smaller number. The same sequence means
-    nothing arrived, and the wait asks again until the interval has passed.
+    The sequence is learnt before the first round, by an ask the route
+    answers at once, which is no wake. After that, an answer with another
+    sequence ends a wait: the route counted a notification, or restarted and
+    counts from a smaller number. The same sequence means nothing arrived,
+    and the wait asks again until the interval has passed.
     """
 
     wake: Wake
@@ -2004,29 +2021,54 @@ class _WakeWait:
     missing: bool = False
     failing: bool = False
 
+    def learn(self, interval_seconds: float) -> None:
+        """Learn the sequence before the first round, so a movement in it wakes."""
+        if interval_seconds > _WAKE_MIN_ASK_SECONDS:
+            self._learnt(interval_seconds)
+
     def until_due(self, interval_seconds: float) -> None:
         """Return when the sequence moved, or ``interval_seconds`` have passed."""
-        deadline = self.clock() + interval_seconds
+        began = self.clock()
+        deadline = began + interval_seconds
         while not self.missing:
             asked = self.clock()
-            if deadline - asked < _WAKE_MIN_ASK_SECONDS:
+            left = deadline - asked
+            if left <= _WAKE_MIN_ASK_SECONDS:
                 break
+            if self.known is None:
+                # An outage hid the sequence: learning it again is no wake.
+                if not self._learnt(left):
+                    break
+                continue
             try:
-                answer = self.wake.route.wait(self.known, deadline - asked)
+                answer = self.wake.route.wait(self.known, left)
             except WakeRouteError as error:
                 self._failed(error)
                 break
             self.failing = False
-            known, self.known = self.known, answer
-            if known is None:
-                continue
-            if answer != known:
+            moved = answer != self.known
+            self.known = answer
+            # A route that answers early is not asked, or obeyed, in a spin.
+            floor = began if moved else asked
+            self._sleep_until(min(floor + _WAKE_MIN_ASK_SECONDS, deadline))
+            if moved:
                 return
-            # A route that answers early with nothing new is not asked in a spin.
-            pause = min(asked + _WAKE_MIN_ASK_SECONDS, deadline) - self.clock()
-            if pause > 0:
-                self.sleep(pause)
-        rest = deadline - self.clock()
+        self._sleep_until(deadline)
+
+    def _learnt(self, patience_seconds: float) -> bool:
+        """Ask for the route's current sequence; whether it is known now."""
+        try:
+            self.known = self.wake.route.wait(
+                None, min(patience_seconds, _WAKE_LEARN_SECONDS)
+            )
+        except WakeRouteError as error:
+            self._failed(error)
+            return False
+        self.failing = False
+        return True
+
+    def _sleep_until(self, moment: float) -> None:
+        rest = moment - self.clock()
         if rest > 0:
             self.sleep(rest)
 
@@ -2097,9 +2139,14 @@ def watch(  # noqa: PLR0913 - the loop's whole schedule is its boundary.
     waits on the wake route instead, for ``interval_seconds`` at most from
     the end of the round, and starts the next round as soon as the route's
     sequence moves. Rounds never overlap: the route is asked only between
-    them, so a movement during a round is seen by the first ask after it.
+    them, and once before the first one for its current sequence, so a
+    movement during any round is seen by the first ask after it. Without
+    ``interval_seconds`` the route is never asked.
     """
-    wait = None if wake is None else _WakeWait(wake, clock, sleep)
+    wait = None
+    if wake is not None and interval_seconds is not None:
+        wait = _WakeWait(wake, clock, sleep)
+        wait.learn(interval_seconds)
     drift_due = clock()
     while True:
         yield PassReport(PassKind.ALERTS, run_once(feed, inventory, store))

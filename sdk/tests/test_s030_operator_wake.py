@@ -113,7 +113,8 @@ class _ScriptedRoute:
     ``moves`` maps a moment of the timeline to the sequence from then on.
     An ask is held as the contract says: until the sequence differs, for
     ``hold_seconds``, or for the caller's patience. Between ``down`` moments
-    the route gives no answer, and ``missing`` is a gateway without it.
+    the route gives no answer, ``missing`` is a gateway without it, and a
+    ``restless`` route has counted one more notification at every ask.
     """
 
     start: int = 0
@@ -121,10 +122,13 @@ class _ScriptedRoute:
     hold_seconds: float = 55.0
     down: tuple[tuple[float, float], ...] = ()
     missing: bool = False
+    restless: bool = False
     timeline: _Timeline = field(default_factory=_Timeline)
     asks: list[_Ask] = field(default_factory=list)
 
     def _sequence(self) -> WakeSequence:
+        if self.restless:
+            return WakeSequence(len(self.asks))
         value = self.start
         for moment, sequence in sorted(self.moves.items()):
             if moment <= self.timeline.now:
@@ -219,11 +223,12 @@ def test_s030_18_without_a_movement_a_round_runs_every_interval(
     starts = loop.round_starts(tmp_path, 4)
 
     assert starts == [0.0, 302.0, 604.0, 906.0]
-    # The first ask learns the sequence; no later ask outlasts the interval.
-    assert loop.route.asks[0] == _Ask(at=2.0, after=None, patience_seconds=300.0)
+    # One short ask before the first round learns the sequence; no ask
+    # between rounds outlasts the interval.
+    assert loop.route.asks[0] == _Ask(at=0.0, after=None, patience_seconds=5.0)
     assert all(ask.after == 0 for ask in loop.route.asks[1:])
     ends = [start + 2.0 for start in starts]
-    for ask in loop.route.asks:
+    for ask in loop.route.asks[1:]:
         ended = max(end for end in ends if end <= ask.at)
         assert ask.at + ask.patience_seconds <= ended + 300.0
     assert loop.warnings == []
@@ -239,7 +244,22 @@ def test_s030_18_a_movement_during_a_round_starts_exactly_one_more_round(
 
     # One more round right after it, then the interval again: rounds never
     # overlap, and two movements in one round are one wake.
-    assert starts == [0.0, 320.0, 340.0, 660.0]
+    assert starts == [0.0, 320.0, 341.0, 661.0]
+
+
+def test_s030_18_a_movement_during_the_first_round_starts_one_more_round(
+    tmp_path: Path,
+) -> None:
+    # The first round runs from 0 to 20, and a notification arrives in it.
+    loop = _loop(_ScriptedRoute(moves={5.0: 1}), round_seconds=20.0)
+
+    starts = loop.round_starts(tmp_path, 3)
+
+    # The sequence was learnt before the first round, so the first ask after
+    # it sees the movement: the second round does not wait an interval.
+    assert starts == [0.0, 21.0, 341.0]
+    assert [ask.after for ask in loop.route.asks[:2]] == [None, 0]
+    assert loop.route.asks[0].at == 0.0
 
 
 def test_s030_18_the_first_answer_is_no_wake_and_a_restarted_bridge_is_one(
@@ -269,6 +289,18 @@ def test_s030_18_a_route_that_answers_at_once_is_not_asked_in_a_spin(
     assert len(loop.route.asks) <= 31
     moments = [ask.at for ask in loop.route.asks[1:]]
     assert all(later - earlier >= 1.0 for earlier, later in itertools.pairwise(moments))
+
+
+def test_s030_18_a_route_that_always_moves_does_not_run_rounds_back_to_back(
+    tmp_path: Path,
+) -> None:
+    loop = _loop(_ScriptedRoute(restless=True))
+
+    starts = loop.round_starts(tmp_path, 6)
+
+    # Every ask is a wake, and a woken round still starts no sooner than a
+    # second after the round before it ended.
+    assert starts == [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
 
 
 # S-030-19: a gateway without the route, or one that cannot be reached
@@ -304,8 +336,10 @@ def test_s030_19_an_unreachable_route_warns_once_an_outage_and_is_asked_again(
         ERROR_WAKE_ROUTE_UNAVAILABLE,
         ERROR_WAKE_ROUTE_UNAVAILABLE,
     ]
-    # Each round of an outage asks once and sleeps the rest of the interval.
-    assert [ask.at for ask in loop.route.asks[:3]] == [0.0, 300.0, 600.0]
+    # The ask before the first round fails too. Each round of an outage then
+    # asks once, for the sequence it never learnt, and sleeps the interval.
+    assert [ask.at for ask in loop.route.asks[:4]] == [0.0, 0.0, 300.0, 600.0]
+    assert all(ask.after is None for ask in loop.route.asks[:4])
     assert loop.timeline.slept[:3] == [300.0, 300.0, 300.0]
 
 
@@ -590,6 +624,38 @@ def test_s030_18_the_wait_route_is_the_alerts_url_plus_wait_with_its_material(
     assert feed.fetch() == ()
 
 
+@pytest.mark.parametrize(
+    ("alerts_suffix", "wait_suffix", "asked"),
+    [
+        ("/", "/wait", "after=-1"),
+        ("?tenant=a", "/wait?tenant=a", "tenant=a&after=-1"),
+        ("/?tenant=a", "/wait?tenant=a", "tenant=a&after=-1"),
+    ],
+    ids=["trailing-slash", "query", "trailing-slash-and-query"],
+)
+def test_s030_18_the_wait_url_is_built_from_the_parsed_alerts_url(
+    alerts_suffix: str,
+    wait_suffix: str,
+    asked: str,
+    material: _Material,
+    serve: _Serve,
+) -> None:
+    gateway = serve(_Gateway(alerts=[_NO_ALERTS]))
+    feed = GatewayAlertFeed(
+        url=f"{gateway.alerts_url}{alerts_suffix}",
+        ca_path=material.ca,
+        certificate_path=material.certificate,
+        key_path=material.key,
+    )
+
+    route = gateway_wake_route(feed)
+
+    # `/wait` joins the path, never the query, and `after` joins the query.
+    assert route.url == f"{gateway.alerts_url}{wait_suffix}"
+    assert route.wait(None, 5.0) == WakeSequence(0)
+    assert gateway.asked == [asked]
+
+
 def test_s030_18_an_ask_cut_short_of_the_hold_means_nothing_moved(
     material: _Material, serve: _Serve
 ) -> None:
@@ -761,8 +827,9 @@ class _Outage:
     [
         # A gateway without the route is asked once in the whole run.
         _Outage("missing", ERROR_WAKE_ROUTE_MISSING, asks=1),
-        # A route that cannot be reached is asked again after every round.
-        _Outage("dropped", ERROR_WAKE_ROUTE_UNAVAILABLE, asks=2),
+        # A route that cannot be reached is asked before the first round and
+        # again after every round.
+        _Outage("dropped", ERROR_WAKE_ROUTE_UNAVAILABLE, asks=3),
     ],
     ids=lambda outage: outage.wait,
 )
