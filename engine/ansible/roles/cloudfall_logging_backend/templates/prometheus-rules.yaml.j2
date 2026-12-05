@@ -1,7 +1,15 @@
 # Managed by Cloudfall. Local changes will be overwritten.
 {% set cloudfall_rules = cloudfall_alert_rules | default([]) %}
-{% if cloudfall_rules %}
+{# S-030: the built-in host alert, only for a stack that declares
+   alerting.hostDown; its expression comes from the controller #}
+{% set host_down = cloudfall_logging_backend_stack.alerting.hostDown
+   if cloudfall_logging_backend_stack is defined
+   and cloudfall_logging_backend_stack.alerting is defined
+   and cloudfall_logging_backend_stack.alerting.hostDown is defined
+   else none %}
+{% if cloudfall_rules or host_down is not none %}
 groups:
+{% if cloudfall_rules %}
   - name: cloudfall
     rules:
 {% for rule in cloudfall_rules %}
@@ -18,6 +26,26 @@ groups:
         annotations:
           summary: {{ rule.summary | tojson }}
 {% endfor %}
+{% endif %}
+{% if host_down is not none %}
+  # One series, by server, for each collector server that reported in the
+  # last 24 hours and not in the last afterSeconds: the expression already
+  # waits, so the rule does not wait again
+  - name: cloudfall-host
+    rules:
+      - alert: cloudfall_host_down
+        expr: {{ cloudfall_logging_host_down.expr | tojson }}
+        for: 0s
+        labels:
+          severity: critical
+          environment: {{ cloudfall_logging_backend_stack.environment }}
+          cloudfall_rule: host-down
+          measure: host-down
+          kind: cause
+        annotations:
+          summary: {{ ('Server {{ $labels.server }} sent no host metrics for '
+                       ~ host_down.afterSeconds ~ ' seconds') | tojson }}
+{% endif %}
 {% else %}
 groups: []
 {% endif %}

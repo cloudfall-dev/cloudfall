@@ -1,0 +1,29 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+groups:
+  - name: cloudfall
+    rules:
+      - alert: postgresql_down
+        expr: "pg_up{service=\"postgresql-main\"} == 0"
+        for: 1m
+        labels:
+          severity: critical
+          environment: production
+          cloudfall_rule: postgresql-down
+        annotations:
+          summary: "PostgreSQL postgresql-main is not answering its exporter"
+  # One series, by server, for each collector server that reported in the
+  # last 24 hours and not in the last afterSeconds: the expression already
+  # waits, so the rule does not wait again
+  - name: cloudfall-host
+    rules:
+      - alert: cloudfall_host_down
+        expr: "group by (server) (present_over_time(node_uname_info{environment=\"production\",server=~\"h1|h2\"}[24h])) unless group by (server) (present_over_time(node_uname_info{environment=\"production\"}[300s]))"
+        for: 0s
+        labels:
+          severity: critical
+          environment: production
+          cloudfall_rule: host-down
+          measure: host-down
+          kind: cause
+        annotations:
+          summary: "Server {{ $labels.server }} sent no host metrics for 300 seconds"
