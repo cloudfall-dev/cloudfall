@@ -45,6 +45,7 @@ from cloudfall.domain import (
     AlertRuleSource,
     ConnectionAddress,
     DomainRoutePath,
+    HttpsWebhookUrl,
     IpAddress,
     IpNetworkCidr,
     OpenSshPublicKey,
@@ -662,6 +663,7 @@ class StateValidator:
         # After them too, so a stack's own faults are named first (S-030)
         _validate_application_receivers(documents, index)
         _validate_reserved_application_ids(documents)
+        _validate_receiver_webhook_urls(documents)
         _validate_reserved_alert_rule_ids(documents, index)
         _validate_logging_uniqueness(documents)
         _validate_service_uniqueness(documents)
@@ -1084,6 +1086,40 @@ def _validate_reserved_application_ids(
             field_path=("metadata", "id"),
         )
         raise ConfigValidationError(issue)
+
+
+def _validate_receiver_webhook_urls(documents: Sequence[ResourceDocument]) -> None:
+    """Refuse a webhook ``url`` the receivers bridge would refuse when it starts.
+
+    S-030: the bridge reads every application's receivers at its start and
+    refuses the whole configuration for one URL it does not accept, so one
+    application's declaration would stop it for all. ``HttpsWebhookUrl``
+    holds a URL to what the bridge accepts; its refusal is named here, at
+    validation, and not by the first deploy.
+    """
+    for document in documents:
+        if document.key.kind is not ResourceKind.APPLICATION:
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        if spec.get("alerting") is None:
+            continue
+        alerting = _required_mapping(spec, "alerting", document.source)
+        for position, receiver in enumerate(
+            _receiver_entries(alerting, document.source)
+        ):
+            webhook = receiver.get("webhook")
+            if not isinstance(webhook, dict):
+                continue
+            try:
+                HttpsWebhookUrl.from_boundary(webhook.get("url"))
+            except (TypeError, ValueError) as error:
+                issue = ValidationIssue(
+                    code="application_receiver_url_invalid",
+                    message=str(error),
+                    source=document.source,
+                    field_path=(*_RECEIVERS_PATH, position, "webhook", "url"),
+                )
+                raise ConfigValidationError(issue) from error
 
 
 def _validate_reserved_alert_rule_ids(

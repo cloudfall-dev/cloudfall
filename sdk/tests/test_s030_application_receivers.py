@@ -597,6 +597,110 @@ def test_s030_2_the_text_value_objects_refuse_what_the_schema_refuses(
         value_object(value)
 
 
+# --- What the receivers bridge refuses when it starts is refused here --------
+
+URL_LINE = "url: https://automation.example.com/hooks/cloudfall"
+# URLs the schema's pattern lets through and ``Url.parse`` of
+# ``cloudfall-receivers.py`` refuses; one of them in ``receivers.json`` stops
+# the bridge for every application
+URLS_THE_BRIDGE_REFUSES = [
+    "https:///hooks",
+    "https://:8443/hooks",
+    "https://hook-user@automation.example.com/hooks",
+    "https://hook-user:word@automation.example.com/hooks",
+    "https://@automation.example.com/hooks",
+    "https://automation.example.com/hooks?token=s3cret-token",
+    "https://automation.example.com/hooks#s3cret-fragment",
+    "https://automation.example.com:65536/hooks",
+    "https://automation.example.com:-1/hooks",
+    "https://automation.example.com:https/hooks",
+    "https://automatización.example.com/hooks",
+    "https://automation.example.com/höoks",
+    "https://[::1/hooks",
+]
+# What those URLs hold that may be a secret: a user, a password, a query's or
+# a fragment's value. A refusal repeats none of it
+URL_PRIVATE_PARTS = ("hook-user", ":word@", "s3cret")
+# URLs it accepts, the unusual ones included: nothing wider is refused here
+URLS_THE_BRIDGE_ACCEPTS = [
+    "https://automation.example.com",
+    "https://automation.example.com:8443/hooks",
+    "https://automation.example.com:/hooks",
+    "https://automation.example.com:0/hooks",
+    "https://203.0.113.7/hooks",
+    "https://[2001:db8::7]:8443/hooks",
+    "https://xn--automatizacin-kkb.example.com/hooks",
+    "https://automation.example.com/hooks?",
+    "https://automation.example.com/hooks%3Ftoken%3Dvalue",
+]
+
+
+def _with_url(url: str) -> str:
+    """Return the spec's receivers with the webhook's URL replaced."""
+    assert URL_LINE in RECEIVERS
+    # A JSON string is a YAML one: no character of the URL is read as YAML
+    return RECEIVERS.replace(URL_LINE, f"url: {json.dumps(url)}")
+
+
+@pytest.mark.parametrize("url", URLS_THE_BRIDGE_REFUSES)
+def test_s030_2_a_webhook_url_the_bridge_refuses_is_refused_by_config_validate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], url: str
+) -> None:
+    project = _project(tmp_path, _with_url(url))
+
+    exit_code = main(["config", "validate", "--project", str(project)])
+    captured = capsys.readouterr()
+    error = json.loads(captured.out)["error"]
+
+    assert exit_code == 80
+    assert error["code"] == "CONFIG_INVALID"
+    assert error["context"]["code"] == "application_receiver_url_invalid"
+    assert error["context"]["field"] == "spec.alerting.receivers.1.webhook.url"
+    assert "applications/crm.yaml" in error["context"]["source"]
+    assert error["context"]["message"].startswith("invalid https webhook url: it must")
+    # One line for the operator, and nothing a URL may carry as a secret
+    printed = captured.out + captured.err
+    assert "Traceback" not in printed
+    assert not [part for part in URL_PRIVATE_PARTS if part in printed]
+
+
+@pytest.mark.parametrize("url", URLS_THE_BRIDGE_REFUSES)
+def test_s030_2_the_webhook_url_value_object_refuses_what_the_bridge_refuses(
+    url: str,
+) -> None:
+    with pytest.raises(ValueError, match="invalid https webhook url") as refusal:
+        HttpsWebhookUrl(url)
+
+    assert not [part for part in URL_PRIVATE_PARTS if part in str(refusal.value)]
+
+
+@pytest.mark.parametrize("url", URLS_THE_BRIDGE_ACCEPTS)
+def test_s030_1_a_webhook_url_the_bridge_accepts_is_carried_as_written(
+    tmp_path: Path, url: str
+) -> None:
+    (application,) = _inventory(_project(tmp_path, _with_url(url))).applications
+
+    assert application.alerting is not None
+    webhook = application.alerting.receivers[1].webhook
+    assert webhook is not None
+    assert webhook.url == HttpsWebhookUrl(url)
+    assert webhook.url.value == url
+
+
+@pytest.mark.parametrize("repository", ["acme/.", "acme/..", "./crm", "../crm"])
+def test_s030_2_a_repository_whose_owner_or_name_is_dots_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], repository: str
+) -> None:
+    receivers = RECEIVERS.replace("repository: acme/crm", f"repository: {repository}")
+
+    assert _refusal(_project(tmp_path, receivers), capsys) == (
+        "CONFIG_INVALID",
+        "schema_validation_failed",
+    )
+    with pytest.raises(ValueError, match="invalid"):
+        GithubRepository(repository)
+
+
 @pytest.mark.parametrize(
     ("value_object", "value"),
     [
