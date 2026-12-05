@@ -40,16 +40,22 @@ from cloudfall.domain import (
     FileMode,
     FilesystemName,
     FirewallPolicy,
+    GithubIssueLabel,
+    GithubRepository,
     HealthCheckAttempts,
     HealthCheckTimeout,
     HealthCheckType,
+    HostDownAfterSeconds,
     Hostname,
     HttpScheme,
     HttpStatusCode,
+    HttpsWebhookUrl,
     IpAddress,
     IpNetworkCidr,
     Ipv4Address,
     Ipv6NetworkCidr,
+    IssueKeyLabel,
+    IssuesPerHour,
     LinuxUser,
     LogFormat,
     LoggingMigrationMode,
@@ -83,6 +89,7 @@ from cloudfall.domain import (
     RuntimeType,
     RuntimeVersion,
     SecretKeyName,
+    SecretName,
     SecretScope,
     ServerLifecycle,
     ServiceCommand,
@@ -568,6 +575,145 @@ class ApplicationTelemetry:
 
 
 @dataclass(frozen=True, slots=True)
+class ReceiverMatch:
+    """Which alerts a receiver takes, by three labels of S-029's set (S-030).
+
+    Each given field lists the values that match and every given field must
+    match; an empty field matches any value.
+    """
+
+    measures: tuple[AlertMeasure, ...] = ()
+    kinds: tuple[AlertKind, ...] = ()
+    severities: tuple[AlertSeverity, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Reject a value listed twice in one field."""
+        for label, values in (
+            ("measure", self.measures),
+            ("kind", self.kinds),
+            ("severity", self.severities),
+        ):
+            if len(frozenset(values)) != len(values):
+                message = f"a receiver's match lists a {label} twice"
+                raise ValueError(message)
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the match, each field only when declared."""
+        result: dict[str, object] = {}
+        if self.measures:
+            result["measure"] = [measure.value for measure in self.measures]
+        if self.kinds:
+            result["kind"] = [kind.value for kind in self.kinds]
+        if self.severities:
+            result["severity"] = [severity.value for severity in self.severities]
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class GithubIssueReceiver:
+    """Opens one issue per key in the repository an application declares (S-030).
+
+    ``token_secret`` names the secret that holds the token and never holds it.
+    """
+
+    repository: GithubRepository
+    label: GithubIssueLabel
+    token_secret: SecretName
+    issues_per_hour: IssuesPerHour
+    """The most issues opened in any 60 minutes; 5 when none is declared."""
+    key: tuple[IssueKeyLabel, ...] | None = None
+    """``key`` as declared; ``None`` keys an issue by its measure alone."""
+
+    def __post_init__(self) -> None:
+        """Reject a key label listed twice."""
+        if self.key is not None and len(frozenset(self.key)) != len(self.key):
+            message = "a github issue receiver's key lists a label twice"
+            raise ValueError(message)
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the receiver, ``key`` only when declared."""
+        result: dict[str, object] = {
+            "repository": self.repository.value,
+            "label": self.label.value,
+        }
+        if self.key is not None:
+            result["key"] = [label.value for label in self.key]
+        result["issuesPerHour"] = self.issues_per_hour.value
+        result["tokenSecret"] = self.token_secret.value
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookWakeReceiver:
+    """Gets one signed ``POST`` per notification of an application (S-030).
+
+    ``signing_secret`` names the secret that holds the key and never holds it.
+    """
+
+    url: HttpsWebhookUrl
+    signing_secret: SecretName
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the receiver; the signing key is named, never carried."""
+        return {
+            "url": self.url.value,
+            "signingSecret": self.signing_secret.value,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationReceiver:
+    """One place an application's alerts go: a GitHub issue or a webhook (S-030)."""
+
+    resource_id: ResourceId
+    match: ReceiverMatch | None
+    """``match`` as declared; ``None`` takes every alert of the application."""
+    github_issue: GithubIssueReceiver | None
+    webhook: WebhookWakeReceiver | None
+
+    def __post_init__(self) -> None:
+        """Reject a receiver with both or neither of its two kinds."""
+        if (self.github_issue is None) == (self.webhook is None):
+            message = (
+                f"application receiver {self.resource_id} declares exactly one "
+                "of githubIssue and webhook"
+            )
+            raise ValueError(message)
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the receiver as the application declares it."""
+        result: dict[str, object] = {"id": self.resource_id.value}
+        if self.match is not None:
+            result["match"] = self.match.as_dict()
+        if self.github_issue is not None:
+            result["githubIssue"] = self.github_issue.as_dict()
+        if self.webhook is not None:
+            result["webhook"] = self.webhook.as_dict()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ApplicationAlerting:
+    """Where an application's alerts go: its receivers (S-030)."""
+
+    receivers: tuple[ApplicationReceiver, ...]
+
+    def __post_init__(self) -> None:
+        """Reject an alerting without receivers, and a receiver id used twice."""
+        if not self.receivers:
+            message = "application alerting declares at least one receiver"
+            raise ValueError(message)
+        ids = [receiver.resource_id for receiver in self.receivers]
+        if len(frozenset(ids)) != len(ids):
+            message = "application alerting declares a receiver id twice"
+            raise ValueError(message)
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the receivers in declaration order, without secret values."""
+        return {"receivers": [receiver.as_dict() for receiver in self.receivers]}
+
+
+@dataclass(frozen=True, slots=True)
 class ApplicationInventory:
     """Composition and ownership data for one SaaS application."""
 
@@ -578,9 +724,11 @@ class ApplicationInventory:
     secret_refs: tuple[SecretReference, ...] = ()
     telemetry: ApplicationTelemetry | None = None
     """``spec.telemetry`` (S-029); ``None`` collects nothing of the application."""
+    alerting: ApplicationAlerting | None = None
+    """``spec.alerting`` (S-030); ``None`` sends the application's alerts nowhere."""
 
     def as_dict(self) -> dict[str, object]:
-        """Serialize application composition, ``telemetry`` only when declared."""
+        """Serialize the application, ``telemetry`` and ``alerting`` when declared."""
         result: dict[str, object] = {
             "id": self.resource_id.value,
             "linuxUser": self.linux_user.value,
@@ -589,6 +737,8 @@ class ApplicationInventory:
         }
         if self.telemetry is not None:
             result["telemetry"] = self.telemetry.as_dict()
+        if self.alerting is not None:
+            result["alerting"] = self.alerting.as_dict()
         return result
 
 
@@ -1974,14 +2124,45 @@ class AlertmanagerBackend:
 
 
 @dataclass(frozen=True, slots=True)
+class ReceiversBridge:
+    """Loopback listener of the application receivers' bridge (S-030)."""
+
+    listen_address: IpAddress
+    port: TcpPort
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the bridge's listener."""
+        return {
+            "listenAddress": self.listen_address.value,
+            "port": self.port.value,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class HostDownAlert:
+    """One alert for a collector server whose host metrics stopped (S-030)."""
+
+    after_seconds: HostDownAfterSeconds
+    """How long the metrics are missing first; 120 when none is declared."""
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the host alert with its delay."""
+        return {"afterSeconds": self.after_seconds.value}
+
+
+@dataclass(frozen=True, slots=True)
 class LoggingAlerting:
     """Declared alert delivery topology."""
 
     alertmanager: AlertmanagerBackend
     receivers: tuple[AlertReceiverInventory, ...]
+    bridge: ReceiversBridge | None = None
+    """``alerting.bridge`` (S-030); ``None`` runs no application receivers."""
+    host_down: HostDownAlert | None = None
+    """``alerting.hostDown`` (S-030); ``None`` adds no host alert."""
 
     def as_dict(self) -> dict[str, object]:
-        """Serialize the alerting topology without secret material."""
+        """Serialize the topology, ``bridge`` and ``hostDown`` when declared."""
         alertmanager: dict[str, object] = {
             "listenAddress": self.alertmanager.listen_address.value,
             "port": self.alertmanager.port.value,
@@ -1990,10 +2171,15 @@ class LoggingAlerting:
             alertmanager["packageVersion"] = (
                 self.alertmanager.package_version.value
             )
-        return {
+        result: dict[str, object] = {
             "alertmanager": alertmanager,
             "receivers": [receiver.as_dict() for receiver in self.receivers],
         }
+        if self.bridge is not None:
+            result["bridge"] = self.bridge.as_dict()
+        if self.host_down is not None:
+            result["hostDown"] = self.host_down.as_dict()
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -2415,6 +2601,86 @@ def _application_inventory(document: ResourceDocument) -> ApplicationInventory:
         component_ids=_resource_ids(spec.get("components"), "application components"),
         secret_refs=_secret_references(spec.get("secretRefs")),
         telemetry=_application_telemetry(spec.get("telemetry")),
+        alerting=_application_alerting(spec.get("alerting")),
+    )
+
+
+def _application_alerting(value: object) -> ApplicationAlerting | None:
+    if value is None:
+        return None
+    alerting = _boundary_mapping(value, "application alerting")
+    return ApplicationAlerting(
+        receivers=tuple(
+            _application_receiver(receiver)
+            for receiver in _mapping_list(
+                alerting.get("receivers"), "application receivers"
+            )
+        )
+    )
+
+
+def _application_receiver(content: Mapping[str, object]) -> ApplicationReceiver:
+    raw_match = content.get("match")
+    raw_github_issue = content.get("githubIssue")
+    raw_webhook = content.get("webhook")
+    return ApplicationReceiver(
+        resource_id=ResourceId.from_boundary(content.get("id")),
+        match=None if raw_match is None else _receiver_match(raw_match),
+        github_issue=(
+            None
+            if raw_github_issue is None
+            else _github_issue_receiver(raw_github_issue)
+        ),
+        webhook=None if raw_webhook is None else _webhook_wake_receiver(raw_webhook),
+    )
+
+
+def _receiver_match(value: object) -> ReceiverMatch:
+    match = _boundary_mapping(value, "receiver match")
+    return ReceiverMatch(
+        measures=tuple(
+            AlertMeasure.from_boundary(item)
+            for item in _optional_list(match.get("measure"), "receiver match measure")
+        ),
+        kinds=tuple(
+            AlertKind.from_boundary(item)
+            for item in _optional_list(match.get("kind"), "receiver match kind")
+        ),
+        severities=tuple(
+            AlertSeverity.from_boundary(item)
+            for item in _optional_list(match.get("severity"), "receiver match severity")
+        ),
+    )
+
+
+def _optional_list(value: object, concept: str) -> tuple[object, ...]:
+    return () if value is None else _list(value, concept)
+
+
+def _github_issue_receiver(value: object) -> GithubIssueReceiver:
+    content = _boundary_mapping(value, "github issue receiver")
+    raw_key = content.get("key")
+    return GithubIssueReceiver(
+        repository=GithubRepository.from_boundary(content.get("repository")),
+        label=GithubIssueLabel.from_boundary(content.get("label")),
+        token_secret=SecretName.from_boundary(content.get("tokenSecret")),
+        issues_per_hour=IssuesPerHour.from_boundary(content.get("issuesPerHour")),
+        key=(
+            None
+            if raw_key is None
+            else tuple(
+                IssueKeyLabel.from_boundary(item)
+                for item in _list(raw_key, "github issue receiver key")
+            )
+        ),
+    )
+
+
+def _webhook_wake_receiver(value: object) -> WebhookWakeReceiver:
+    content = _boundary_mapping(value, "webhook receiver")
+    return WebhookWakeReceiver(
+        url=HttpsWebhookUrl.from_boundary(content.get("url")),
+        signing_secret=SecretName.from_boundary(content.get("signingSecret")),
     )
 
 
@@ -3411,6 +3677,8 @@ def _logging_stack_inventory(
 def _logging_alerting(content: Mapping[str, object]) -> LoggingAlerting:
     alertmanager = _mapping(content, "alertmanager")
     raw_package_version = alertmanager.get("packageVersion")
+    raw_bridge = content.get("bridge")
+    raw_host_down = content.get("hostDown")
     return LoggingAlerting(
         alertmanager=AlertmanagerBackend(
             listen_address=IpAddress.from_boundary(
@@ -3429,6 +3697,23 @@ def _logging_alerting(content: Mapping[str, object]) -> LoggingAlerting:
                 content.get("receivers"), "alert receivers"
             )
         ),
+        bridge=None if raw_bridge is None else _receivers_bridge(raw_bridge),
+        host_down=None if raw_host_down is None else _host_down_alert(raw_host_down),
+    )
+
+
+def _receivers_bridge(value: object) -> ReceiversBridge:
+    bridge = _boundary_mapping(value, "alerting bridge")
+    return ReceiversBridge(
+        listen_address=IpAddress.from_boundary(bridge.get("listenAddress")),
+        port=TcpPort.from_boundary(bridge.get("port")),
+    )
+
+
+def _host_down_alert(value: object) -> HostDownAlert:
+    host_down = _boundary_mapping(value, "alerting hostDown")
+    return HostDownAlert(
+        after_seconds=HostDownAfterSeconds.from_boundary(host_down.get("afterSeconds"))
     )
 
 
