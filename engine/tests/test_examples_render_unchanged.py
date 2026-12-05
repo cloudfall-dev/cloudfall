@@ -117,7 +117,11 @@ def _render_logging(host: str, variables: dict[str, object]) -> dict[str, str]:
             **variables,
             "cloudfall_logging_backend_stack": variables["cloudfall_logging_backend"],
         }
+        stack = cast("dict[str, object]", variables["cloudfall_logging_backend"])
         for name, template in LOGGING_BACKEND_TEMPLATES.items():
+            # The role installs Alertmanager's file only for a stack with alerting
+            if template == "alertmanager.yaml.j2" and "alerting" not in stack:
+                continue
             rendered[f"{host}/{name}"] = backend.get_template(template).render(
                 **context
             )
