@@ -118,6 +118,24 @@ argument_specs:
         type: list
         elements: dict
         default: []
+      cloudfall_logging_telemetry:
+        type: dict
+        description: >-
+          What the applications with a component on this server declare
+          (S-029); absent on a server with none, which renders as before
+        options:
+          scrapes:
+            type: list
+            elements: dict
+            required: true
+          journals:
+            type: list
+            elements: dict
+            required: true
+          files:
+            type: list
+            elements: dict
+            required: true
       cloudfall_logging_collector_metrics_role:
         type: str
         default: alloy

@@ -161,8 +161,8 @@ def test_s029_6_a_json_file_source_gets_the_same_stage(
     h1 = _alloy(tmp_path, capsys)["h1"]
 
     source = _block(h1, 'loki.source.file "crm_backend"')
-    process = _block(h1, 'loki.process "crm_backend"')
-    assert "forward_to    = [loki.process.crm_backend.receiver]" in source
+    process = _block(h1, 'loki.process "file__crm_backend"')
+    assert "forward_to    = [loki.process.file__crm_backend.receiver]" in source
     assert 'expressions = { error_class = "\\"error\\"" }' in process
     assert 'values = { error_class = "" }' in process
 
@@ -174,9 +174,34 @@ def test_s029_6_a_text_source_gets_no_stage(
 
     source = _block(h1, 'loki.source.file "crm_backend"')
     assert "forward_to    = [loki.write.cloudfall.receiver]" in source
-    assert 'loki.process "crm_backend"' not in h1
+    assert 'loki.process "file__crm_backend"' not in h1
     # The journal source of the same application still has its stage
     assert 'loki.process "journal"' in h1
+
+
+def test_s029_6_a_file_source_named_journal_gets_its_own_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project(tmp_path)
+    _replace(
+        project / "logging-stacks" / "operations.yaml",
+        "      - id: crm-backend\n",
+        "      - id: journal\n",
+    )
+    _replace(
+        project / "applications" / "crm.yaml", "file: crm-backend", "file: journal"
+    )
+    output = tmp_path / "output"
+    output.mkdir()
+    h1 = render_examples(output, project)["h1/cloudfall.alloy"]
+    capsys.readouterr()
+
+    # Alloy refuses two blocks of one name: the journal's and the file's differ
+    assert h1.count('loki.process "journal" {') == 1
+    source = _block(h1, 'loki.source.file "journal"')
+    process = _block(h1, 'loki.process "file__journal"')
+    assert "forward_to    = [loki.process.file__journal.receiver]" in source
+    assert 'expressions = { error_class = "\\"error\\"" }' in process
 
 
 def test_s029_5_a_metrics_path_with_quotes_and_backslashes_stays_one_string(

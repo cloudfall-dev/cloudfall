@@ -225,15 +225,16 @@ local.file_match "{{ item.id | replace('-', '_') }}" {
 loki.source.file "{{ item.id | replace('-', '_') }}" {
   targets       = local.file_match.{{ item.id | replace('-', '_') }}.targets
 {% if item.id in classified_files %}
-  forward_to    = [loki.process.{{ item.id | replace('-', '_') }}.receiver]
+  forward_to    = [loki.process.file__{{ item.id | replace('-', '_') }}.receiver]
 {% else %}
   forward_to    = [loki.write.cloudfall.receiver]
 {% endif %}
   tail_from_end = true
 }
 {% for source in telemetry.files if source.id == item.id %}
+{# Resource ids have no "__", so a file id such as journal stays apart from the journal's process #}
 
-loki.process "{{ item.id | replace('-', '_') }}" {
+loki.process "file__{{ item.id | replace('-', '_') }}" {
   forward_to = [loki.write.cloudfall.receiver]
 
   stage.json {
