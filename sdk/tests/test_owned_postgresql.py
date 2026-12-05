@@ -217,7 +217,7 @@ def test_owner_may_share_a_name_with_an_application_elsewhere(
 
     config = validate_config(project, SCHEMAS)
 
-    assert config.resource_count == 13
+    assert config.resource_count == 15
 
 
 REMOTE_ACCESS = {"listenAddress": "10.0.0.2", "allowedSources": ["10.0.0.0/24"]}

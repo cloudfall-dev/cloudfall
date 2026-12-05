@@ -1,0 +1,15 @@
+---
+apiVersion: cloudfall/v1
+kind: AlertRule
+metadata:
+  id: crm-request-errors
+  description: Example metric rule over the CRM API's server errors, a symptom users feel
+spec:
+  environment: production
+  expr: sum(rate(http_requests_total{application="crm", code=~"5.."}[5m])) > 0
+  for: 5m
+  severity: critical
+  summary: The CRM API answers with server errors
+  application: crm
+  measure: request-errors
+  kind: symptom

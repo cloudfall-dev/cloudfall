@@ -11,7 +11,7 @@ from cloudfall.inventory import (
     logging_gateway_rules_for_server,
 )
 from cloudfall.validation import ConfigValidationError, validate_config
-from examples_project import copy_examples
+from examples_project import copy_examples, without_telemetry
 
 ROOT = Path(__file__).parents[2]
 SCHEMAS = ROOT / "config" / "schemas" / "v1"
@@ -79,7 +79,7 @@ def test_a_collector_addressed_by_ip_opens_to_that_address(tmp_path: Path) -> No
 
 
 def test_a_single_host_stack_opens_no_port(tmp_path: Path) -> None:
-    project = _project(tmp_path)
+    project = without_telemetry(_project(tmp_path))
     stack = project / "logging-stacks" / "operations.yaml"
     lines = stack.read_text(encoding="utf-8").splitlines(keepends=True)
     stack.write_text(

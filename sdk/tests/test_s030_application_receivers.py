@@ -314,7 +314,11 @@ def test_s030_1_the_examples_without_the_new_fields_serialize_as_before(
         assert "hostDown" not in text
         assert "githubIssue" not in text
     assert application.alerting is None
-    assert application.as_dict() == EXAMPLE_APPLICATION
+    # The example also declares its telemetry (S-029), which this spec leaves alone
+    declared = application.as_dict()
+    assert "telemetry" in declared
+    del declared["telemetry"]
+    assert declared == EXAMPLE_APPLICATION
     assert stack.alerting is not None
     assert stack.alerting.bridge is None
     assert stack.alerting.host_down is None
@@ -348,9 +352,10 @@ def test_s030_2_receivers_without_any_logging_stack_are_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     project = _project(tmp_path)
-    # The stack, and the two resources that need one in their environment
+    # The stack, and the resources that need one in their environment
     (project / "logging-stacks" / "operations.yaml").unlink()
-    (project / "alert-rules" / "postgresql-down.yaml").unlink()
+    for rule in ("postgresql-down", "crm-request-errors", "crm-payment-declined"):
+        (project / "alert-rules" / f"{rule}.yaml").unlink()
     (project / "operator-policies" / "production.yaml").unlink()
 
     assert _refusal(project, capsys) == (
@@ -414,6 +419,8 @@ def test_s030_2_a_host_down_rule_stays_valid_without_the_host_alert(
     rules = _inventory(project).alert_rules
 
     assert sorted(rule.resource_id.value for rule in rules) == [
+        "crm-payment-declined",
+        "crm-request-errors",
         "host-down",
         "postgresql-down",
     ]

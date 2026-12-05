@@ -154,8 +154,10 @@
     ],
     "alerting": {
       "prometheusAvailable": true,
-      "rulesJson": "{\"status\": \"success\", \"data\": {\"groups\": [{\"name\": \"cloudfall\", \"file\": \"/etc/prometheus/cloudfall-rules.yaml\", \"rules\": [{\"name\": \"postgresql_down\", \"type\": \"alerting\", \"state\": \"inactive\", \"health\": \"ok\", \"query\": \"pg_up{service=\\\"postgresql-main\\\"} == 0\", \"duration\": 60}]}]}}",
-      "alertsJson": "{\"status\": \"success\", \"data\": {\"alerts\": []}}"
+      "rulesJson": "{\"status\": \"success\", \"data\": {\"groups\": [{\"name\": \"cloudfall\", \"file\": \"/etc/prometheus/cloudfall-rules.yaml\", \"rules\": [{\"name\": \"crm_request_errors\", \"type\": \"alerting\", \"state\": \"inactive\", \"health\": \"ok\", \"query\": \"sum(rate(http_requests_total{application=\\\"crm\\\",code=~\\\"5..\\\"}[5m])) > 0\", \"duration\": 300}, {\"name\": \"postgresql_down\", \"type\": \"alerting\", \"state\": \"inactive\", \"health\": \"ok\", \"query\": \"pg_up{service=\\\"postgresql-main\\\"} == 0\", \"duration\": 60}]}]}}",
+      "alertsJson": "{\"status\": \"success\", \"data\": {\"alerts\": []}}",
+      "lokiRulesAvailable": true,
+      "lokiRulesJson": "{\"status\": \"success\", \"data\": {\"groups\": [{\"name\": \"cloudfall\", \"file\": \"cloudfall.yaml\", \"rules\": [{\"name\": \"crm_payment_declined\", \"type\": \"alerting\", \"state\": \"inactive\", \"health\": \"ok\", \"query\": \"(sum by (error_class)(count_over_time({application=\\\"crm\\\"} | error_class=\\\"PaymentDeclined\\\"[5m])) > 0)\", \"duration\": 0}]}]}}"
     },
     "certificates": [
       {

@@ -47,3 +47,15 @@ limits_config:
 
 analytics:
   reporting_enabled: false
+
+# S-029: the log rules under rules/fake/ (fake is the tenant without
+# auth_enabled), sent to the stack's Alertmanager
+ruler:
+  storage:
+    type: local
+    local:
+      directory: /var/lib/loki-cloudfall/rules
+  rule_path: /var/lib/loki-cloudfall/ruler
+  alertmanager_url: http://127.0.0.1:9093
+  evaluation_interval: 60s
+  enable_api: true

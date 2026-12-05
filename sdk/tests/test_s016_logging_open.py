@@ -28,7 +28,7 @@ from cloudfall.logging_open import (
     start_forward,
 )
 from cloudfall.validation import validate_config
-from examples_project import copy_examples
+from examples_project import copy_examples, without_telemetry
 
 ROOT = Path(__file__).parents[2]
 SCHEMAS = ROOT / "config" / "schemas" / "v1"
@@ -124,7 +124,7 @@ def test_a_stack_not_declared_is_not_found() -> None:
 
 
 def test_a_project_without_a_stack_is_refused(tmp_path: Path) -> None:
-    project = copy_examples(tmp_path / "project")
+    project = without_telemetry(copy_examples(tmp_path / "project"))
     for directory in ("logging-stacks", "alert-rules", "operator-policies"):
         for path in (project / directory).iterdir():
             path.unlink()

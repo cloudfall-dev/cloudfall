@@ -1,0 +1,87 @@
+logging {
+  level  = "info"
+  format = "logfmt"
+}
+
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+}
+
+loki.write "cloudfall" {
+  external_labels = {
+    environment = "production",
+    server      = "h2",
+  }
+
+  endpoint {
+    url = "https://logs.example.internal:3101/loki/api/v1/push"
+
+    tls_config {
+      ca_file     = "/etc/cloudfall/logging/ca.crt"
+      cert_file   = "/etc/cloudfall/logging/client.crt"
+      key_file    = "/etc/cloudfall/logging/client.key"
+      server_name = "logs.example.internal"
+      min_version = "TLS12"
+    }
+  }
+}
+
+loki.source.journal "systemd" {
+  forward_to    = [loki.write.cloudfall.receiver]
+  relabel_rules = loki.relabel.journal.rules
+  max_age       = "24h"
+  labels = {
+    source = "journal",
+  }
+}
+
+prometheus.exporter.unix "host" {
+}
+
+prometheus.scrape "host" {
+  targets         = prometheus.exporter.unix.host.targets
+  forward_to      = [prometheus.remote_write.cloudfall.receiver]
+  scrape_interval = "60s"
+}
+
+prometheus.remote_write "cloudfall" {
+  external_labels = {
+    environment = "production",
+    server      = "h2",
+  }
+
+  endpoint {
+    url = "https://logs.example.internal:3101/api/v1/write"
+
+    tls_config {
+      ca_file     = "/etc/cloudfall/logging/ca.crt"
+      cert_file   = "/etc/cloudfall/logging/client.crt"
+      key_file    = "/etc/cloudfall/logging/client.key"
+      server_name = "logs.example.internal"
+      min_version = "TLS12"
+    }
+  }
+}
+
+local.file_match "crm_backend" {
+  path_targets = [
+    {
+      "__path__" = "/var/log/crm/backend/*.log",
+      "source"   = "file",
+      "job"      = "crm-backend",
+      "application"  = "crm",
+      "component" = "crm-backend",
+    },
+  ]
+}
+
+loki.source.file "crm_backend" {
+  targets       = local.file_match.crm_backend.targets
+  forward_to    = [loki.write.cloudfall.receiver]
+  tail_from_end = true
+}

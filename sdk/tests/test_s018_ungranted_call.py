@@ -47,7 +47,7 @@ from cloudfall.operator import (
     ProposalStore,
 )
 from cloudfall.validation import SchemaCatalog, validate_config
-from examples_project import copy_examples
+from examples_project import copy_examples, without_telemetry
 from test_agent_server import _serve, _talk
 from test_compatibility_surface import MCP_TOOLS, _check, _listed, _tool_names
 from test_deploy_approval import _write_artifact
@@ -412,7 +412,7 @@ def test_s018_1_a_migrate_with_no_pending_step_answers_complete(
 def test_s018_8_one_environment_without_a_grant_proposes_the_whole_run(
     tmp_path: Path,
 ) -> None:
-    project = _staging_project(tmp_path, "deploy")
+    project = without_telemetry(_staging_project(tmp_path, "deploy"))
     _write_artifact(project)
     # h3, in production, joins crm-backend's staging servers h1 and h2.
     h2 = (project / "servers" / "h2.yaml").read_text(encoding="utf-8")

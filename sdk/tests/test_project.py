@@ -391,7 +391,7 @@ def test_cli_finds_the_project_in_the_current_directory(
 
     payload = json.loads(capsys.readouterr().out)
     assert exit_code == 0
-    assert payload["data"]["resources"] == 12
+    assert payload["data"]["resources"] == 14
 
 
 def test_cli_reports_a_missing_project_as_json(

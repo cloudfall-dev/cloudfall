@@ -69,8 +69,12 @@ def _checks(tmp_path: Path, loki: dict[str, object] | None) -> dict[str, AuditCh
     shutil.copytree(COMPLIANT, observations)
     h1 = observations / "h1.json"
     content = json.loads(h1.read_text(encoding="utf-8"))
-    if loki is not None:
-        content["spec"]["alerting"].update(loki)
+    alerting = content["spec"]["alerting"]
+    if loki is None:
+        # A snapshot taken before S-029, which never collected Loki's rules
+        del alerting["lokiRulesAvailable"], alerting["lokiRulesJson"]
+    else:
+        alerting.update(loki)
     h1.write_text(json.dumps(content), encoding="utf-8")
     inventory = PlatformInventory.from_state(validate_config(project, SCHEMAS))
     report = audit_inventory(inventory, load_observations(observations, SCHEMAS))

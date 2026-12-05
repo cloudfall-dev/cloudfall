@@ -39,10 +39,12 @@ spec:
 
 def _backend(tmp_path: Path, *, log_rule: bool) -> dict[str, object]:
     project = copy_examples(tmp_path / "config")
+    # The examples declare this log rule since #668: written, or taken out
+    rule = project / "alert-rules" / "crm-payment-declined.yaml"
     if log_rule:
-        (project / "alert-rules" / "crm-payment-declined.yaml").write_text(
-            LOG_RULE, encoding="utf-8"
-        )
+        rule.write_text(LOG_RULE, encoding="utf-8")
+    else:
+        rule.unlink(missing_ok=True)
     state = validate_config(project, SCHEMAS)
     rendered = render_ansible_inventory(PlatformInventory.from_state(state))
     hosts = cast(
@@ -117,9 +119,9 @@ def test_s029_8_the_rules_file_holds_the_log_rule_and_its_six_labels(
         ]
     }
     # Prometheus never gets it
-    assert [rule["id"] for rule in host["cloudfall_alert_rules"]] == [  # type: ignore[attr-defined]
-        "postgresql-down"
-    ]
+    metric_rules = [rule["id"] for rule in host["cloudfall_alert_rules"]]  # type: ignore[attr-defined]
+    assert "postgresql-down" in metric_rules
+    assert "crm-payment-declined" not in metric_rules
 
 
 def test_s029_8_without_a_log_rule_there_is_no_ruler_and_no_rules_file(

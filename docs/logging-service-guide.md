@@ -239,6 +239,105 @@ records:
   declared here are checked by `cloudfall audit` like any other service,
   so the stack that produces the evidence is itself evidence
 
+## Application telemetry and log rules
+
+A stack collects every collector's journal and host metrics on its own. What an
+application gives out besides, its metrics endpoint and the log lines that name
+an error, it declares in its own `spec.telemetry` (S-029), as the
+[`crm` example](../config/examples/applications/crm.yaml) does:
+
+```yaml
+spec:
+  components: [crm-backend]
+  telemetry:
+    metrics:
+      prometheus:
+        - component: crm-backend
+          port: 9464
+          path: /metrics
+    logs:
+      - component: crm-backend
+        format: json
+        errorClassField: error.fingerprint
+      - file: crm-backend
+        format: text
+```
+
+On every server that runs a declared component, the collector then:
+
+- scrapes `http://127.0.0.1:<port><path>` (default path `/metrics`) at the
+  stack's collection interval, and labels every series `application` and
+  `component` beside `environment` and `server`. An endpoint that does not
+  answer shows as `up{application="crm", component="crm-backend"} == 0`
+- labels the journal lines of the component's unit (`<service.name>.service`)
+  `application` and `component`; the lines of every other unit keep the labels
+  they had
+- for a `json` source with `errorClassField`, journal or file, copies that field's
+  value (a dotted path of one to eight segments, such as `error.fingerprint` or
+  a top-level `error`) into Loki structured metadata `error_class`. It is never
+  a stream label, so a new error class makes no new stream; a line that is not
+  JSON, or has no such field, passes as it was
+
+A `logs` entry names exactly one of `component` (its journal) and `file` (the
+id of a `collectors.files` entry whose `application` is this one). A component
+named in `telemetry` must be in the application's `spec.components` and belong
+to it (its own `spec.application`): an application that only lists another's
+component cannot declare its telemetry, as a second scrape of the same endpoint
+would stop Alloy. Every server of a component named in `telemetry` must be in a
+stack's `collectors.servers`.
+`config validate` refuses the rest: `telemetry_component_not_in_application`,
+`telemetry_component_duplicated`, `telemetry_log_file_missing` and
+`telemetry_server_not_collected`. Queries over application telemetry use
+`application`, `component`, `environment`, `server` and, for logs,
+`error_class`:
+
+```logql
+sum by (error_class) (count_over_time({application="crm"} | error_class != "" [5m]))
+```
+
+### Log rules
+
+An `AlertRule` with `source: logs` is a LogQL metric query, evaluated by Loki's
+ruler instead of Prometheus (see the
+[`crm-payment-declined` example](../config/examples/alert-rules/crm-payment-declined.yaml)).
+The backend renders the environment's log rules into
+`<backend.storage.path>/rules/fake/cloudfall.yaml` and adds a `ruler` block to
+Loki's configuration that sends their alerts to the stack's Alertmanager, so
+they reach the same receivers as a metric rule's. Both exist only while the
+environment has a log rule: a stack without one renders Loki's configuration
+as before, and removing the last log rule removes the file. A log rule needs a
+stack with `alerting` (`alert_rule_logs_without_alerting`).
+
+`cloudfall audit` checks a log rule under the same `alerting.rules[<id>]` as a
+metric rule: compliant when Loki's ruler lists it with health `ok`, drift when
+it is missing, unhealthy, or Loki's rules could not be read.
+
+The operator reads Prometheus' alerts through the gateway, so it does not see a
+log rule's alert yet; Alertmanager delivers it to the receivers.
+
+### The label set
+
+Every rule, metric or log, can carry one bounded label set, and a log rule must.
+It is what a receiver, a router and the operator match on, so none of them has
+to read an alert's summary:
+
+| Label | Values | Declared as | Required |
+| --- | --- | --- | --- |
+| `application` | the id of a declared `Application` | `spec.application` | on a rule about an application; absent on a rule about a host or a service |
+| `measure` | a slug of what is measured, such as `request-errors`, `latency`, `error-class` or `saturation` | `spec.measure` | with `kind` |
+| `kind` | `symptom` (users feel it now) or `cause` (something that leads to a symptom) | `spec.kind` | with `measure` |
+| `severity` | `warning` or `critical` | `spec.severity` | yes |
+
+The rule's fields render as labels of the same names, beside `environment` and
+`cloudfall_rule`, and replace a label of the same name on the series its
+expression returns; other series labels, such as `server` or `error_class`,
+pass through to the alert. `measure` and `kind` come together, and
+`application` needs both. A metric rule without them still validates and
+renders as before, with one `ALERT_RULE_UNLABELLED` warning from
+`config validate` naming it (see the
+[`crm-request-errors` example](../config/examples/alert-rules/crm-request-errors.yaml)
+for a labelled one).
+
 ## Roll back the pilot
 
 Because Filebeat remains active, collector rollback is limited to Alloy:
