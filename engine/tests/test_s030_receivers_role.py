@@ -55,7 +55,10 @@ ALERTMANAGER_CONFIGURATION = (
     "Install declared Alertmanager configuration before package configuration"
 )
 ENABLE = "Enable logging backend services"
-READINESS = "Wait for the receivers bridge readiness"
+READINESS = "Hold the deploy to a receivers bridge that can deliver"
+WAIT = "Wait for the receivers bridge and every receiver to be ready"
+NOT_READY = "Name the receivers that are not ready"
+ANSWER = "cloudfall_logging_backend_receivers_readiness"
 PREFLIGHT = "Check the service users reach their files before anything is installed"
 RESTART = "Restart the receivers bridge"
 DELIVER = "Deliver the credentials Cloudfall staged for the receivers bridge"
@@ -171,13 +174,25 @@ def started() -> Iterator[list[Bridge]]:
 
 
 def _start(
-    directory: Path, context: dict[str, Any], started: list[Bridge]
+    directory: Path,
+    context: dict[str, Any],
+    started: list[Bridge],
+    *,
+    without: str | None = None,
 ) -> tuple[Bridge, str]:
-    """Run the real program on the rendered ``receivers.json``; return it too."""
+    """Run the real program on the rendered ``receivers.json``; return it too.
+
+    ``without`` names a credential the program is not given.
+    """
     rendered = _render("receivers.json.j2", context)
     configuration = json.loads(rendered)
     directory.mkdir()
-    bridge = Bridge(directory, configuration, credentials(configuration))
+    given = {
+        name: value
+        for name, value in credentials(configuration).items()
+        if name != without
+    }
+    bridge = Bridge(directory, configuration, given)
     # The file the role writes, byte for byte, in place of the helper's own
     (directory / "receivers.json").write_text(rendered, encoding="utf-8")
     started.append(bridge)
@@ -644,3 +659,114 @@ def test_s030_5_a_credential_no_receiver_declares_is_removed(bridged: Path) -> N
         "/etc/cloudfall/receivers/crm/retired-token",
     ]
     assert remove["ansible.builtin.file"] == {"path": "{{ item }}", "state": "absent"}
+
+
+# --- The deploy holds the bridge to its receivers (Q-1) ---------------------
+
+
+def _answered(**ready: bool) -> dict[str, Any]:
+    """Return a registered ``GET /v1/status`` answer with ``crm``'s receivers."""
+    receivers = [
+        {"application": "crm", "id": receiver, "ready": state}
+        for receiver, state in ready.items()
+    ]
+    status = {"configSha256": "0" * 64, "receivers": receivers}
+    return {"status": 200, "content": json.dumps(status)}
+
+
+def _readiness() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the task that waits and the task that fails naming who is not ready."""
+    held = _tasks("main.yml")[READINESS]
+    (wait,) = held["block"]
+    (refuse,) = held["rescue"]
+    assert wait["name"] == WAIT
+    assert refuse["name"] == NOT_READY
+    assert wait["register"] == ANSWER
+    return wait, refuse
+
+
+@pytest.mark.parametrize(
+    ("answer", "ready"),
+    [
+        (_answered(incidents=True, wake=True), True),
+        # A bridge no application uses passes on the status code alone
+        (_answered(), True),
+        (_answered(incidents=False, wake=True), False),
+        (_answered(incidents=True, wake=False), False),
+        (_answered(incidents=False, wake=False), False),
+        # The bridge does not answer yet: no content to read
+        ({"status": -1, "msg": "Connection refused"}, False),
+        ({"status": 503, "content": ""}, False),
+        ({"failed": True}, False),
+    ],
+)
+def test_the_deploy_waits_until_every_receiver_is_ready(
+    bridged: Path,
+    answer: dict[str, Any],
+    ready: bool,  # noqa: FBT001 - a parametrized outcome
+) -> None:
+    wait, _ = _readiness()
+    context = {**_context(bridged), ANSWER: answer}
+
+    assert _holds(wait["until"], context) is ready
+    module = wait["ansible.builtin.uri"]
+    assert _evaluate(module["url"], context) == f"{BRIDGE_URL}/v1/status"
+    assert module["return_content"] is True
+    assert (wait["retries"], wait["delay"]) == (12, 5)
+
+
+@pytest.mark.parametrize(
+    ("answer", "named", "unnamed"),
+    [
+        (
+            _answered(incidents=False, wake=True),
+            "not ready (application/receiver): crm/incidents.",
+            "crm/wake",
+        ),
+        (
+            _answered(incidents=False, wake=False),
+            "not ready (application/receiver): crm/incidents, crm/wake.",
+            "did not answer",
+        ),
+        (
+            {"status": -1, "msg": "Connection refused"},
+            "did not answer GET /v1/status with 200.",
+            "crm/",
+        ),
+        ({"failed": True}, "did not answer GET /v1/status with 200.", "crm/"),
+    ],
+)
+def test_a_bridge_that_cannot_deliver_fails_the_deploy_naming_its_receivers(
+    bridged: Path, answer: dict[str, Any], named: str, unnamed: str
+) -> None:
+    _, refuse = _readiness()
+    context = {**_context(bridged), ANSWER: answer}
+
+    message = _evaluate(refuse["ansible.builtin.fail"]["msg"], context)
+
+    assert message.startswith("The receivers bridge ")
+    assert named in message
+    assert unnamed not in message
+    assert "journalctl -u cloudfall-receivers" in message
+    # Ids and where to read on, never a credential's file or value
+    assert "/etc/cloudfall" not in message
+    assert "{" not in message
+
+
+def test_a_receiver_without_its_credential_holds_the_deploy(
+    bridged: Path, tmp_path: Path, started: list[Bridge]
+) -> None:
+    # What the program itself answers when a credential did not load, as
+    # under a systemd that could not mount the unit's credentials
+    wait, refuse = _readiness()
+    context = _context(bridged)
+    bridge, _ = _start(
+        tmp_path / "bridge", context, started, without="crm.github-issues-token"
+    )
+    status = bridge.get("/v1/status")
+    context[ANSWER] = {"status": status.status, "content": status.body.decode("utf-8")}
+
+    assert status.status == 200
+    assert not _holds(wait["until"], context)
+    message = _evaluate(refuse["ansible.builtin.fail"]["msg"], context)
+    assert "not ready (application/receiver): crm/incidents." in message
