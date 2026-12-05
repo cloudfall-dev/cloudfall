@@ -251,13 +251,15 @@ class GithubStandIn(_StandIn):
             return Reply.of(422, {"message": "the stand-in lists open issues only"})
         size = int(query["per_page"][0])
         page = int(query.get("page", ["1"])[0])
+        # GitHub tells label names apart without regard to case.
+        wanted = query["labels"][0].casefold()
         with self._lock:
             matching = [
                 each.listed()
                 for each in reversed(self.issues)
                 if each.repository == repository
                 and each.state == "open"
-                and query["labels"][0] in each.labels
+                and wanted in [label.casefold() for label in each.labels]
             ]
         return Reply.of(200, matching[(page - 1) * size : page * size])
 

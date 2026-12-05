@@ -313,6 +313,130 @@ def test_s030_8_issue_github_left_unlabelled_is_not_followed_by_another(
         assert len(github.issues_of()) == 1
 
 
+class _RelabellingGithub(GithubStandIn):
+    """GitHub that answers a new issue with the labels the test names."""
+
+    def __init__(self, *labels: str) -> None:
+        super().__init__()
+        self._labels = labels
+
+    def _open(self, repository: str, sent: dict[str, Any]) -> Reply:
+        return super()._open(repository, {**sent, "labels": list(self._labels)})
+
+
+def test_s030_8_unlabelled_issue_stops_the_receiver_and_is_kept_as_written(
+    webhook: WebhookStandIn, start: Start
+) -> None:
+    with _LabelDroppingGithub() as github:
+        receiver = issues_receiver(issuesPerHour=1)
+        bridge = start(config(github, receiver, webhook_receiver(webhook)))
+        first = alert("aa01", **DECLINED)
+
+        # The issue exists, so the delivery is answered and the wake names it.
+        assert bridge.notify("crm", first).status == 200
+        assert webhook.requests[0].json()["issues"] == [{"number": 1, "url": ISSUE_URL}]
+
+        assert bridge.get("/v1/status").json()["receivers"] == [
+            {"application": "crm", "id": "incidents", "ready": False},
+            {"application": "crm", "id": "wake", "ready": True},
+        ]
+        assert (
+            "receiver-not-ready application=crm receiver=incidents"
+            " repository=acme/crm reason=label-not-applied"
+        ) in bridge.journal()
+        # Written and counted: a restart neither opens it again nor forgets it.
+        state = bridge.state()["receivers"]["crm/incidents"]
+        assert len(state["opened"]) == 1
+        [firing] = [each["firing"] for each in state["keys"].values()]
+        assert list(firing) == ["aa01"]
+        # Until then the receiver makes no request, whatever arrives.
+        before = len(github.requests)
+        for alerts in (
+            [first],
+            [first, alert("aa02", **{**DECLINED, "server": "h2"})],
+            [alert("aa01", resolved_at="2026-12-05T11:00:00Z", **DECLINED)],
+            [alert("bb03", error_class="CardExpired")],
+        ):
+            assert bridge.notify("crm", *alerts).status == 503
+        assert len(github.requests) == before
+        line = "receiver-skipped application=crm receiver=incidents repository=acme/crm"
+        assert bridge.journal().count(line) == 4
+
+
+def test_s030_8_unlabelled_issue_stops_the_keys_left_in_its_notification(
+    start: Start,
+) -> None:
+    with _LabelDroppingGithub() as github:
+        bridge = start(config(github, issues_receiver()))
+
+        answer = bridge.notify(
+            "crm",
+            alert("aa01", error_class="PaymentDeclined"),
+            alert("bb02", error_class="CardExpired"),
+        )
+
+        # One key was left unwritten, so Alertmanager is not told it is done.
+        assert answer.status == 503
+        assert len(github.issues_of()) == 1
+        assert len(github.writes()) == 1
+
+
+def test_s030_8_restart_with_the_label_applied_goes_on_and_finds_no_duplicate(
+    start: Start,
+) -> None:
+    with _LabelDroppingGithub() as github:
+        bridge = start(config(github, issues_receiver()))
+        first = alert("aa01", **DECLINED)
+        assert bridge.notify("crm", first).status == 200
+        [issue] = github.issues_of()
+
+        # Someone labels the issue, and the unit restarts.
+        issue.labels = ["incident"]
+        bridge.stop()
+        bridge.start()
+
+        assert bridge.get("/v1/status").json()["receivers"][0]["ready"] is True
+        before = len(github.requests)
+        assert bridge.notify("crm", first).status == 200
+        assert len(github.requests) == before
+        more = alert("aa02", **{**DECLINED, "server": "h2"})
+        assert bridge.notify("crm", first, more).status == 200
+        assert len(github.issues_of()) == 1
+        assert len(issue.comments) == 1
+
+
+def test_s030_8_label_github_answers_with_reaches_no_journal_line_or_answer(
+    start: Start,
+) -> None:
+    with _RelabellingGithub(f"{SENTINEL}-label", "incident-2") as github:
+        bridge = start(config(github, issues_receiver()))
+
+        answers = [
+            bridge.notify("crm", alert(**DECLINED)),
+            bridge.get("/v1/status"),
+        ]
+
+        assert answers[1].json()["receivers"][0]["ready"] is False
+        assert bridge.journal()[-1].endswith("reason=label-not-applied")
+        for text in (*bridge.journal(), *(each.body.decode() for each in answers)):
+            assert SENTINEL not in text
+
+
+def test_s030_8_label_is_told_apart_as_github_does_without_regard_to_case(
+    start: Start,
+) -> None:
+    with _RelabellingGithub("Incident") as github:
+        bridge = start(config(github, issues_receiver()))
+
+        assert bridge.notify("crm", alert("aa01", **DECLINED)).status == 200
+        more = alert("aa02", **{**DECLINED, "server": "h2"})
+        assert bridge.notify("crm", more).status == 200
+
+        assert bridge.get("/v1/status").json()["receivers"][0]["ready"] is True
+        [issue] = github.issues_of()
+        assert len(issue.comments) == 1
+
+
 def test_s030_8_open_issue_is_found_on_a_later_page_and_no_pull_request_is_taken(
     github: GithubStandIn, start: Start
 ) -> None:

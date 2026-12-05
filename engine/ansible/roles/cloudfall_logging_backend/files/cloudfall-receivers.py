@@ -85,7 +85,9 @@ answer and no journal line repeats anything a client sent):
   ``json.dumps(config, sort_keys=True, separators=(",", ":"))`` (Python's
   default ASCII escaping) of the loaded file. A receiver is not ready when
   its credential is missing, unreadable, empty or not usable as a header
-  value, or once GitHub answered its token ``401`` or ``403``.
+  value, once GitHub answered its token ``401`` or ``403``, or once GitHub
+  opened its issue without the declared label. It stays so until a restart,
+  writes nothing meanwhile, and its notifications are answered ``503``.
 
 The github-issue receiver keys an issue by ``environment``, ``application``,
 ``measure`` and the receiver's ``key`` labels, and writes the key into the
@@ -99,6 +101,13 @@ at a time per repository and key, and writes only about alerts it has not
 written about: an alert is new when its identity is, or when it fires with
 another ``startsAt`` than the one written. An issue's URL is built as
 ``https://github.com/<repository>/issues/<number>``.
+
+GitHub opens an issue without its labels, and still answers ``201``, for a
+token whose account may not label issues. The list by label would never find
+that issue, so the receiver checks the answer to each new issue for the
+declared label (by name, whatever the case) and, when it is missing, keeps
+the issue as written and counted, writes
+``receiver-not-ready ... reason=label-not-applied`` and stops as above.
 
 The webhook receiver gets one ``POST`` per notification and per ``measure``,
 ``kind`` and ``severity`` in it (one, unless two rules share a measure), after
@@ -215,6 +224,8 @@ _HTTP_NOT_IMPLEMENTED = 501
 _HTTP_UNAVAILABLE = 503
 _LAST_PORT = 65535
 UNREADABLE_ANSWER = "unreadable-answer"
+GITHUB_REFUSED = "github-refused"
+LABEL_NOT_APPLIED = "label-not-applied"
 
 
 class StartError(Exception):
@@ -257,6 +268,10 @@ class GithubError(Exception):
     def refused(self) -> bool:
         """Whether GitHub refused the token (``401`` or ``403``)."""
         return self.status in {str(_HTTP_UNAUTHORIZED), str(_HTTP_FORBIDDEN)}
+
+
+class ReceiverStoppedError(Exception):
+    """A receiver was marked not ready while a notification was under way."""
 
 
 # --- The configuration -----------------------------------------------------
@@ -1017,7 +1032,6 @@ class Outbound:
 class _ReceiverState:
     opened: list[dt.datetime] = dataclasses.field(default_factory=list)
     keys: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
-    reserved: int = 0
 
 
 class State:
@@ -1132,21 +1146,11 @@ class State:
         with self._lock:
             return dict(self._receivers[receiver].keys.get(key.text, {}))
 
-    def reserve(self, receiver: str, limit: int) -> bool:
-        """Take one of the hour's issues, unless the receiver is at its limit."""
+    def opened_in_window(self, receiver: str) -> int:
+        """Count the issues the receiver opened in the last 60 minutes."""
         horizon = _now() - dt.timedelta(seconds=WINDOW_SECONDS)
         with self._lock:
-            state = self._receivers[receiver]
-            recent = sum(1 for each in state.opened if each > horizon)
-            if recent + state.reserved >= limit:
-                return False
-            state.reserved += 1
-            return True
-
-    def release(self, receiver: str) -> None:
-        """Give back an issue that was reserved and not opened."""
-        with self._lock:
-            self._receivers[receiver].reserved -= 1
+            return sum(1 for each in self._receivers[receiver].opened if each > horizon)
 
     def record(
         self,
@@ -1171,7 +1175,6 @@ class State:
             for alert in resolved:
                 firing.pop(alert.id, None)
             if opened:
-                state.reserved -= 1
                 state.opened.append(_now())
             try:
                 self._save()
@@ -1299,8 +1302,13 @@ class GithubCall:
                 return min(found, default=None)
         raise GithubError(operation, "too-many-issues")
 
-    def open(self, title: str, body: str) -> int:
-        """Open an issue with the declared label; return its number."""
+    def open(self, title: str, body: str) -> tuple[int, bool]:
+        """Open an issue with the declared label.
+
+        Return its number, and whether GitHub's answer carries the label:
+        GitHub drops the labels of a new issue, and still answers ``201``,
+        when the token's account may open issues but not label them.
+        """
         operation = "open-issue"
         created = self._call(
             operation,
@@ -1308,7 +1316,7 @@ class GithubCall:
             {"title": title, "body": body, "labels": [self.target.label]},
             _HTTP_CREATED,
         )
-        return _issue_number(created, operation)
+        return _issue_number(created, operation), _labelled(created, self.target.label)
 
     def comment(self, number: int, body: str) -> None:
         """Comment on an issue."""
@@ -1335,18 +1343,41 @@ def _issue_number(issue: object, operation: str) -> int:
     return number
 
 
+def _labelled(issue: object, label: str) -> bool:
+    """Whether an issue GitHub answered with has the label, by GitHub's rule.
+
+    GitHub tells label names apart without regard to case.
+    """
+    labels = issue.get("labels") if isinstance(issue, dict) else None
+    if not isinstance(labels, list):
+        return False
+    names = [each.get("name") if isinstance(each, dict) else each for each in labels]
+    return any(
+        isinstance(name, str) and name.casefold() == label.casefold() for name in names
+    )
+
+
 class GithubIssues:
     """Opens one issue per key and comments on it, through GitHub's REST API."""
 
     def __init__(
-        self, config: Config, outbound: Outbound, state: State, journal: Journal
+        self,
+        config: Config,
+        outbound: Outbound,
+        state: State,
+        journal: Journal,
+        credentials: Credentials,
     ) -> None:
         """Keep what the receiver works with."""
         self._api = config.github_api
         self._outbound = outbound
         self._state = state
         self._journal = journal
+        self._credentials = credentials
         self._locks = KeyLocks()
+        # One new issue at a time per receiver: the answer to one decides
+        # whether the receiver may open the next.
+        self._opening = {each.name: threading.Lock() for each in config.receivers}
 
     def call(self, target: GithubIssue, token: str) -> GithubCall:
         """Prepare the calls of a receiver with its token."""
@@ -1362,6 +1393,8 @@ class GithubIssues:
         """
         repository = call.target.repository
         with self._locks.held(repository, key):
+            if not self._credentials.ready(receiver):
+                raise ReceiverStoppedError
             known = self._state.written_about(receiver.name, key)
             # New: not written about, or fired again since (another start).
             fired = [
@@ -1389,22 +1422,29 @@ class GithubIssues:
     def _open(
         self, receiver: Receiver, call: GithubCall, key: IssueKey, firing: list[Alert]
     ) -> Written | None:
-        """Open a key's issue, unless the receiver's limit holds it back."""
+        """Open a key's issue, unless the receiver's limit holds it back.
+
+        An issue GitHub left without the declared label stops the receiver:
+        the list by label would never find it, so every later alert of the
+        key would open one more. That issue is kept as written and counted,
+        and the receiver writes nothing further until the program restarts.
+        """
         limit = call.target.issues_per_hour
-        if not self._state.reserve(receiver.name, limit):
+        with self._opening[receiver.name]:
+            if not self._credentials.ready(receiver):
+                raise ReceiverStoppedError
+            if self._state.opened_in_window(receiver.name) >= limit:
+                self._journal.write(
+                    "issue-held-back", **receiver.fields, limit=limit, key=key.text
+                )
+                return None
+            number, labelled = call.open(key.title, issue_body(key, firing))
+            self._state.record(receiver.name, key, fired=firing, opened=True)
             self._journal.write(
-                "issue-held-back", **receiver.fields, limit=limit, key=key.text
+                "issue-opened", **receiver.fields, number=number, key=key.text
             )
-            return None
-        try:
-            number = call.open(key.title, issue_body(key, firing))
-        except GithubError:
-            self._state.release(receiver.name)
-            raise
-        self._state.record(receiver.name, key, fired=firing, opened=True)
-        self._journal.write(
-            "issue-opened", **receiver.fields, number=number, key=key.text
-        )
+            if not labelled:
+                self._credentials.stop(receiver, LABEL_NOT_APPLIED)
         return Written.of(call.target.repository, number, firing)
 
 
@@ -1532,13 +1572,18 @@ class Credentials:
         self._journal.write("receiver-not-ready", **receiver.fields, reason=reason)
 
     def ready(self, receiver: Receiver) -> bool:
-        """Whether the receiver has a credential GitHub has not refused."""
+        """Whether the receiver has a credential and nothing stopped it."""
         with self._lock:
             return receiver.name not in self._unready
 
-    def refuse(self, receiver: Receiver) -> None:
-        """Mark a receiver whose token GitHub refused, until the next start."""
-        self._mark(receiver, "github-refused")
+    def stop(self, receiver: Receiver, reason: str) -> None:
+        """Mark a receiver not ready until the next start.
+
+        ``reason`` is ``GITHUB_REFUSED`` (GitHub answered its token ``401``
+        or ``403``) or ``LABEL_NOT_APPLIED`` (GitHub opened its issue without
+        the declared label).
+        """
+        self._mark(receiver, reason)
 
     def value(self, receiver: Receiver) -> bytes:
         """Return the receiver's credential."""
@@ -1562,7 +1607,7 @@ class Bridge:
         self.wake = Wake(pauses.wait_seconds)
         self.journal = journal
         self._credentials = credentials
-        self._github = GithubIssues(config, outbound, state, journal)
+        self._github = GithubIssues(config, outbound, state, journal, credentials)
         self._webhooks = Webhooks(outbound, journal, pauses.webhook_backoff_seconds)
 
     def status(self) -> dict[str, object]:
@@ -1615,7 +1660,13 @@ class Bridge:
         alerts: Sequence[Alert],
         written: list[Written],
     ) -> bool:
-        """Run one github-issue receiver; whether every key succeeded."""
+        """Run one github-issue receiver; whether every key succeeded.
+
+        A receiver that is stopped on the way (GitHub refused its token, or
+        left its new issue without the label) writes nothing about the keys
+        left, so they count as not succeeded and Alertmanager is answered
+        ``503``, as it is for every later notification until a restart.
+        """
         if not self._credentials.ready(receiver):
             self.journal.write("receiver-skipped", **receiver.fields)
             return False
@@ -1632,12 +1683,13 @@ class Bridge:
                 component=alert.component if "component" in target.key else None,
             )
             groups.setdefault(key.text, (key, []))[1].append(alert)
-        succeeded = True
-        for text in sorted(groups):
+        pending = sorted(groups)
+        failed = False
+        while pending and self._credentials.ready(receiver):
             try:
-                issue = self._github.handle(receiver, call, *groups[text])
+                issue = self._github.handle(receiver, call, *groups[pending.pop(0)])
             except GithubError as fault:
-                succeeded = False
+                failed = True
                 self.journal.write(
                     "github-error",
                     **receiver.fields,
@@ -1645,12 +1697,15 @@ class Bridge:
                     status=fault.status,
                 )
                 if fault.refused:
-                    self._credentials.refuse(receiver)
-                    break
+                    self._credentials.stop(receiver, GITHUB_REFUSED)
+                continue
+            except ReceiverStoppedError:
+                failed = True
+                self.journal.write("receiver-skipped", **receiver.fields)
                 continue
             if issue is not None:
                 written.append(issue)
-        return succeeded
+        return not failed and not pending
 
     def _call_webhook(
         self,
