@@ -521,6 +521,53 @@ def test_s030_20_failed_receiver_is_named_and_what_was_opened_is_still_listed(
     assert envelope["data"]["receivers"][1] == {**WAKE, "ok": True, "http_status": 204}
 
 
+def test_s030_20_test_that_stopped_the_receiver_says_so_in_its_answer(
+    deploy: Callable[..., Deployed],
+) -> None:
+    deployed = deploy()
+    # GitHub opens the labelled issue and refuses the token on its close
+    deployed.github.fail_close_with = 403
+
+    code, envelope, output = deployed.test("crm", "--receiver", "incidents", "--yes")
+
+    assert code == NOT_VERIFIED, output
+    assert envelope["error"]["context"] == {
+        "code": "receiver_test_failed",
+        "failed": ["incidents"],
+    }
+    # The fault is the close, and the receiver now takes no alert: the one who
+    # ran the test reads that here, without asking the bridge for its status
+    assert envelope["error"]["message"] == (
+        "Receivers of crm failed their test: incidents (issue-not-closed; the"
+        " receiver is now stopped as github-refused until the receivers bridge"
+        " restarts)."
+    )
+    assert envelope["data"]["receivers"] == [
+        {
+            **INCIDENTS,
+            "ok": False,
+            "number": 1,
+            "url": ISSUE_URL,
+            "label_applied": True,
+            "closed": False,
+            "github_status": "403",
+            "fault": "issue-not-closed",
+            "stopped": "github-refused",
+        }
+    ]
+    [status] = [
+        each
+        for each in deployed.bridge.get("/v1/status").json()["receivers"]
+        if each["id"] == "incidents"
+    ]
+    assert status == {
+        "application": "crm",
+        "id": "incidents",
+        "ready": False,
+        "reason": "github-refused",
+    }
+
+
 def test_s030_20_application_without_receivers_is_a_precondition(
     deploy: Callable[..., Deployed],
 ) -> None:

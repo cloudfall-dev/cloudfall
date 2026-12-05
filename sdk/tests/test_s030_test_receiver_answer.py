@@ -250,6 +250,78 @@ def test_s030_20_failed_issue_receiver_is_read_with_what_was_opened(
 
 
 @pytest.mark.parametrize(
+    "said",
+    [
+        # GitHub refused the token on the call that opens the issue
+        {"fault": "github-error", "githubStatus": "401"},
+        {"fault": "github-error", "githubStatus": "403"},
+        # ... or on the close of an issue that was opened, labelled or not
+        {**SEVENTH, "githubStatus": "403", "fault": "issue-not-closed"},
+        {
+            **SEVENTH,
+            "labelApplied": False,
+            "githubStatus": "401",
+            "fault": "label-not-applied",
+        },
+    ],
+)
+def test_s030_20_receiver_a_refused_call_stopped_is_said_to_be_stopped(
+    inventory: PlatformInventory, said: dict[str, Any]
+) -> None:
+    entry = {
+        "id": "incidents",
+        "type": "githubIssue",
+        "ok": False,
+        **said,
+        "stopped": "github-refused",
+    }
+
+    result = read_answer(_plan(inventory), _answer(entry, WOKEN))
+
+    # The answer carries the stop beside the fault, and the sentence says it
+    assert result.receivers[0].as_dict() == {
+        **INCIDENTS,
+        "ok": False,
+        **said,
+        "stopped": "github-refused",
+    }
+    assert result.failure == (
+        f"receivers of crm failed their test: incidents ({said['fault']}; the "
+        "receiver is now stopped as github-refused until the receivers bridge "
+        "restarts)"
+    )
+
+
+def test_s030_20_failure_names_a_stop_for_the_receiver_it_belongs_to(
+    inventory: PlatformInventory,
+) -> None:
+    stopped = {
+        "id": "incidents",
+        "type": "githubIssue",
+        "ok": False,
+        **SEVENTH,
+        "githubStatus": "403",
+        "fault": "issue-not-closed",
+        "stopped": "github-refused",
+    }
+    unanswered = {**WOKEN, "ok": False, "status": 500, "fault": "webhook-not-2xx"}
+
+    result = read_answer(_plan(inventory), _answer(stopped, unanswered))
+
+    assert result.failure == (
+        "receivers of crm failed their test: incidents (issue-not-closed; the "
+        "receiver is now stopped as github-refused until the receivers bridge "
+        "restarts), wake (webhook-not-2xx)"
+    )
+    [first, second] = result.receivers
+    assert second.failure == "wake (webhook-not-2xx)"
+    assert first.stopped is not None
+    passed = read_answer(_plan(inventory), _answer(TESTED, WOKEN)).receivers[0]
+    with pytest.raises(ValueError, match="passed its test"):
+        _ = passed.failure
+
+
+@pytest.mark.parametrize(
     ("said", "read"),
     [
         (
@@ -359,6 +431,82 @@ def test_s030_20_failed_webhook_receiver_is_read_with_its_status(
                 "fault": "label-not-applied",
             },
             WOKEN,
+        ),
+        # A stop that is not what the call's status shows, or a refused call
+        # without its stop
+        _answer(
+            {
+                **TESTED,
+                "ok": False,
+                "closed": False,
+                "githubStatus": "403",
+                "fault": "issue-not-closed",
+            },
+            WOKEN,
+        ),
+        _answer(
+            {
+                **TESTED,
+                "ok": False,
+                "closed": False,
+                "githubStatus": "500",
+                "fault": "issue-not-closed",
+                "stopped": "github-refused",
+            },
+            WOKEN,
+        ),
+        _answer(
+            {
+                **TESTED,
+                "ok": False,
+                "closed": False,
+                "fault": "issue-not-closed",
+                "stopped": "github-refused",
+            },
+            WOKEN,
+        ),
+        _answer(
+            {
+                **TESTED,
+                "ok": False,
+                "closed": False,
+                "githubStatus": "403",
+                "fault": "issue-not-closed",
+                "stopped": "label-not-applied",
+            },
+            WOKEN,
+        ),
+        _answer(
+            {
+                **TESTED,
+                "ok": False,
+                "closed": False,
+                "githubStatus": "401",
+                "fault": "issue-not-closed",
+                "stopped": True,
+            },
+            WOKEN,
+        ),
+        _answer({**TESTED, "stopped": "github-refused"}, WOKEN),
+        _answer(
+            {
+                "id": "incidents",
+                "type": "githubIssue",
+                "ok": False,
+                "fault": "github-refused",
+                "stopped": "github-refused",
+            },
+            WOKEN,
+        ),
+        _answer(
+            TESTED,
+            {
+                **WOKEN,
+                "ok": False,
+                "status": 403,
+                "fault": "webhook-not-2xx",
+                "stopped": "github-refused",
+            },
         ),
         # An issue that is not the declared repository's, or not whole
         _answer({**TESTED, "url": "https://github.com/other/crm/issues/1"}, WOKEN),

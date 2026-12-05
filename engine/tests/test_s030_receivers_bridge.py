@@ -1590,6 +1590,55 @@ def test_s030_20_issue_that_cannot_be_closed_is_reported_with_what_was_opened(
     assert bridge.get("/v1/status").json()["receivers"][0]["ready"] is True
 
 
+@pytest.mark.parametrize("status", [401, 403])
+def test_s030_20_refused_close_says_in_the_answer_that_the_receiver_is_stopped(
+    github: GithubStandIn, start: Start, status: int
+) -> None:
+    bridge = start(config(github, issues_receiver()))
+    github.fail_close_with = status
+
+    answer = bridge.test("crm")
+
+    # The issue was opened with its label, so the fault is the close; the
+    # refusal stopped the receiver, and the one who asked reads it here.
+    assert answer.json()["receivers"] == [
+        {
+            **TESTED_ISSUE,
+            "ok": False,
+            "closed": False,
+            "githubStatus": str(status),
+            "fault": "issue-not-closed",
+            "stopped": "github-refused",
+        }
+    ]
+    assert bridge.get("/v1/status").json()["receivers"] == [
+        {
+            "application": "crm",
+            "id": "incidents",
+            "ready": False,
+            "reason": "github-refused",
+        }
+    ]
+    assert github.issues_of()[0].state == "open"
+
+
+def test_s030_20_unlabelled_issue_whose_close_is_refused_names_both(
+    start: Start,
+) -> None:
+    with _LabelDroppingGithub() as github:
+        bridge = start(config(github, issues_receiver()))
+        github.fail_close_with = 403
+
+        [tested] = bridge.test("crm").json()["receivers"]
+
+        # The fault is what the issue shows; the stop is what the call did.
+        assert (tested["fault"], tested["stopped"]) == (
+            "label-not-applied",
+            "github-refused",
+        )
+        assert tested["githubStatus"] == "403"
+
+
 class _NeverClosingGithub(GithubStandIn):
     """GitHub that answers a request to close an issue 200, and leaves it open."""
 
@@ -1723,10 +1772,16 @@ def test_s030_20_refused_token_is_not_used_again_by_a_test(
         "fault": "github-refused",
     }
 
-    # A 401 to a test stops the receiver as a 401 to a notification does.
+    # A 401 to a test stops the receiver as a 401 to a notification does,
+    # and the answer says so, not only the status route.
     github.fail_with = 401
     assert bridge.test("crm").json()["receivers"] == [
-        {**refused, "fault": "github-error", "githubStatus": "401"}
+        {
+            **refused,
+            "fault": "github-error",
+            "githubStatus": "401",
+            "stopped": "github-refused",
+        }
     ]
     assert bridge.get("/v1/status").json()["receivers"][0]["reason"] == "github-refused"
 

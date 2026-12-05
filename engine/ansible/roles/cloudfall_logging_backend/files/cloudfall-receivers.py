@@ -125,10 +125,13 @@ answer and no journal line repeats anything a client sent):
   ``label-not-applied``), ``github-error`` (no issue was opened),
   ``label-not-applied``, ``issue-not-closed``, ``webhook-not-2xx`` or
   ``webhook-no-answer``; with ``githubStatus``, GitHub's status or the
-  error's class name, when a call to GitHub failed. A test issue is not
-  counted toward ``issuesPerHour`` and writes no key into the state. One
-  that carries the label ends a ``label-not-applied`` stop, and one that
-  does not starts one. An unknown application or receiver is ``404``.
+  error's class name, when a call to GitHub failed, and with ``stopped``
+  (``github-refused``) when that status is ``401`` or ``403``: the call
+  stopped the receiver until the next start, whatever the ``fault`` is. A
+  test issue is not counted toward ``issuesPerHour`` and writes no key into
+  the state. One that carries the label ends a ``label-not-applied`` stop,
+  and one that does not starts one. An unknown application or receiver is
+  ``404``.
 
 The github-issue receiver keys an issue by ``environment``, ``application``,
 ``measure`` and the receiver's ``key`` labels, and writes the key into the
@@ -1671,8 +1674,7 @@ class GithubIssues:
                     test_issue_title(receiver), TEST_ISSUE_BODY
                 )
             except GithubError as fault:
-                self._failed(receiver, fault)
-                return {"fault": GITHUB_ERROR, "githubStatus": fault.status}
+                return {"fault": GITHUB_ERROR, **self._failed(receiver, fault)}
             if labelled:
                 self._credentials.resume(receiver)
             else:
@@ -1685,9 +1687,8 @@ class GithubIssues:
         try:
             found["closed"] = call.close(number)
         except GithubError as fault:
-            self._failed(receiver, fault)
             found["closed"] = False
-            found["githubStatus"] = fault.status
+            found.update(self._failed(receiver, fault))
         self._journal.write(
             "receiver-tested",
             **receiver.fields,
@@ -1701,16 +1702,23 @@ class GithubIssues:
             found["fault"] = ISSUE_NOT_CLOSED
         return found
 
-    def _failed(self, receiver: Receiver, fault: GithubError) -> None:
-        """Write a failed call of a test to the journal; a refused token stops."""
+    def _failed(self, receiver: Receiver, fault: GithubError) -> dict[str, object]:
+        """Write a failed call of a test to the journal; a refused token stops.
+
+        Return what the test's answer says of the call: its ``githubStatus``,
+        and ``stopped`` when the call stopped the receiver, so the one who
+        asked for the test reads the stop in its answer.
+        """
         self._journal.write(
             "github-error",
             **receiver.fields,
             operation=fault.operation,
             status=fault.status,
         )
-        if fault.refused:
-            self._credentials.stop(receiver, GITHUB_REFUSED)
+        if not fault.refused:
+            return {"githubStatus": fault.status}
+        self._credentials.stop(receiver, GITHUB_REFUSED)
+        return {"githubStatus": fault.status, "stopped": GITHUB_REFUSED}
 
 
 # --- The webhook receiver --------------------------------------------------

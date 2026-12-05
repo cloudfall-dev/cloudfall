@@ -81,6 +81,8 @@ _CALL_STATUS_PATTERN = re.compile(r"[A-Za-z0-9-]{1,64}")
 _ISSUES_URL = "https://github.com/"
 _ISSUE_NUMBER_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 _SHORT_DIGEST_LENGTH = 12
+# The statuses GitHub refuses a token with: the bridge stops the receiver on one
+_REFUSED_STATUSES = frozenset({"401", "403"})
 
 
 class ReceiverTestError(Exception):
@@ -337,11 +339,27 @@ class ReceiverTested:
     """What a failed call to GitHub came to."""
     http_status: HttpStatusCode | None = None
     """What the webhook answered, when it answered."""
+    stopped: ReceiverFault | None = None
+    """Why the receiver is stopped by a call of this test, whatever its fault."""
 
     @property
     def ok(self) -> bool:
         """Whether the receiver passed its test."""
         return self.fault is None
+
+    @property
+    def failure(self) -> str:
+        """Name the receiver with the bridge's word for its fault, and a stop."""
+        named = self.receiver.resource_id.value
+        if self.fault is None:
+            message = f"receiver {named} passed its test"
+            raise ValueError(message)
+        if self.stopped is None:
+            return f"{named} ({self.fault.value})"
+        return (
+            f"{named} ({self.fault.value}; the receiver is now stopped as "
+            f"{self.stopped.value} until the receivers bridge restarts)"
+        )
 
     def as_dict(self) -> dict[str, object]:
         """Serialize the receiver's test; an opened issue is always named."""
@@ -358,6 +376,8 @@ class ReceiverTested:
             result["httpStatus"] = self.http_status.value
         if self.fault is not None:
             result["fault"] = self.fault.value
+        if self.stopped is not None:
+            result["stopped"] = self.stopped.value
         return result
 
 
@@ -375,12 +395,8 @@ class ReceiverTestResult:
 
     @property
     def failure(self) -> str:
-        """Name each failed receiver with the bridge's word for its fault."""
-        named = ", ".join(
-            f"{item.receiver.resource_id.value} ({item.fault.value})"
-            for item in self.receivers
-            if item.fault is not None
-        )
+        """Name each failed receiver with its fault, and a stop the test caused."""
+        named = ", ".join(item.failure for item in self.failed)
         return f"receivers of {self.plan.application.value} failed their test: {named}"
 
     def as_dict(self) -> dict[str, object]:
@@ -671,7 +687,7 @@ def _fault(members: dict[str, object], where: str) -> ReceiverFault | None:
 def _tested(receiver: ApplicationReceiver, entry: object) -> ReceiverTested:
     where = f"receivers[{receiver.resource_id.value}]"
     optional = (
-        ("number", "url", "labelApplied", "closed", "githubStatus", "fault")
+        ("number", "url", "labelApplied", "closed", "githubStatus", "stopped", "fault")
         if receiver.github_issue is not None
         else ("status", "fault")
     )
@@ -703,6 +719,7 @@ def _tested_issue(
         )
     except (TypeError, ValueError) as error:
         _refuse(f"{where}.githubStatus is not a status", error)
+    stopped = _stopped(members, status, where)
     opened = {"number", "url", "labelApplied", "closed"} & set(members)
     if not opened:
         # No issue: the receiver was not called, or GitHub refused the first call
@@ -710,7 +727,7 @@ def _tested_issue(
         not_called = fault in _NO_CREDENTIAL or fault is ReceiverFault.GITHUB_REFUSED
         if not (called or not_called) or called is (status is None):
             _refuse(f"{where} names no issue and no reason there is none")
-        return ReceiverTested(receiver, fault, github_status=status)
+        return ReceiverTested(receiver, fault, github_status=status, stopped=stopped)
     if len(opened) != len({"number", "url", "labelApplied", "closed"}):
         _refuse(f"{where} names part of an issue")
     try:
@@ -726,7 +743,28 @@ def _tested_issue(
     )
     if issue.fault is not fault or (status is not None and issue.closed):
         _refuse(f"{where}.fault is not what its issue shows")
-    return ReceiverTested(receiver, fault, issue=issue, github_status=status)
+    return ReceiverTested(
+        receiver, fault, issue=issue, github_status=status, stopped=stopped
+    )
+
+
+def _stopped(
+    members: dict[str, object], status: GithubCallStatus | None, where: str
+) -> ReceiverFault | None:
+    """Read the stop a call of the test caused.
+
+    The bridge stops a receiver whose token GitHub refuses, and says so with
+    the status of that call: ``stopped`` is there with a ``401`` or a ``403``
+    and with nothing else.
+    """
+    refused = status is not None and status.value in _REFUSED_STATUSES
+    if "stopped" not in members:
+        if refused:
+            _refuse(f"{where} names a refused call and no stop")
+        return None
+    if members["stopped"] != ReceiverFault.GITHUB_REFUSED.value or not refused:
+        _refuse(f"{where}.stopped is not what its githubStatus shows")
+    return ReceiverFault.GITHUB_REFUSED
 
 
 def _tested_webhook(
