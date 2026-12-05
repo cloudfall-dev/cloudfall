@@ -17,6 +17,7 @@ import abc
 import dataclasses
 import http.client
 import http.server
+import importlib.util
 import json
 import os
 import subprocess
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 if TYPE_CHECKING:
+    import types
     from collections.abc import Callable
 
 PROGRAM = (
@@ -339,6 +341,19 @@ class BridgeStandIn(_StandIn):
 
     def _answer(self, request: Recorded) -> Reply:  # noqa: ARG002
         return self.reply
+
+
+def program_module() -> types.ModuleType:
+    """Load the program as a module, to read the words it names.
+
+    Nothing of it runs: it starts only as ``__main__``.
+    """
+    spec = importlib.util.spec_from_file_location("cloudfall_receivers", PROGRAM)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def call(url: str, method: str, path: str, body: bytes | None = None) -> Reply:

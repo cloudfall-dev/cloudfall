@@ -1,0 +1,66 @@
+---
+# The application receivers bridge on a logging backend whose stack declares
+# one (S-030): whether its unit runs, and what its loopback GET /v1/status
+# reports, the digest of the configuration it loaded and each receiver with
+# whether it is ready. The status holds a digest and ids, never a secret.
+- name: Read what the receivers bridge reports
+  ansible.builtin.uri:
+    url: >-
+      http://{{
+        cloudfall_inspect_logging_backend.alerting.bridge.listenAddress
+      }}:{{
+        cloudfall_inspect_logging_backend.alerting.bridge.port
+      }}/v1/status
+    return_content: true
+    follow_redirects: none
+    use_proxy: false
+  register: cloudfall_inspect_receivers_status
+  # No answer is evidence too: audit reports it as not read
+  failed_when: false
+
+# Only an answer in the shape of the bridge's own status counts as read, so
+# something else on the port is recorded as no status, not as evidence.
+- name: Attach receivers bridge evidence
+  ansible.builtin.set_fact:
+    cloudfall_inspect_snapshot: >-
+      {{
+        cloudfall_inspect_snapshot | combine(
+          {
+            'spec': {
+              'alerting': {
+                'bridge': {
+                  'unitActive': (
+                    (cloudfall_inspect_services['cloudfall-receivers.service']
+                     | default({})).state | default('') == 'running'
+                  ),
+                  'statusAvailable': cloudfall_inspect_receivers_answered,
+                  'configSha256': (
+                    cloudfall_inspect_receivers_status.json.configSha256
+                    if cloudfall_inspect_receivers_answered else none
+                  ),
+                  'receivers': (
+                    cloudfall_inspect_receivers_status.json.receivers
+                    if cloudfall_inspect_receivers_answered else []
+                  ),
+                }
+              }
+            }
+          },
+          recursive=true
+        )
+      }}
+  vars:
+    cloudfall_inspect_receivers_answered: >-
+      {{
+        cloudfall_inspect_receivers_status.status | default(0) == 200
+        and cloudfall_inspect_receivers_status.json is defined
+        and cloudfall_inspect_receivers_status.json is mapping
+        and cloudfall_inspect_receivers_status.json.configSha256 | default('')
+            is string
+        and cloudfall_inspect_receivers_status.json.configSha256 | default('')
+            is match('^[a-f0-9]{64}$')
+        and cloudfall_inspect_receivers_status.json.receivers is defined
+        and cloudfall_inspect_receivers_status.json.receivers is sequence
+        and cloudfall_inspect_receivers_status.json.receivers is not string
+        and cloudfall_inspect_receivers_status.json.receivers is not mapping
+      }}

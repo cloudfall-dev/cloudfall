@@ -33,13 +33,13 @@ from cloudfall_engine.ansible_inventory import render_ansible_inventory
 from cloudfall_engine.cli import main as engine_main
 from receiver_test_playbook import stand_in_script
 from receivers_bridge import (
-    PROGRAM,
     Bridge,
     BridgeStandIn,
     GithubStandIn,
     Reply,
     WebhookStandIn,
     alert,
+    program_module,
 )
 from receivers_project import (
     BRIDGE_PORT,
@@ -561,28 +561,20 @@ def test_s030_20_answer_for_a_failed_call_is_read_with_what_was_opened(
 
 
 def test_the_command_knows_every_fault_the_program_names() -> None:
-    program = PROGRAM.read_text(encoding="utf-8")
-    words = {
-        line.partition(" = ")[2].strip('"')
-        for line in program.splitlines()
-        if line.partition(" = ")[0]
-        in {
-            "CREDENTIAL_MISSING",
-            "CREDENTIAL_UNREADABLE",
-            "CREDENTIAL_EMPTY",
-            "CREDENTIAL_UNUSABLE",
-            "GITHUB_REFUSED",
-            "LABEL_NOT_APPLIED",
-            "GITHUB_ERROR",
-            "ISSUE_NOT_CLOSED",
-            "WEBHOOK_NOT_2XX",
-            "WEBHOOK_NO_ANSWER",
-        }
-    }
+    program = program_module()
+    faults = (
+        *program.NOT_READY_REASONS,
+        program.GITHUB_ERROR,
+        program.ISSUE_NOT_CLOSED,
+        program.WEBHOOK_NOT_2XX,
+        program.WEBHOOK_NO_ANSWER,
+    )
 
-    assert words == {fault.value for fault in ReceiverFault}
-    assert len(words) == len(ReceiverFault)
-    assert set(NOT_READY_REASONS) < set(ReceiverFault)
+    # Every word the test route may put in ``fault``, in the program's order
+    assert [fault.value for fault in ReceiverFault] == list(faults)
+    assert tuple(reason.value for reason in NOT_READY_REASONS) == (
+        program.NOT_READY_REASONS
+    )
 
 
 # --- The playbook ------------------------------------------------------------
