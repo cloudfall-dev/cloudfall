@@ -1,6 +1,6 @@
 # S-029: Application telemetry, log rules and one label set on every rule
 
-status: approved
+status: built
 serves: G-1
 
 ## Problem
@@ -319,5 +319,74 @@ labelled metric rule and a log rule.
 
 ## Verification
 
-Filled in when the spec reaches `built`: one line per criterion id, saying how it was
-checked against the default branch (beyond its tests) and the result.
+Checked on the default branch with the five build parts merged (#664 to #667 in #670,
+#671, #677 and #678; #668 adds docs, examples and tests) and on a disposable Debian 13
+host, the converge harness's privileged systemd container on `aarch64`
+([proving run](../proving-runs/2026-12-05-debian-container-s029.md)). The render tests use
+the example project, whose application is `crm` with the component `crm-backend`; the
+Behaviour's example names it `crm-api`. Per criterion:
+
+- S-029-1: `test_s029_1_*` in `sdk/tests/test_s029_application_telemetry.py` run
+  `cloudfall config validate` on an application with metrics and logs declared (exit 0)
+  and read the telemetry back from the validated config, the path defaulting to
+  `/metrics`; an application without `telemetry` serializes as before.
+  `cloudfall config validate --project config/examples` exits 0 with the example
+  application's telemetry, and the proving run's `probe` application validated. Holds
+- S-029-2: `test_s029_2_*` check each code, `telemetry_component_not_in_application`
+  (for a component outside `spec.components` and for one whose `spec.application` is
+  another application), `telemetry_component_duplicated`, `telemetry_log_file_missing` and
+  `telemetry_server_not_collected`, through `config validate`'s `CONFIG_INVALID`, and the
+  schema errors for `errorClassField` under `text`, `component` with `file`, `port: 0` and
+  an empty `telemetry`. A stack naming a server that does not exist is reported as
+  `resource_reference_missing` before any telemetry refusal. Holds
+- S-029-3: `test_s029_3_*` in `sdk/tests/test_s029_alert_rule_labels.py` validate a
+  labelled metric rule and a log rule, and refuse each listed shape with `CONFIG_INVALID`,
+  an undeclared `application` with `alert_rule_application_missing` and a log rule where
+  the stack has no `alerting` with `alert_rule_logs_without_alerting`. Holds
+- S-029-4: `test_s029_4_examples_without_its_fields_render_as_before_it` renders the
+  examples with every S-029 field taken out and compares the inventory, Loki's
+  configuration, the Prometheus rules and both collectors' `cloudfall.alloy` with the
+  renders of the default branch before this spec, byte for byte; `test_s029_4_*` check
+  one `ALERT_RULE_UNLABELLED` per unlabelled metric rule, naming it, and none for a
+  labelled one. Holds
+- S-029-5: `test_s029_5_*` in `engine/tests/test_s029_collector_telemetry.py` render the
+  scrape of `127.0.0.1:9464` at `/metrics` with `application` and `component` into
+  `prometheus.remote_write.cloudfall`, and a server without the component renders as
+  without telemetry. On the proving-run host the series arrived in Prometheus with
+  `application`, `component`, `environment` and `server`. Holds
+- S-029-6: `test_s029_6_*` render the two journal relabel rules for the component's
+  unit only, the JSON stage copying `error.fingerprint` into structured metadata
+  `error_class` and no stage writing labels, the same stage for a `json` file source and
+  none for a `text` one, a `json` file source's process named `file__<id>` so that it
+  never meets the journal's. On the host the component's journal lines and the lines of
+  its `json` file source carried `application` and `component` and answered by
+  `error_class`, an undeclared unit's did not, and `error_class` was not a stream label.
+  Holds
+- S-029-7: `test_s029_7_*` in `engine/tests/test_s029_rule_labels.py` render the three
+  labels for a labelled metric rule, none for an unlabelled one, and no log rule. On the
+  host Prometheus loaded the metric rule with all six labels and not the log rule. Holds
+- S-029-8: `test_s029_8_*` in `engine/tests/test_s029_loki_ruler.py` render the `ruler`
+  block with the stack's Alertmanager and the rules file with the log rule's six labels,
+  and none of either without a log rule, the role's tasks removing the file. On the host
+  Loki's ruler loaded the file and sent its alert to Alertmanager; with the log rule
+  taken out, `logging deploy` removed the file and the `ruler` block. Holds
+- S-029-9: `test_s029_9_*` in `sdk/tests/test_s029_log_rule_audit.py` audit a log rule
+  compliant when Loki lists it healthy and drift when it is absent, unhealthy or Loki's
+  rules were not read, and metric rules as before. On the host `cloudfall observe` and
+  `cloudfall audit` exited 0 with both rules compliant, firing, and with the metric rule
+  only once the log rule was taken out. An earlier run on the parts before they merged
+  found the inspect role refusing the log rules it is handed (fixed in #678) and
+  `cloudfall_inspect_rabbitmq_services` (fixed in #673); this run needed no workaround.
+  Holds
+- S-029-10: on the proving-run host, `http_requests_total` of the declared endpoint was in
+  Prometheus with `application`, `component`, `environment` and `server`; the component's
+  JSON line came back from
+  `{application="probe", component="probe-web"} | error_class="PaymentDeclined"`, its
+  stream without an `error_class` label; and an undeclared unit's line had no
+  `application` label. The component's unit was installed by hand, as `cloudfall deploy`
+  supports only `x86_64`. Holds
+- S-029-11: the proving-run record shows the `Application` with `spec.telemetry`, the
+  metric rule (`request-errors`, `symptom`) and the log rule (`error-class`, `cause`)
+  firing after the application was made to fail, and Alertmanager's `/api/v2/alerts`
+  listing both with `startsAt` and `application`, `measure`, `kind` and `severity` at
+  the declared values. Holds

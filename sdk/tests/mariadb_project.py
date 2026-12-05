@@ -120,9 +120,14 @@ def write_project(
         EXAMPLES / "baselines" / "debian-application.yaml",
         directory / "baselines" / "debian-application.yaml",
     )
-    shutil.copy(
-        EXAMPLES / "applications" / "crm.yaml",
-        directory / "applications" / "crm.yaml",
+    # The project has no LoggingStack, so the example's telemetry (S-029),
+    # which needs one collecting the component's servers, is left out
+    application = yaml.safe_load(
+        (EXAMPLES / "applications" / "crm.yaml").read_text(encoding="utf-8")
+    )
+    del application["spec"]["telemetry"]
+    (directory / "applications" / "crm.yaml").write_text(
+        yaml.safe_dump(application, sort_keys=False), encoding="utf-8"
     )
     component = yaml.safe_load(
         (EXAMPLES / "components" / "crm-backend.yaml").read_text(encoding="utf-8")

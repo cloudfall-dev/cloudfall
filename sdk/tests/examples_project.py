@@ -27,3 +27,16 @@ def copy_examples(destination: Path, source: Path = EXAMPLES) -> Path:
 
     shutil.copytree(source, destination, ignore=_skip_output)
     return destination
+
+
+def without_telemetry(project: Path) -> Path:
+    """Take the example application's ``spec.telemetry`` (S-029) out of ``project``.
+
+    Telemetry needs a LoggingStack collecting every server of its components, so
+    a test that drops the stack, or a server from it, drops the telemetry too.
+    """
+    application = project / "applications" / "crm.yaml"
+    declared = application.read_text(encoding="utf-8")
+    assert "\n  telemetry:\n" in declared
+    application.write_text(declared.split("  telemetry:\n", 1)[0], encoding="utf-8")
+    return project

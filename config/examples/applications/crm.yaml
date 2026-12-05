@@ -13,3 +13,15 @@ spec:
     - scope: platform
       environment: production
       path: /shared
+  telemetry:
+    metrics:
+      prometheus:
+        - component: crm-backend
+          port: 9464
+          path: /metrics
+    logs:
+      - component: crm-backend
+        format: json
+        errorClassField: error.fingerprint
+      - file: crm-backend
+        format: text

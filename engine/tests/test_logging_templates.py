@@ -34,8 +34,11 @@ def _services() -> list[dict[str, object]]:
 
 def _alert_rules() -> list[dict[str, object]]:
     inventory = PlatformInventory.from_state(validate_config(EXAMPLES, SCHEMAS))
-    assert len(inventory.alert_rules) == 1
-    return [rule.as_dict() for rule in inventory.alert_rules]
+    return [
+        rule.as_dict()
+        for rule in inventory.alert_rules
+        if rule.resource_id.value == "postgresql-down"
+    ]
 
 
 def _render(directory: Path, name: str, **context: object) -> str:

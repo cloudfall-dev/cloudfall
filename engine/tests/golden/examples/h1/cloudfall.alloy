@@ -10,6 +10,20 @@ loki.relabel "journal" {
     source_labels = ["__journal__systemd_unit"]
     target_label  = "unit"
   }
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    regex         = "crm-backend\\.service"
+    target_label  = "application"
+    replacement   = "crm"
+  }
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    regex         = "crm-backend\\.service"
+    target_label  = "component"
+    replacement   = "crm-backend"
+  }
 }
 
 loki.write "cloudfall" {
@@ -32,11 +46,27 @@ loki.write "cloudfall" {
 }
 
 loki.source.journal "systemd" {
-  forward_to    = [loki.write.cloudfall.receiver]
+  forward_to    = [loki.process.journal.receiver]
   relabel_rules = loki.relabel.journal.rules
   max_age       = "24h"
   labels = {
     source = "journal",
+  }
+}
+
+loki.process "journal" {
+  forward_to = [loki.write.cloudfall.receiver]
+
+  stage.match {
+    selector = "{application=\"crm\", component=\"crm-backend\"}"
+
+    stage.json {
+      expressions = { error_class = "\"error\".\"fingerprint\"" }
+    }
+
+    stage.structured_metadata {
+      values = { error_class = "" }
+    }
   }
 }
 
@@ -66,6 +96,28 @@ prometheus.remote_write "cloudfall" {
       min_version = "TLS12"
     }
   }
+}
+
+prometheus.relabel "component__crm_backend" {
+  forward_to = [prometheus.remote_write.cloudfall.receiver]
+
+  rule {
+    target_label = "application"
+    replacement  = "crm"
+  }
+
+  rule {
+    target_label = "component"
+    replacement  = "crm-backend"
+  }
+}
+
+prometheus.scrape "component__crm_backend" {
+  targets         = [{"__address__" = "127.0.0.1:9464"}]
+  metrics_path    = "/metrics"
+  job_name        = "crm-backend"
+  forward_to      = [prometheus.relabel.component__crm_backend.receiver]
+  scrape_interval = "60s"
 }
 
 prometheus.exporter.postgres "postgresql_main" {

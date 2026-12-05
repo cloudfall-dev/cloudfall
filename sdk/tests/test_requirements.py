@@ -29,7 +29,7 @@ from cloudfall.requirements import (
     requirements_of,
 )
 from cloudfall.validation import validate_config
-from examples_project import copy_examples
+from examples_project import copy_examples, without_telemetry
 
 ROOT = Path(__file__).parents[2]
 SCHEMAS = ROOT / "config" / "schemas" / "v1"
@@ -52,8 +52,7 @@ def _by_name(
 
 
 def _single_host_project(tmp_path: Path) -> Path:
-    project = tmp_path / "config"
-    copy_examples(project)
+    project = without_telemetry(copy_examples(tmp_path / "config"))
     stack = project / "logging-stacks" / "operations.yaml"
     original = stack.read_text(encoding="utf-8")
     lines = original.splitlines(keepends=True)

@@ -55,6 +55,8 @@ def test_inventory_renders_ansible_host_variables() -> None:
     ssh_public_keys = h1["cloudfall_ssh_public_keys"]
     origin_domains = h1["cloudfall_origin_domains"]
     alert_rules = h1["cloudfall_alert_rules"]
+    log_rules = h1["cloudfall_log_rules"]
+    telemetry = h1["cloudfall_logging_telemetry"]
     # The deprecated name carries the same baseline until 0.9.0 (D-11).
     assert h1.pop("cloudfall_server_type") == h1["cloudfall_baseline"]
     del h1["cloudfall_logging_backend"]
@@ -62,11 +64,23 @@ def test_inventory_renders_ansible_host_variables() -> None:
     del h1["cloudfall_ssh_public_keys"]
     del h1["cloudfall_origin_domains"]
     del h1["cloudfall_alert_rules"]
+    del h1["cloudfall_log_rules"]
+    del h1["cloudfall_logging_telemetry"]
 
+    # The metric rules go to Prometheus and the log rule to Loki (S-029-8).
     assert isinstance(alert_rules, list)
-    assert len(alert_rules) == 1
-    assert isinstance(alert_rules[0], dict)
-    assert alert_rules[0] == {
+    assert [rule["id"] for rule in alert_rules] == [
+        "crm-request-errors",
+        "postgresql-down",
+    ]
+    assert isinstance(log_rules, list)
+    assert [rule["id"] for rule in log_rules] == ["crm-payment-declined"]
+    assert isinstance(telemetry, dict)
+    assert [scrape["component"] for scrape in telemetry["scrapes"]] == [
+        "crm-backend"
+    ]
+    assert isinstance(alert_rules[1], dict)
+    assert alert_rules[1] == {
         "id": "postgresql-down",
         "environment": "production",
         "expr": 'pg_up{service="postgresql-main"} == 0',

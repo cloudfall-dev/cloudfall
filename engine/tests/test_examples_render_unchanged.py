@@ -25,6 +25,9 @@ EXAMPLES = ROOT / "config" / "examples"
 SCHEMAS = ROOT / "config" / "schemas" / "v1"
 ROLES = ROOT / "engine" / "ansible" / "roles"
 GOLDEN = Path(__file__).parent / "golden" / "examples"
+# What main rendered for the examples before spec 029, the renders S-029-4
+# keeps byte for byte for a project that declares none of its fields
+BEFORE_S029 = Path(__file__).parent / "golden" / "before-s029"
 # S-029-4: the logging files a project without application telemetry or a
 # log rule renders byte for byte as before spec 029
 LOGGING_BACKEND_TEMPLATES = {
@@ -129,16 +132,31 @@ def _render_logging(host: str, variables: dict[str, object]) -> dict[str, str]:
     return rendered
 
 
-def _golden() -> dict[str, str]:
+def _golden(directory: Path = GOLDEN) -> dict[str, str]:
     return {
-        path.relative_to(GOLDEN).as_posix(): path.read_text(encoding="utf-8")
-        for path in sorted(GOLDEN.rglob("*"))
+        path.relative_to(directory).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(directory.rglob("*"))
         if path.is_file()
     }
 
 
+def examples_without_s029(destination: Path) -> Path:
+    """Copy the examples without what spec 029 added to them.
+
+    The application's ``telemetry`` goes, and so do the alert rules that
+    declare ``measure``: what is left is the examples as they were before.
+    """
+    project = copy_examples(destination)
+    application = project / "applications" / "crm.yaml"
+    text = application.read_text(encoding="utf-8")
+    application.write_text(text[: text.index("  telemetry:\n")], encoding="utf-8")
+    for rule in (project / "alert-rules").glob("*.yaml"):
+        if "\n  measure: " in rule.read_text(encoding="utf-8"):
+            rule.unlink()
+    return project
+
+
 # proves: S-006-12
-# proves: S-029-4
 def test_s006_12_examples_render_byte_identical(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -177,3 +195,26 @@ def test_examples_under_the_deprecated_server_type_names_render_the_same(
     capsys.readouterr()
 
     assert rendered == _golden()
+
+
+# proves: S-029-4
+def test_s029_4_examples_without_its_fields_render_as_before_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = examples_without_s029(tmp_path / "project")
+    output = tmp_path / "output"
+    output.mkdir()
+
+    rendered = render_examples(output, project)
+    capsys.readouterr()
+
+    before = _golden(BEFORE_S029)
+    assert {
+        "h1/loki.yaml",
+        "h1/cloudfall-rules.yaml",
+        "h1/cloudfall.alloy",
+        "h2/cloudfall.alloy",
+        "ansible-inventory.json",
+    } == set(before)
+    for name, text in before.items():
+        assert rendered[name] == text, name

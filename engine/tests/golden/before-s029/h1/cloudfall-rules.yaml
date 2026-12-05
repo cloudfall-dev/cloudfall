@@ -1,0 +1,13 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+groups:
+  - name: cloudfall
+    rules:
+      - alert: postgresql_down
+        expr: "pg_up{service=\"postgresql-main\"} == 0"
+        for: 1m
+        labels:
+          severity: critical
+          environment: production
+          cloudfall_rule: postgresql-down
+        annotations:
+          summary: "PostgreSQL postgresql-main is not answering its exporter"

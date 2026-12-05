@@ -18,9 +18,9 @@ SCHEMAS = ROOT / "config" / "schemas" / "v1"
 def test_example_state_validates_and_builds_typed_index() -> None:
     state = validate_config(ROOT / "config" / "examples", SCHEMAS)
 
-    assert state.resource_count == 12
+    assert state.resource_count == 14
     assert state.counts_by_kind() == {
-        "AlertRule": 1,
+        "AlertRule": 3,
         "OperatorPolicy": 1,
         "Component": 1,
         "Domain": 1,
@@ -387,7 +387,7 @@ def test_cli_emits_structured_success(
     assert exit_code == 0
     assert (document["ok"], document["error"]) == (True, None)
     # The examples are a resource set with no pyproject.toml, so format 0,
-    # and their one alert rule declares no measure and kind (S-029-4).
+    # and one of their alert rules declares no measure and kind (S-029-4).
     assert [warning["code"] for warning in document["warnings"]] == [
         "PROJECT_FORMAT_OLD",
         "ALERT_RULE_UNLABELLED",
@@ -395,9 +395,9 @@ def test_cli_emits_structured_success(
     assert document["meta"]["command"] == "config.validate"
     assert document["data"] == {
         "status": "ok",
-        "resources": 12,
+        "resources": 14,
         "by_kind": {
-            "AlertRule": 1,
+            "AlertRule": 3,
             "OperatorPolicy": 1,
             "Component": 1,
             "Domain": 1,
