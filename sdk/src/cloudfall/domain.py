@@ -1533,6 +1533,187 @@ class WebhookUrl:
         return cls(_required_string(value, "webhook url"))
 
 
+_HTTPS_WEBHOOK_URL_MAX_LENGTH = 500
+_HTTPS_WEBHOOK_URL_PATTERN = re.compile(r"https://[^\x00-\x1f\x7f ]+")
+# GitHub's own bounds: an owner of 39 at most with no hyphen at either end,
+# and a repository name of 100 at most that is not ``.`` or ``..``
+_GITHUB_REPOSITORY_PATTERN = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\.{1,2}\Z)[A-Za-z0-9._-]{1,100}"
+)
+_GITHUB_ISSUE_LABEL_PATTERN = re.compile(r"[^,\x00-\x1f\x7f]{1,50}")
+_ISSUES_PER_HOUR_MAXIMUM = 60
+_ISSUES_PER_HOUR_DEFAULT = 5
+_HOST_DOWN_AFTER_SECONDS_MINIMUM = 60
+_HOST_DOWN_AFTER_SECONDS_MAXIMUM = 3600
+_HOST_DOWN_AFTER_SECONDS_DEFAULT = 120
+HOST_DOWN_RULE_ID = ResourceId("host-down")
+"""Id of the built-in host alert; no ``AlertRule`` beside it may take it (S-030)"""
+
+
+@dataclass(frozen=True, slots=True)
+class HttpsWebhookUrl:
+    """HTTPS-only webhook destination of an application's receiver (S-030)."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept ``https://`` and at most 500 characters, no space or control one."""
+        too_long = len(self.value) > _HTTPS_WEBHOOK_URL_MAX_LENGTH
+        if too_long or not _HTTPS_WEBHOOK_URL_PATTERN.fullmatch(self.value):
+            message = (
+                f"invalid https webhook url: {self.value!r} must start with "
+                "'https://', have no spaces or control characters and be at "
+                "most 500 characters"
+            )
+            raise ValueError(message)
+
+    @classmethod
+    def from_boundary(cls, value: object) -> HttpsWebhookUrl:
+        """Coerce a boundary value into an HTTPS webhook URL."""
+        return cls(_required_string(value, "https webhook url"))
+
+
+@dataclass(frozen=True, slots=True)
+class GithubRepository:
+    """A repository on github.com, written ``<owner>/<name>`` (S-030)."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept one owner and one repository name within GitHub's bounds."""
+        if not _GITHUB_REPOSITORY_PATTERN.fullmatch(self.value):
+            message = f"invalid GitHub repository: {self.value!r} is not <owner>/<name>"
+            raise ValueError(message)
+
+    @property
+    def owner(self) -> str:
+        """Return the account or organization that owns the repository."""
+        return self.value.split("/", maxsplit=1)[0]
+
+    @property
+    def name(self) -> str:
+        """Return the repository's name without its owner."""
+        return self.value.split("/", maxsplit=1)[1]
+
+    @classmethod
+    def from_boundary(cls, value: object) -> GithubRepository:
+        """Coerce a boundary value into a GitHub repository."""
+        return cls(_required_string(value, "GitHub repository"))
+
+
+@dataclass(frozen=True, slots=True)
+class GithubIssueLabel:
+    """The label a receiver gives every issue and looks its issues up by (S-030)."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept 1 to 50 characters, none of them a comma or a control one."""
+        if not _GITHUB_ISSUE_LABEL_PATTERN.fullmatch(self.value):
+            message = (
+                f"invalid GitHub issue label: {self.value!r} must be 1 to 50 "
+                "characters with no comma and no control characters"
+            )
+            raise ValueError(message)
+
+    @classmethod
+    def from_boundary(cls, value: object) -> GithubIssueLabel:
+        """Coerce a boundary value into a GitHub issue label."""
+        return cls(_required_string(value, "GitHub issue label"))
+
+
+class IssueKeyLabel(StrEnum):
+    """An alert label that joins an issue's key after its fixed part (S-030)."""
+
+    ERROR_CLASS = "error_class"
+    COMPONENT = "component"
+
+    @classmethod
+    def from_boundary(cls, value: object) -> IssueKeyLabel:
+        """Coerce a boundary value into an issue key label."""
+        return cls(_required_string(value, "issue key label"))
+
+
+@dataclass(frozen=True, slots=True)
+class IssuesPerHour:
+    """The most issues a receiver opens in any 60 minutes: 1 to 60 (S-030)."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        """Reject booleans and values outside 1..60."""
+        _required_bounded_integer(
+            self.value, "issues per hour", _ISSUES_PER_HOUR_MAXIMUM
+        )
+
+    @classmethod
+    def from_boundary(cls, value: object) -> IssuesPerHour:
+        """Coerce an optional boundary value; absent (None) means 5."""
+        if value is None:
+            return cls(_ISSUES_PER_HOUR_DEFAULT)
+        return cls(
+            _required_bounded_integer(
+                value, "issues per hour", _ISSUES_PER_HOUR_MAXIMUM
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SecretName:
+    """The name a declaration gives a secret; it never holds the value (S-030)."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept the resource id pattern: a lowercase slug of 63 at most."""
+        if (
+            not _RESOURCE_ID_PATTERN.fullmatch(self.value)
+            or len(self.value) > _RESOURCE_ID_MAX_LENGTH
+        ):
+            message = f"invalid secret name: {self.value!r}"
+            raise ValueError(message)
+
+    @classmethod
+    def from_boundary(cls, value: object) -> SecretName:
+        """Coerce a boundary value into a secret name."""
+        return cls(_required_string(value, "secret name"))
+
+
+@dataclass(frozen=True, slots=True)
+class HostDownAfterSeconds:
+    """How long a host's metrics are missing before its alert: 60 to 3600 (S-030)."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        """Reject booleans, non-integers and values outside 60..3600."""
+        if isinstance(self.value, bool) or not isinstance(self.value, int):
+            message = (
+                f"host down delay must be an integer, got {type(self.value).__name__}"
+            )
+            raise TypeError(message)
+        if not (
+            _HOST_DOWN_AFTER_SECONDS_MINIMUM
+            <= self.value
+            <= _HOST_DOWN_AFTER_SECONDS_MAXIMUM
+        ):
+            message = (
+                f"host down delay must be {_HOST_DOWN_AFTER_SECONDS_MINIMUM} to "
+                f"{_HOST_DOWN_AFTER_SECONDS_MAXIMUM} seconds, got {self.value}"
+            )
+            raise ValueError(message)
+
+    @classmethod
+    def from_boundary(cls, value: object) -> HostDownAfterSeconds:
+        """Coerce an optional boundary value; absent (None) means 120."""
+        if value is None:
+            return cls(_HOST_DOWN_AFTER_SECONDS_DEFAULT)
+        if isinstance(value, bool) or not isinstance(value, int):
+            message = f"host down delay must be an integer, got {type(value).__name__}"
+            raise TypeError(message)
+        return cls(value)
+
+
 @dataclass(frozen=True, slots=True)
 class SmtpSmarthost:
     """Validated host:port SMTP relay address."""

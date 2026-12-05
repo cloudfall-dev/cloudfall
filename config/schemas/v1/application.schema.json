@@ -43,6 +43,9 @@
         },
         "telemetry": {
           "$ref": "#/$defs/telemetry"
+        },
+        "alerting": {
+          "$ref": "#/$defs/alerting"
         }
       },
       "required": [
@@ -172,6 +175,174 @@
         }
       },
       "additionalProperties": false
+    },
+    "alerting": {
+      "description": "Where the application's alerts go (S-030)",
+      "type": "object",
+      "properties": {
+        "receivers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/receiver"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "receivers"
+      ],
+      "additionalProperties": false
+    },
+    "receiver": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Unique within the application",
+          "$ref": "#/$defs/slug"
+        },
+        "match": {
+          "$ref": "#/$defs/receiverMatch"
+        },
+        "githubIssue": {
+          "$ref": "#/$defs/githubIssueReceiver"
+        },
+        "webhook": {
+          "$ref": "#/$defs/webhookReceiver"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "githubIssue"
+          ]
+        },
+        {
+          "required": [
+            "webhook"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "receiverMatch": {
+      "description": "Every given field must match; an omitted field matches any value",
+      "type": "object",
+      "properties": {
+        "measure": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/slug"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "kind": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "symptom",
+              "cause"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "severity": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "warning",
+              "critical"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "githubIssueReceiver": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "description": "<owner>/<name> on github.com",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/(?!\\.{1,2}$)[A-Za-z0-9._-]{1,100}$",
+          "not": {
+            "pattern": "\\n"
+          }
+        },
+        "label": {
+          "description": "The label every issue gets and the one the receiver looks for",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "pattern": "^[^,\\u0000-\\u001f\\u007f]+$",
+          "not": {
+            "pattern": "\\n"
+          }
+        },
+        "key": {
+          "description": "Labels that join the issue's key after environment, application and measure",
+          "type": "array",
+          "items": {
+            "enum": [
+              "error_class",
+              "component"
+            ]
+          },
+          "uniqueItems": true
+        },
+        "issuesPerHour": {
+          "description": "The most issues the receiver opens in any 60 minutes",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 5
+        },
+        "tokenSecret": {
+          "description": "Names the secret that holds the token; never the token",
+          "$ref": "#/$defs/slug"
+        }
+      },
+      "required": [
+        "repository",
+        "label",
+        "tokenSecret"
+      ],
+      "additionalProperties": false
+    },
+    "webhookReceiver": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https://[^\\u0000-\\u001f\\u007f ]+$",
+          "not": {
+            "pattern": "\\n"
+          }
+        },
+        "signingSecret": {
+          "description": "Names the secret that holds the signing key; never the key",
+          "$ref": "#/$defs/slug"
+        }
+      },
+      "required": [
+        "url",
+        "signingSecret"
+      ],
+      "additionalProperties": false
+    },
+    "slug": {
+      "description": "A resource-id slug, without the trailing newline `$` lets through",
+      "$ref": "common.schema.json#/$defs/resourceId",
+      "not": {
+        "pattern": "\\n"
+      }
     }
   }
 }

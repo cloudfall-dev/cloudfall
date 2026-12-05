@@ -374,6 +374,38 @@
                 ],
                 "additionalProperties": false
               }
+            },
+            "bridge": {
+              "description": "Loopback listener of the application receivers' bridge (S-030)",
+              "type": "object",
+              "properties": {
+                "listenAddress": {
+                  "const": "127.0.0.1"
+                },
+                "port": {
+                  "type": "integer",
+                  "minimum": 1024,
+                  "maximum": 65535
+                }
+              },
+              "required": [
+                "listenAddress",
+                "port"
+              ],
+              "additionalProperties": false
+            },
+            "hostDown": {
+              "description": "One alert for a collector server whose host metrics stopped (S-030)",
+              "type": "object",
+              "properties": {
+                "afterSeconds": {
+                  "type": "integer",
+                  "minimum": 60,
+                  "maximum": 3600,
+                  "default": 120
+                }
+              },
+              "additionalProperties": false
             }
           },
           "required": [

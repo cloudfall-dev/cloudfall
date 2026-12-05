@@ -40,6 +40,7 @@ from cloudfall.clickhouse import (
 from cloudfall.clickhouse import supported_series as clickhouse_series
 from cloudfall.clickhouse import supported_series_text as clickhouse_series_text
 from cloudfall.domain import (
+    HOST_DOWN_RULE_ID,
     AlertRuleSource,
     ConnectionAddress,
     DomainRoutePath,
@@ -657,6 +658,9 @@ class StateValidator:
         # After every resource's own references, so a missing server is named
         # as missing rather than as uncollected (S-029)
         _validate_application_telemetries(documents, index)
+        # After them too, so a stack's own faults are named first (S-030)
+        _validate_application_receivers(documents, index)
+        _validate_reserved_alert_rule_ids(documents, index)
         _validate_logging_uniqueness(documents)
         _validate_service_uniqueness(documents)
         _validate_elasticsearch_files(documents, project_directory)
@@ -931,6 +935,125 @@ def _require_component_collected(
             field_path=field_path,
         )
         raise ConfigValidationError(issue)
+
+
+_RECEIVERS_PATH = ("spec", "alerting", "receivers")
+
+
+def _validate_application_receivers(
+    documents: Sequence[ResourceDocument],
+    index: Mapping[ResourceKey, ResourceDocument],
+) -> None:
+    """Refuse a receiver id used twice, and receivers no bridge would serve.
+
+    S-030: receivers work through the ``LoggingStack`` that declares
+    ``alerting.bridge``; without one in the project nothing delivers to them.
+    """
+    bridged = any(
+        _declares_alerting_block(stack_spec, "bridge")
+        for _, stack_spec in _logging_stack_specs(index)
+    )
+    for document in documents:
+        if document.key.kind is not ResourceKind.APPLICATION:
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        if spec.get("alerting") is None:
+            continue
+        alerting = _required_mapping(spec, "alerting", document.source)
+        seen: set[ResourceId] = set()
+        for position, receiver in enumerate(
+            _receiver_entries(alerting, document.source)
+        ):
+            receiver_id = _resource_id_value(receiver, "id", document.source)
+            if receiver_id in seen:
+                issue = ValidationIssue(
+                    code="application_receiver_duplicated",
+                    message=(
+                        f"receiver {receiver_id} is declared twice in "
+                        f"Application/{document.key.resource_id}; give each "
+                        "receiver its own id"
+                    ),
+                    source=document.source,
+                    field_path=(*_RECEIVERS_PATH, position, "id"),
+                )
+                raise ConfigValidationError(issue)
+            seen.add(receiver_id)
+        if not bridged:
+            issue = ValidationIssue(
+                code="application_receivers_without_bridge",
+                message=(
+                    f"Application/{document.key.resource_id} declares receivers, "
+                    "and no LoggingStack declares alerting.bridge, so nothing "
+                    "would deliver its alerts to them; add spec.alerting.bridge "
+                    "to the LoggingStack"
+                ),
+                source=document.source,
+                field_path=_RECEIVERS_PATH,
+            )
+            raise ConfigValidationError(issue)
+
+
+def _receiver_entries(
+    alerting: Mapping[str, object], source: SourceLocation
+) -> tuple[Mapping[str, object], ...]:
+    value = alerting.get("receivers")
+    if not isinstance(value, list) or not all(
+        isinstance(item, dict) and all(isinstance(name, str) for name in item)
+        for item in value
+    ):
+        issue = ValidationIssue(
+            code="internal_state_shape_invalid",
+            message="validated application receivers are not a list of objects",
+            source=source,
+            field_path=_RECEIVERS_PATH,
+        )
+        raise ConfigValidationError(issue)
+    return tuple(cast("Mapping[str, object]", item) for item in value)
+
+
+def _declares_alerting_block(stack_spec: Mapping[str, object], block: str) -> bool:
+    """Return whether a ``LoggingStack`` declares ``alerting.<block>``."""
+    alerting = stack_spec.get("alerting")
+    return isinstance(alerting, dict) and alerting.get(block) is not None
+
+
+def _validate_reserved_alert_rule_ids(
+    documents: Sequence[ResourceDocument],
+    index: Mapping[ResourceKey, ResourceDocument],
+) -> None:
+    """Refuse an ``AlertRule`` that takes the id of its stack's host alert.
+
+    S-030: a stack that declares ``alerting.hostDown`` renders a built-in rule
+    whose ``cloudfall_rule`` is ``host-down``, so a declared rule of that id
+    in the same environment would be a second rule under one name.
+    """
+    reserved = {
+        _resource_id_value(stack_spec, "environment", stack.source): stack
+        for stack, stack_spec in _logging_stack_specs(index)
+        if _declares_alerting_block(stack_spec, "hostDown")
+    }
+    for document in documents:
+        if (
+            document.key.kind is not ResourceKind.ALERT_RULE
+            or document.key.resource_id != HOST_DOWN_RULE_ID
+        ):
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        environment = _resource_id_value(spec, "environment", document.source)
+        stack = reserved.get(environment)
+        if stack is not None:
+            issue = ValidationIssue(
+                code="alert_rule_id_reserved",
+                message=(
+                    f"AlertRule/{HOST_DOWN_RULE_ID} takes the id of the host "
+                    f"alert LoggingStack/{stack.key.resource_id} declares with "
+                    f"alerting.hostDown in environment {environment}; give the "
+                    "rule another id"
+                ),
+                source=document.source,
+                field_path=("metadata", "id"),
+            )
+            raise ConfigValidationError(issue)
 
 
 def _validate_ssh_public_key_references(
@@ -4421,6 +4544,7 @@ def _validate_logging_references(
 
     _validate_logging_secret_paths(spec, document.source)
     _validate_logging_ports(spec, document.source)
+    _validate_logging_bridge_port(spec, document.source)
 
     collectors = _required_mapping(spec, "collectors", document.source)
     collector_ids = _resource_id_list(collectors, "servers", document.source)
@@ -4735,6 +4859,39 @@ def _validate_logging_ports(
             )
             raise ConfigValidationError(issue)
         seen[raw_port] = name
+
+
+def _validate_logging_bridge_port(
+    spec: Mapping[str, object], source: SourceLocation
+) -> None:
+    """Refuse a bridge port another listener of the stack declares (S-030)."""
+    if not _declares_alerting_block(spec, "bridge"):
+        return
+    alerting = _required_mapping(spec, "alerting", source)
+    port = _required_mapping(alerting, "bridge", source).get("port")
+    metrics = _required_mapping(spec, "metrics", source)
+    listeners = (
+        ("backend", _required_mapping(spec, "backend", source)),
+        ("gateway", _required_mapping(spec, "gateway", source)),
+        ("grafana", _required_mapping(spec, "grafana", source)),
+        ("metrics.backend", _required_mapping(metrics, "backend", source)),
+        (
+            "alerting.alertmanager",
+            _required_mapping(alerting, "alertmanager", source),
+        ),
+    )
+    for name, listener in listeners:
+        if listener.get("port") == port:
+            issue = ValidationIssue(
+                code="logging_bridge_port_taken",
+                message=(
+                    f"alerting.bridge port {port} is the port spec.{name} "
+                    "declares; give the bridge a port of its own"
+                ),
+                source=source,
+                field_path=("spec", "alerting", "bridge", "port"),
+            )
+            raise ConfigValidationError(issue)
 
 
 def _require_server_environment(
