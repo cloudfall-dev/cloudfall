@@ -376,7 +376,9 @@ Cloudfall does not claim to have checked them. It checks two things it can:
   receiver with the reason `label-not-applied` and opens nothing further. The
   stop is kept in the bridge's state, so it holds across restarts and
   deploys, until `cloudfall alerts test-receiver` opens a test issue that
-  carries the label (see [Test a receiver](#test-a-receiver))
+  carries the label (see [Test a receiver](#test-a-receiver)). It belongs to
+  the `githubIssue` receiver it was written for: a `webhook` receiver later
+  declared under the same id is not held to it
 
 ### Store the secrets and deploy
 
@@ -647,9 +649,25 @@ holds:
   holds `environment`, `application`, `status: test`, empty `issues` and
   `alerts`, and `sentAt`
 
+The bridge tests only the configuration the test was planned from. The
+command sends the digest of the bridge's configuration as the declaration
+gives it, the one the `alerting.bridge` audit check compares, and a bridge
+that loaded another configuration refuses the call before any request to
+GitHub or a webhook. The command then exits 4 with
+`receivers_bridge_not_deployed`: `error.context.declared` and
+`error.context.running` hold the two digests, and the message says that
+nothing was opened or called and names `cloudfall logging deploy`. So after
+changing anything that file holds (a receiver, an alert rule or a component
+of an application with receivers, the stack's collector servers), deploy
+first, then test. An application or a receiver that is declared and not yet
+deployed gets the same refusal.
+
 The answer lists each receiver under `data.receivers` with `ok`; an issue
 receiver adds the issue's `number` and `url`, `labelApplied` and `closed`,
-and a webhook its `httpStatus`. A receiver that is not `ok` has a `fault`:
+and a webhook its `httpStatus`. When GitHub answers a call of the test `401`
+or `403`, the receiver's entry also carries `stopped: github-refused`,
+whatever its `fault`: the receiver is stopped until the bridge restarts, and
+the failure's message says so. A receiver that is not `ok` has a `fault`:
 
 | `fault` | Means |
 | --- | --- |
@@ -665,8 +683,8 @@ and a webhook its `httpStatus`. A receiver that is not `ok` has a `fault`:
 | 0 | the plan, or every receiver passed |
 | 90 `NOT_VERIFIED` | a receiver failed: `error.context.code` is `receiver_test_failed`, `error.context.failed` names the receivers, and the answer still lists what was opened |
 | 5 `NOT_FOUND` | no such application (`application_undeclared`), or it declares no such receiver (`application_receiver_undeclared`) |
-| 4 `PRECONDITION` | the application declares no receivers (`application_receivers_undeclared`), or no stack declares a bridge (`receivers_bridge_undeclared`) |
-| 87 `ENGINE_STEP_FAILED` | the playbook failed, or the bridge's answer could not be read |
+| 4 `PRECONDITION` | the application declares no receivers (`application_receivers_undeclared`), no stack declares a bridge (`receivers_bridge_undeclared`), or the bridge runs another configuration than the declaration gives (`receivers_bridge_not_deployed`) |
+| 87 `ENGINE_STEP_FAILED` | the playbook failed, or the bridge's answer could not be read; `error.context.issues` then holds every issue number and URL that answer carried, since the test may have left one open |
 
 `cloudfall alerts test <server>` stays what it was: the test of a server's
 own alert channel.
@@ -703,6 +721,11 @@ A stack without a bridge has no such check.
   `label-not-applied` stays stopped through the restart, so every `logging
   deploy --yes` fails on the backend, before the collectors, until a test
   issue carries the label. The failure names the command to run
+- **The backend is the trust boundary.** The bridge's routes ask for
+  nothing but loopback. A test issue counts toward no hourly limit, and
+  neither does a comment, so any process on the logging backend can have the
+  bridge open test issues, and through the notify route write comments,
+  without bound
 - **Docker.** In a Docker container that runs systemd (a disposable test
   host), `LoadCredential=` works only once `/run` is a shared mount: run
   `mount --make-rshared /run` in the container after `docker run` and before
