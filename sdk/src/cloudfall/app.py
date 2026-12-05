@@ -326,18 +326,22 @@ from cloudfall.operator import (
     ApproveOptions,
     DriftCheck,
     Executor,
+    GatewayAlertFeed,
     OperatorError,
     PassKind,
     ProposalBinding,
     ProposalStatus,
     ProposalStore,
     TriggerKind,
+    Wake,
+    WakeRouteError,
     alert_resolution_verifier,
     autonomous_pass,
     drift_resolution_verifier,
     engine_auditor,
     engine_executor,
     gateway_feed,
+    gateway_wake_route,
     refuse_not_open,
     watch,
 )
@@ -3932,7 +3936,7 @@ class OperatorApproveArgs(OperatorEngineArgs):
 
 def _gateway_feed(
     fleet: Fleet, ca: Path, cert: Path, key: Path, url: str | None
-) -> AlertFeed:
+) -> GatewayAlertFeed:
     try:
         return gateway_feed(
             fleet.inventory,
@@ -4310,7 +4314,7 @@ class OperatorRunArgs(OperatorEngineArgs):
                 message = f"--{flag} is a number of seconds above 0"
                 raise ParseError(message, context={"flag": flag, "value": value})
 
-    def feed(self, fleet: Fleet) -> AlertFeed:
+    def feed(self, fleet: Fleet) -> GatewayAlertFeed:
         """Return the gateway's alert feed."""
         return _gateway_feed(
             fleet,
@@ -4366,9 +4370,22 @@ class OperatorPassPayload(Payload):
 def operator_run(
     args: OperatorRunArgs, ctx: Ctx, fleet: Fleet
 ) -> Iterator[OperatorPassPayload]:
-    """Run watch passes until stopped, or one round without ``--interval``."""
+    """Run watch passes until stopped, or one round without ``--interval``.
+
+    With ``--interval`` the wait between rounds is an ask on the gateway's
+    wake route, beside the alerts route and behind the same TLS material: a
+    round starts as soon as the route counts an alert notification, and
+    after ``--interval`` at the latest. The route carries no alert, so a
+    woken round reads the alerts itself, as every round does. A gateway
+    without the route, or one whose route gives no answer, adds one
+    ``OPERATOR_WAKE_UNAVAILABLE`` warning, and the rounds run every
+    ``--interval``.
+    """
     store = args.store(fleet)
     feed = args.feed(fleet)
+    wake = None
+    if args.interval is not None:
+        wake = Wake(gateway_wake_route(feed), partial(_warn_wake_unavailable, ctx))
     autonomy = None
     if fleet.inventory.operator_policies:
         autonomy = partial(
@@ -4388,6 +4405,7 @@ def operator_run(
         drift=drift,
         autonomy=autonomy,
         interval_seconds=args.interval,
+        wake=wake,
     )
     try:
         for report in passes:
@@ -4407,6 +4425,18 @@ _PASS_EFFECTS: Mapping[PassKind, str] = {
     PassKind.AUTONOMY: "updated",
 }
 """What a pass that changed something did: wrote proposals, or executed them."""
+
+OPERATOR_WAKE_UNAVAILABLE = "OPERATOR_WAKE_UNAVAILABLE"
+"""The warning ``operator run`` gives when it sleeps instead of being woken."""
+
+
+def _warn_wake_unavailable(ctx: Ctx, error: WakeRouteError) -> None:
+    """Say once why the rounds run on ``--interval`` alone."""
+    ctx.warn(
+        OPERATOR_WAKE_UNAVAILABLE,
+        f"{error.message}; rounds run every --interval",
+        reason=error.code,
+    )
 
 
 # migrate

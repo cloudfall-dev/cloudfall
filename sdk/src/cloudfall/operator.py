@@ -11,9 +11,12 @@ from and every state change lands in a schema-validated receipt.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import ssl
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -60,6 +63,10 @@ _FINGERPRINT_LENGTH = 16
 ERROR_FEED_UNREACHABLE = "operator_feed_unreachable"
 ERROR_FEED_INVALID = "operator_feed_invalid"
 ERROR_GATEWAY_MATERIAL_INVALID = "operator_gateway_material_invalid"
+ERROR_WAKE_ROUTE_MISSING = "operator_wake_route_missing"
+"""Code of the warning for a gateway that serves no wait route: it answers 404."""
+ERROR_WAKE_ROUTE_UNAVAILABLE = "operator_wake_route_unavailable"
+"""Code of the warning for a wait route that gave no sequence when asked."""
 ERROR_PROPOSAL_EXISTS = "operator_proposal_exists"
 """Code of the refusal to save a receipt under an id the store already holds."""
 ERROR_PROPOSAL_MISSING = "operator_proposal_missing"
@@ -531,18 +538,7 @@ class GatewayAlertFeed:
 
     def fetch(self) -> tuple[OperatorAlert, ...]:
         """Fetch firing alerts through the gateway."""
-        try:
-            context = ssl.create_default_context(cafile=str(self.ca_path))
-            context.load_cert_chain(
-                certfile=str(self.certificate_path), keyfile=str(self.key_path)
-            )
-        except OSError as error:
-            message = (
-                "gateway TLS material could not be loaded "
-                f"(ca {self.ca_path}, certificate {self.certificate_path}, "
-                f"key {self.key_path}): {error}"
-            )
-            raise OperatorError(ERROR_GATEWAY_MATERIAL_INVALID, message) from error
+        context = _gateway_context(self.ca_path, self.certificate_path, self.key_path)
         request = urllib.request.Request(self.url)  # noqa: S310 - declared https gateway
         try:
             with urllib.request.urlopen(  # noqa: S310 - declared https gateway
@@ -553,6 +549,23 @@ class GatewayAlertFeed:
             message = f"alert feed unreachable: {self.url}: {error}"
             raise OperatorError(ERROR_FEED_UNREACHABLE, message) from error
         return parse_prometheus_alerts(body.decode("utf-8"))
+
+
+def _gateway_context(
+    ca_path: Path, certificate_path: Path, key_path: Path
+) -> ssl.SSLContext:
+    """Build the mTLS context every gateway route is read with."""
+    try:
+        context = ssl.create_default_context(cafile=str(ca_path))
+        context.load_cert_chain(certfile=str(certificate_path), keyfile=str(key_path))
+    except OSError as error:
+        message = (
+            "gateway TLS material could not be loaded "
+            f"(ca {ca_path}, certificate {certificate_path}, "
+            f"key {key_path}): {error}"
+        )
+        raise OperatorError(ERROR_GATEWAY_MATERIAL_INVALID, message) from error
+    return context
 
 
 def parse_prometheus_alerts(raw: str) -> tuple[OperatorAlert, ...]:
@@ -1823,6 +1836,210 @@ def gateway_feed(
     )
 
 
+class WakeRouteError(OperatorError):
+    """The gateway's wait route gave no sequence: the loop warns and sleeps.
+
+    Its code is ``ERROR_WAKE_ROUTE_MISSING`` for a gateway that serves no
+    such route, and ``ERROR_WAKE_ROUTE_UNAVAILABLE`` for any other ask that
+    brought no sequence back.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class WakeSequence:
+    """How many alert notifications the gateway's wait route has counted."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        """Enforce a count: a whole number, never below zero."""
+        if isinstance(self.value, bool) or self.value < 0:
+            message = f"invalid wake sequence: {self.value!r}"
+            raise ValueError(message)
+
+    @classmethod
+    def from_boundary(cls, value: object) -> WakeSequence:
+        """Coerce a boundary value into a wake sequence."""
+        if isinstance(value, bool) or not isinstance(value, int):
+            message = f"wake sequence must be an integer, got {type(value).__name__}"
+            raise TypeError(message)
+        return cls(value)
+
+
+class WakeRoute(Protocol):
+    """The gateway's wait route: it counts alert notifications and holds an ask."""
+
+    def wait(self, after: WakeSequence | None, patience_seconds: float) -> WakeSequence:
+        """Return the route's sequence, held while it still equals ``after``.
+
+        Without ``after`` the route answers at once. With it, the answer
+        comes as soon as the sequence differs, and otherwise when the route's
+        own hold ends or ``patience_seconds`` have passed, as ``after`` again.
+        A route that gives no sequence raises ``WakeRouteError``.
+        """
+        ...
+
+
+_WAKE_NOT_FOUND = 404
+_WAKE_ANSWER_MAX_BYTES = 256
+"""More than ``{"sequence": <integer>}`` ever needs; a longer answer is refused."""
+
+
+@dataclass(frozen=True, slots=True)
+class GatewayWakeRoute:
+    """mTLS client for the logging gateway's wait route, beside its alerts route.
+
+    The route carries no alert and grants nothing: its answer only says that
+    a round is worth starting now, and the round reads the alerts itself.
+    """
+
+    url: str
+    ca_path: Path
+    certificate_path: Path
+    key_path: Path
+    timeout_seconds: float = 60.0
+    """Longest one ask waits: a little above the 55 seconds the route holds."""
+
+    def wait(self, after: WakeSequence | None, patience_seconds: float) -> WakeSequence:
+        """Ask the route once, for ``patience_seconds`` at most."""
+        if patience_seconds <= 0:
+            message = f"a wake ask needs time above 0 seconds, got {patience_seconds!r}"
+            raise ValueError(message)
+        context = _gateway_context(self.ca_path, self.certificate_path, self.key_path)
+        timeout = min(patience_seconds, self.timeout_seconds)
+        query = urllib.parse.urlencode({"after": -1 if after is None else after.value})
+        request = urllib.request.Request(  # noqa: S310 - declared https gateway
+            f"{self.url}?{query}"
+        )
+        try:
+            with urllib.request.urlopen(  # noqa: S310 - declared https gateway
+                request, timeout=timeout, context=context
+            ) as response:
+                body = response.read(_WAKE_ANSWER_MAX_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code == _WAKE_NOT_FOUND:
+                message = f"the gateway serves no wake route: {self.url} answered 404"
+                raise WakeRouteError(ERROR_WAKE_ROUTE_MISSING, message) from error
+            message = f"wake route answered {error.code}: {self.url}"
+            raise WakeRouteError(ERROR_WAKE_ROUTE_UNAVAILABLE, message) from error
+        except (OSError, http.client.HTTPException) as error:
+            cut_short = timeout < self.timeout_seconds
+            if after is not None and cut_short and _timed_out(error):
+                # The caller ended the ask before the route's hold did: no news.
+                return after
+            message = f"wake route unreachable: {self.url}: {error}"
+            raise WakeRouteError(ERROR_WAKE_ROUTE_UNAVAILABLE, message) from error
+        if len(body) > _WAKE_ANSWER_MAX_BYTES:
+            message = f"wake route answer is longer than a sequence: {self.url}"
+            raise WakeRouteError(ERROR_WAKE_ROUTE_UNAVAILABLE, message)
+        return parse_wake_answer(body)
+
+
+def _timed_out(error: OSError | http.client.HTTPException) -> bool:
+    """Whether a request ended on its timeout, while connecting or while reading."""
+    if isinstance(error, urllib.error.URLError):
+        return isinstance(error.reason, TimeoutError)
+    return isinstance(error, TimeoutError)
+
+
+def parse_wake_answer(raw: bytes) -> WakeSequence:
+    """Parse the wait route's answer, which holds the sequence alone."""
+    try:
+        payload = cast("object", json.loads(raw.decode("utf-8")))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        message = "wake route returned invalid JSON"
+        raise WakeRouteError(ERROR_WAKE_ROUTE_UNAVAILABLE, message) from error
+    if not isinstance(payload, dict) or payload.keys() != {"sequence"}:
+        message = 'wake route answer is not {"sequence": <integer>}'
+        raise WakeRouteError(ERROR_WAKE_ROUTE_UNAVAILABLE, message)
+    try:
+        return WakeSequence.from_boundary(payload["sequence"])
+    except (TypeError, ValueError) as error:
+        message = f"wake route answer holds no sequence: {error}"
+        raise WakeRouteError(ERROR_WAKE_ROUTE_UNAVAILABLE, message) from error
+
+
+def gateway_wake_route(feed: GatewayAlertFeed) -> GatewayWakeRoute:
+    """Build the wait route's client beside a gateway feed, with its TLS material."""
+    return GatewayWakeRoute(
+        url=f"{feed.url}/wait",
+        ca_path=feed.ca_path,
+        certificate_path=feed.certificate_path,
+        key_path=feed.key_path,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Wake:
+    """The wait route a watch loop is woken through, and where its warnings go."""
+
+    route: WakeRoute
+    warn: Callable[[WakeRouteError], None]
+
+
+_WAKE_MIN_ASK_SECONDS = 1.0
+"""Shortest time one ask may take, and the least time left worth asking for.
+
+A route that answers early with nothing new is asked again a second after
+the last ask at the earliest, and with less than a second of the interval
+left the loop sleeps it out: so does an interval of a second or less.
+"""
+
+
+@dataclass(slots=True)
+class _WakeWait:
+    """The wait between two rounds: on the wake route while it answers.
+
+    The first answer only teaches the route's sequence. After it, an answer
+    with another sequence ends the wait: the route counted a notification,
+    or restarted and counts from a smaller number. The same sequence means
+    nothing arrived, and the wait asks again until the interval has passed.
+    """
+
+    wake: Wake
+    clock: Callable[[], float]
+    sleep: Callable[[float], None]
+    known: WakeSequence | None = None
+    missing: bool = False
+    failing: bool = False
+
+    def until_due(self, interval_seconds: float) -> None:
+        """Return when the sequence moved, or ``interval_seconds`` have passed."""
+        deadline = self.clock() + interval_seconds
+        while not self.missing:
+            asked = self.clock()
+            if deadline - asked < _WAKE_MIN_ASK_SECONDS:
+                break
+            try:
+                answer = self.wake.route.wait(self.known, deadline - asked)
+            except WakeRouteError as error:
+                self._failed(error)
+                break
+            self.failing = False
+            known, self.known = self.known, answer
+            if known is None:
+                continue
+            if answer != known:
+                return
+            # A route that answers early with nothing new is not asked in a spin.
+            pause = min(asked + _WAKE_MIN_ASK_SECONDS, deadline) - self.clock()
+            if pause > 0:
+                self.sleep(pause)
+        rest = deadline - self.clock()
+        if rest > 0:
+            self.sleep(rest)
+
+    def _failed(self, error: WakeRouteError) -> None:
+        """Warn once per outage; a gateway without the route is not asked again."""
+        if error.code == ERROR_WAKE_ROUTE_MISSING:
+            self.missing = True
+        elif self.failing:
+            return
+        self.failing = True
+        self.wake.warn(error)
+
+
 class PassKind(StrEnum):
     """What one pass of the watch loop looked at."""
 
@@ -1868,13 +2085,21 @@ def watch(  # noqa: PLR0913 - the loop's whole schedule is its boundary.
     interval_seconds: float | None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    wake: Wake | None = None,
 ) -> Iterator[PassReport]:
     """Run watch passes until stopped, one report per pass.
 
     Each round runs the alerts pass, then the drift pass when it is due
     (the first round always runs it), then the autonomy pass when one is
     given. Without ``interval_seconds`` the loop stops after one round.
+
+    Between rounds the loop sleeps ``interval_seconds``. With ``wake`` it
+    waits on the wake route instead, for ``interval_seconds`` at most from
+    the end of the round, and starts the next round as soon as the route's
+    sequence moves. Rounds never overlap: the route is asked only between
+    them, so a movement during a round is seen by the first ask after it.
     """
+    wait = None if wake is None else _WakeWait(wake, clock, sleep)
     drift_due = clock()
     while True:
         yield PassReport(PassKind.ALERTS, run_once(feed, inventory, store))
@@ -1885,7 +2110,10 @@ def watch(  # noqa: PLR0913 - the loop's whole schedule is its boundary.
             yield PassReport(PassKind.AUTONOMY, autonomy())
         if interval_seconds is None:
             return
-        sleep(interval_seconds)
+        if wait is None:
+            sleep(interval_seconds)
+        else:
+            wait.until_due(interval_seconds)
 
 
 def _utc_now() -> str:
