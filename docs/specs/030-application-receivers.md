@@ -463,4 +463,12 @@ Verify, audit and the proving run:
 
 ## Issues
 
+- cloudfall-dev/cloudfall#680: S-030-1, S-030-2
+- cloudfall-dev/cloudfall#681: S-030-7, S-030-8, S-030-9, S-030-10, S-030-11, S-030-12, S-030-13, S-030-14, S-030-15
+- cloudfall-dev/cloudfall#682: S-030-3, S-030-4, S-030-5, S-030-6
+- cloudfall-dev/cloudfall#683: S-030-16
+- cloudfall-dev/cloudfall#684: S-030-18, S-030-19
+- cloudfall-dev/cloudfall#685: S-030-20, S-030-21
+- cloudfall-dev/cloudfall#686: S-030-17, S-030-22
+
 ## Verification
