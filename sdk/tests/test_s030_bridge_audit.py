@@ -250,14 +250,14 @@ def test_s030_21_stack_without_a_bridge_has_no_such_check(tmp_path: Path) -> Non
     for checks in (plain_checks, without_checks):
         assert all("alerting.bridge" not in names(each) for each in checks.values())
     # The bridge adds one check, on the backend alone: every other check of
-    # every server is the one it was, in its place
-    added = {"alerting.bridge", "alerting.rules[crm-payment-declined]"}
+    # every server is the one it was, in its place. The log rule the receivers
+    # project declares is the examples' own (S-029), so it adds no check
+    assert names(plain_checks["h1"]).count("alerting.rules[crm-payment-declined]") == 1
+    added = {"alerting.bridge"}
     assert set(names(bridged_checks["h1"])) - set(names(plain_checks["h1"])) == added
     assert [name for name in names(bridged_checks["h1"]) if name not in added] == names(
         plain_checks["h1"]
     )
     assert names(bridged_checks["h2"]) == names(plain_checks["h2"])
     assert names(without_checks["h2"]) == names(plain_checks["h2"])
-    assert [name for name in names(without_checks["h1"]) if name not in added] == names(
-        plain_checks["h1"]
-    )
+    assert names(without_checks["h1"]) == names(plain_checks["h1"])
