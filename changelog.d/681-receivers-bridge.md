@@ -1,0 +1,3 @@
+### Added
+
+- The receivers bridge, `cloudfall-receivers.py` in the logging backend role's files: one standard-library program (Python 3.11 and later) that takes Alertmanager's notifications for an application, opens one GitHub issue per key and comments on it as alerts come and resolve, holds a receiver to its `issuesPerHour`, calls each declared webhook with a signed body, and lets the operator wait for the next alert on `GET /v1/wait`. It writes only checked values, so no annotation, undeclared label or URL of a notification reaches an issue, a webhook or the journal. Nothing installs it on a host yet (S-030) (#681)
