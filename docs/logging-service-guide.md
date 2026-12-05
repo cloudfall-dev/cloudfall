@@ -397,9 +397,21 @@ uv run cloudfall logging deploy --yes
 `secrets input` asks for the value at a terminal with echo off and keeps it
 sops-encrypted in
 `secrets/<environment>/application-receivers/<application>.env`, under the
-secret's name upper-cased with `-` turned to `_` (`GITHUB_ISSUES_TOKEN`). It
-never overwrites a stored key: to replace a token, edit that file with
-`sops` as the [secrets guide](secrets-guide.md) shows, then deploy.
+secret's name upper-cased with `-` turned to `_` (`GITHUB_ISSUES_TOKEN`).
+
+It never replaces a stored secret: a second `secrets input` of the same one
+exits with `CONFLICT` and `secrets_key_exists`, and no command replaces one.
+To replace a token, edit the application's file as the [secrets
+guide](secrets-guide.md) edits any encrypted fragment, change that key's
+line, then deploy:
+
+```console
+sops secrets/production/application-receivers/crm.env
+uv run cloudfall logging deploy --yes
+```
+
+Removing the file and entering each of the application's secrets again
+does the same.
 
 The plan names a missing secret in `data.missing` as `<secret> of
 <application>`. With `--yes` and one missing, the deploy stops with exit 4
@@ -456,12 +468,21 @@ three kinds of child route, each going on to the next:
   `/v1/notify/<application>`
 - last, every alert on its own and without delay to `/v1/notify/operator`,
   which only counts it: the operator's wake (see the [operator
-  guide](operator-guide.md#woken-by-an-alert))
+  guide](operator-guide.md#woken-by-an-alert)). Alertmanager looks at this
+  route's groups every 5 seconds (`group_interval`), so an alert that
+  resolves and fires again wakes the operator within seconds; a recovery and
+  a second firing inside one such look are one firing to it
 
 An application's group waits 30 seconds before its first notification
 (`group_wait`), is sent again at most every 5 minutes when it changed
 (`group_interval`) and every 4 hours when it did not (`repeat_interval`). One
 notification carries at most 50 alerts of a group.
+
+So expect an issue some time after the alert's `startsAt`: up to one
+collection interval (`metrics.collection.intervalSeconds`, which is also how
+often rules are evaluated; keep it at 10 or more, since a smaller one breaks
+the collectors' metric scrape today), plus the 30 seconds of `group_wait`,
+plus GitHub's answer. A rehearsal at a 10 second interval saw 40 seconds.
 
 The bridge writes one line per event to its journal, with ids, counts and
 statuses only:
@@ -517,7 +538,11 @@ repository and key, so two notifications never both open an issue.
   `component` and `error_class`
 - **Firing, an open issue**: comments with the alerts that are new since the
   bridge last wrote about that key. A repeat with the same alerts writes
-  nothing and makes no request
+  nothing and makes no request. Alertmanager tells a group again at most
+  once per `group_interval`, 5 minutes on an application's route: an alert
+  that resolves and fires again before its recovery was told is not told
+  again, so no comment follows that second firing, and a firing soon after
+  a recovery was told can wait up to 5 minutes for its comment
 - **Resolved**: comments on the open issue that the alerts it wrote about
   resolved, with their end times, and leaves it open. Closing an issue is a
   person's or the product's own call. With no open issue it writes nothing
@@ -587,16 +612,25 @@ spec:
 The rule file gains one built-in rule, `cloudfall_host_down`. It reads
 `node_uname_info`, the host metric Alloy on every collector server sends,
 and fires for each collector server of the stack that reported in the last
-24 hours and not in the last `afterSeconds` (60 to 3600, default 120). Its
+24 hours and not in the last `afterSeconds` (60 to 3600, default 120). The
+rule then waits one evaluation more (its `for` is
+`metrics.collection.intervalSeconds`), so the alert fires `afterSeconds`
+plus one to two collection intervals after the server's last report. Its
 labels are `server`, `environment`, `severity: critical`, `kind: cause`,
 `measure: host-down` and `cloudfall_rule: host-down`, and no `application`.
 
 - `afterSeconds` must be at least twice `metrics.collection.intervalSeconds`:
-  under that, a server that still reports would have no sample in the window
-  between two reports, fire the host alert and have its other alerts
-  silenced. `config validate` refuses it with
+  under that, the window would not hold two reports of a server that still
+  reports, so a late or lost report could fire the host alert and silence
+  the server's other alerts. `config validate` refuses it with
   `logging_host_down_after_too_short` and names the smallest delay that
   passes. The default of 120 is refused the same way for an interval above 60
+- The wait of one evaluation is for the backend's own outage: when
+  Prometheus was away for longer than `afterSeconds`, its first evaluation
+  may come before the collectors sent what they held, and would find every
+  server silent. It covers one evaluation and no more: if the gateway stays
+  unreachable for longer while Prometheus runs, the host alert fires for
+  every server
 - A server that never reported is not watched, and neither is one taken out
   of `collectors.servers`
 - The alert resolves when the server reports again. It also resolves by
@@ -618,9 +652,9 @@ operator's wake. It has no `application`, so it opens no issue and calls no
 application's webhook.
 
 Alertmanager silences an alert only while the host alert already fires. A
-rule that fires on missing data should therefore wait longer than
-`afterSeconds` (its `for`), or its alert goes out before the host alert
-exists to silence it.
+rule that fires on missing data should therefore wait longer (its `for`)
+than `afterSeconds` plus two collection intervals, or its alert goes out
+before the host alert exists to silence it.
 
 ### Test a receiver
 
@@ -704,7 +738,9 @@ receiver, whether it is ready and why not. `cloudfall audit` adds the check
   with its reason
 - **unknown**: the bridge was not read
 
-A stack without a bridge has no such check.
+Compliant says each credential loaded, not that GitHub accepts a token: see
+[Things to know](#things-to-know). A stack without a bridge has no such
+check.
 
 ### Things to know
 
@@ -713,10 +749,13 @@ A stack without a bridge has no such check.
   new groups, so every alert that fires at that moment is sent to the
   stack's own receivers once more
 - **Ready is not accepted.** The bridge reports a receiver ready when its
-  credential loaded. Every deploy restarts a bridge that reports a receiver
-  not ready, and a restart forgets `github-refused`: the deploy then passes
-  with a token GitHub still refuses, and the next alert stops the receiver
-  again. `alerts test-receiver` is what shows GitHub accepts the token
+  credential loaded, and a restart forgets `github-refused`. So after any
+  restart of the bridge a receiver reads ready, and `audit`'s
+  `alerting.bridge` reads compliant, even with a token GitHub refuses, until
+  the first delivery or an `alerts test-receiver`. Every deploy restarts a
+  bridge that reports a receiver not ready: the deploy then passes with a
+  token GitHub still refuses, and the next alert stops the receiver again.
+  `alerts test-receiver` is what shows GitHub accepts the token
 - **A receiver that is not ready fails the deploy.** One stopped for
   `label-not-applied` stays stopped through the restart, so every `logging
   deploy --yes` fails on the backend, before the collectors, until a test
@@ -729,7 +768,10 @@ A stack without a bridge has no such check.
 - **Docker.** In a Docker container that runs systemd (a disposable test
   host), `LoadCredential=` works only once `/run` is a shared mount: run
   `mount --make-rshared /run` in the container after `docker run` and before
-  the deploy
+  the deploy. Without it the bridge starts without its credentials and `GET
+  /v1/status` reports `credential-missing` for each receiver. After a
+  restart of the container, share `/run` again and then restart
+  `cloudfall-receivers.service`
 - **Downgrade.** The bridge refuses a state file with members it does not
   know and exits 3. After installing an older Cloudfall release than the one
   that wrote the file, remove `/var/lib/cloudfall-receivers/state.json` and
