@@ -309,6 +309,7 @@ def test_s030_5_alertmanager_routes_to_cloudfall_the_application_and_the_operato
             "receiver": "cloudfall-operator",
             "group_by": ["..."],
             "group_wait": "0s",
+            "group_interval": "5s",
             "continue": True,
         },
     ]
@@ -331,6 +332,43 @@ def test_s030_5_alertmanager_routes_to_cloudfall_the_application_and_the_operato
             {"url": f"{BRIDGE_URL}/v1/notify/operator", "send_resolved": True}
         ],
     }
+
+
+def test_s030_5_only_the_operators_route_looks_again_within_seconds(
+    bridged: Path,
+) -> None:
+    """An alert that fires again after its recovery wakes the operator soon.
+
+    The operator's route has one group per alert, and a group outlives its
+    alert's recovery; with the root's five minutes between two looks at a
+    group, the second firing was told up to five minutes late. Every other
+    route keeps the timing the spec names.
+    """
+    add_application(bridged, "billing", BILLING)
+
+    route = _alertmanager(_context(bridged))["route"]
+
+    assert {key: value for key, value in route.items() if key != "routes"} == {
+        "receiver": "cloudfall",
+        "group_by": ["alertname", "environment"],
+        "group_wait": "30s",
+        "group_interval": "5m",
+        "repeat_interval": "4h",
+    }
+    own, billing, crm, operator = route["routes"]
+    timing = ("group_wait", "group_interval", "repeat_interval")
+    # The stack's own route takes the root's timing as it stands
+    assert not set(timing) & set(own)
+    for application in (billing, crm):
+        assert {key: application[key] for key in timing} == {
+            "group_wait": "30s",
+            "group_interval": "5m",
+            "repeat_interval": "4h",
+        }
+    assert operator["group_wait"] == "0s"
+    assert operator["group_interval"] == "5s"
+    # It still repeats a firing alert as the root does
+    assert "repeat_interval" not in operator
 
 
 def test_s030_5_each_application_has_its_route_before_the_operators(
