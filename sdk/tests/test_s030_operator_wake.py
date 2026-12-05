@@ -596,8 +596,11 @@ def test_s030_18_an_ask_cut_short_of_the_hold_means_nothing_moved(
     gateway = serve(_Gateway(alerts=[_NO_ALERTS]))
     known = WakeSequence(0)
 
-    # The loop never waits past its interval: it ends the ask itself.
+    # The loop never waits past its interval: it ends the ask itself, long
+    # before the route's hold of 55 seconds would answer with the same sequence.
+    asked = time.monotonic()
     assert _route(gateway, material).wait(known, 1.0) == known
+    assert time.monotonic() - asked < 10.0
     # An ask given its whole timeout that still gets no answer is an outage.
     with pytest.raises(WakeRouteError) as caught:
         _route(gateway, material, timeout_seconds=1.0).wait(known, 30.0)
