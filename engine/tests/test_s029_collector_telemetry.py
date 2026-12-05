@@ -220,3 +220,48 @@ def test_s029_5_a_metrics_path_with_quotes_and_backslashes_stays_one_string(
 
     scrape = _block(h1, 'prometheus.scrape "component__crm_backend"')
     assert 'metrics_path    = "/m\\"x\\\\y"' in scrape
+
+
+def test_s029_6_a_file_id_another_stack_also_declares_keeps_its_stage(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A staging stack's crm-backend entry leaves production's its stage.
+
+    A file id is unique only within a stack.
+    """
+    project = _project(tmp_path)
+    server = (project / "servers" / "h2.yaml").read_text(encoding="utf-8")
+    for old, new in (
+        ("id: h2", "id: h3"),
+        ("h2.example", "h3.example"),
+        ("environment: production", "environment: staging"),
+        ("203.0.113.12", "203.0.113.13"),
+        ("db8:12", "db8:13"),
+    ):
+        server = server.replace(old, new)
+    (project / "servers" / "h3.yaml").write_text(server, encoding="utf-8")
+    stack = (project / "logging-stacks" / "operations.yaml").read_text(encoding="utf-8")
+    stack = (
+        stack[: stack.index("  alerting:\n")] + stack[stack.index("  collectors:\n") :]
+    )
+    for old, new in (
+        ("id: operations", "id: staging"),
+        ("environment: production", "environment: staging"),
+        ("server: h1", "server: h3"),
+        ("    servers:\n      - h1\n      - h2\n", "    servers:\n      - h3\n"),
+        ("        servers:\n          - h1\n", "        servers:\n          - h3\n"),
+        ("        component: crm-backend\n", ""),
+    ):
+        assert old in stack
+        stack = stack.replace(old, new)
+    (project / "logging-stacks" / "staging.yaml").write_text(stack, encoding="utf-8")
+    output = tmp_path / "output"
+    output.mkdir()
+    rendered = render_examples(output, project)
+    capsys.readouterr()
+
+    for host in ("h1", "h3"):
+        alloy = rendered[f"{host}/cloudfall.alloy"]
+        source = _block(alloy, 'loki.source.file "crm_backend"')
+        assert "forward_to    = [loki.process.file__crm_backend.receiver]" in source
+        assert 'loki.process "file__crm_backend" {' in alloy

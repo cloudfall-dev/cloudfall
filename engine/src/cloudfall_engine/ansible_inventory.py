@@ -476,18 +476,25 @@ def _host_telemetry(
     ``scrapes`` and ``journals`` hold each declared component deployed on the
     server, ``files`` each ``json`` file source with an error class field that
     the server collects. A server with none, or no collector, gets nothing,
-    so it renders as before S-029.
+    so it renders as before S-029. A file source is the entry of that id in the
+    server's own stack, the one ``config.alloy.j2`` renders: a file id is unique
+    only within a stack, so another stack's entry of the same id never counts.
     """
-    if not any(
-        server.resource_id in stack.collectors.server_ids
-        for stack in inventory.logging_stacks
-    ):
+    collector = next(
+        (
+            stack
+            for stack in inventory.logging_stacks
+            if server.resource_id in stack.collectors.server_ids
+        ),
+        None,
+    )
+    if collector is None:
         return {}
     components = {item.resource_id: item for item in inventory.components}
-    file_servers = {
-        source.resource_id: source.server_ids
-        for stack in inventory.logging_stacks
-        for source in stack.collectors.files
+    collected_files = {
+        source.resource_id: source
+        for source in collector.collectors.files
+        if server.resource_id in source.server_ids
     }
     scrapes: list[dict[str, object]] = []
     journals: list[dict[str, object]] = []
@@ -521,7 +528,9 @@ def _host_telemetry(
             for source in telemetry.logs
             if source.file_id is not None
             and source.error_class_field is not None
-            and server.resource_id in file_servers[source.file_id]
+            and source.file_id in collected_files
+            and collected_files[source.file_id].application_id
+            == application.resource_id
         )
     if not (scrapes or journals or files):
         return {}
