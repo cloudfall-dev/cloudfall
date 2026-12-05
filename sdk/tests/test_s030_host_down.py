@@ -7,10 +7,12 @@ with ``billing`` and ``shop`` added on ``h2`` only.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from cloudfall.cli import main
 from cloudfall.domain import HostDownAfterSeconds, ResourceId
 from cloudfall.host_down import (
     HOST_DOWN_ALERT,
@@ -31,9 +33,11 @@ from host_down_project import (
     host_down_project,
 )
 from receivers_project import (
+    HOST_DOWN,
     add_application,
     declare_in_alerting,
     inventory_of,
+    receivers_project,
     replace_in,
 )
 
@@ -255,3 +259,149 @@ def test_s030_16_a_matcher_value_is_escaped_for_its_quotes(
     text: str, quoted: str
 ) -> None:
     assert _quoted(text) == quoted
+
+
+# --- the delay against the collection interval ------------------------------
+
+COLLECTION = "    collection:\n      intervalSeconds: 60\n"
+"""The examples' collection interval, the one field the block has."""
+
+
+def _delayed(
+    tmp_path: Path, *, interval: int, after_seconds: int | None, declared: bool = True
+) -> Path:
+    """Return the examples with a collection interval and, when declared, hostDown.
+
+    ``after_seconds`` of ``None`` declares the block without a delay.
+    """
+    project = copy_examples(tmp_path / "project")
+    replace_in(
+        project / "logging-stacks" / "operations.yaml",
+        COLLECTION,
+        COLLECTION.replace("60", str(interval)),
+    )
+    if declared:
+        declare_in_alerting(
+            project,
+            HOST_DOWN_DEFAULT
+            if after_seconds is None
+            else host_down_block(after_seconds),
+        )
+    return project
+
+
+def _validate(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> tuple[int, dict[str, Any]]:
+    """Run ``config validate``; return its exit code and its answer."""
+    exit_code = main(["config", "validate", "--project", str(project)])
+    return exit_code, cast("dict[str, Any]", json.loads(capsys.readouterr().out))
+
+
+@pytest.mark.parametrize(
+    ("interval", "after_seconds"),
+    [
+        # Exactly twice the interval, declared and as the default
+        (60, 120),
+        (60, None),
+        (300, 600),
+        (150, 300),
+        # The shortest delay there is spans far more than two short intervals
+        (5, 60),
+        (30, 60),
+        (300, 3600),
+    ],
+)
+def test_a_host_down_delay_of_two_collection_intervals_validates(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    interval: int,
+    after_seconds: int | None,
+) -> None:
+    project = _delayed(tmp_path, interval=interval, after_seconds=after_seconds)
+
+    exit_code, _ = _validate(project, capsys)
+
+    assert exit_code == 0
+
+
+@pytest.mark.parametrize(
+    ("interval", "after_seconds", "smallest"),
+    [
+        # One second under twice the interval
+        (60, 119, 120),
+        (300, 599, 600),
+        (31, 61, 62),
+        # The default, 120, under an interval it does not span twice
+        (61, None, 122),
+        (300, None, 600),
+        # A delay under one interval
+        (300, 120, 600),
+    ],
+)
+def test_a_host_down_delay_under_two_collection_intervals_is_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    interval: int,
+    after_seconds: int | None,
+    smallest: int,
+) -> None:
+    """A server still reporting would fire the host alert and be silenced."""
+    project = _delayed(tmp_path, interval=interval, after_seconds=after_seconds)
+    stated = "120 (the default)" if after_seconds is None else str(after_seconds)
+
+    exit_code, answer = _validate(project, capsys)
+
+    error = answer["error"]
+    assert exit_code != 0
+    assert error["code"] == "CONFIG_INVALID"
+    assert error["context"]["code"] == "logging_host_down_after_too_short"
+    # It names both values and the smallest delay that passes
+    assert f"afterSeconds is {stated}, under twice" in error["message"]
+    assert f"intervalSeconds ({interval})" in error["message"]
+    assert f"set afterSeconds to {smallest} or more" in error["message"]
+
+
+def test_a_stack_without_host_down_is_not_held_to_the_delay(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _delayed(tmp_path, interval=300, after_seconds=None, declared=False)
+
+    exit_code, _ = _validate(project, capsys)
+
+    assert exit_code == 0
+
+
+def test_host_down_cannot_be_declared_without_a_collection_interval(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The schema requires ``metrics.collection.intervalSeconds``: no default."""
+    project = host_down_project(tmp_path / "project")
+    replace_in(
+        project / "logging-stacks" / "operations.yaml",
+        COLLECTION,
+        "    collection: {}\n",
+    )
+
+    exit_code, answer = _validate(project, capsys)
+
+    assert exit_code != 0
+    assert answer["error"]["context"]["code"] == "schema_validation_failed"
+
+
+def test_the_examples_and_every_host_down_fixture_still_validate(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    receivers = receivers_project(tmp_path / "receivers")
+    declare_in_alerting(receivers, HOST_DOWN)
+    projects = (
+        copy_examples(tmp_path / "examples"),
+        receivers,
+        host_down_project(tmp_path / "host-down"),
+        host_down_project(tmp_path / "bridged", bridge=True),
+        host_down_project(tmp_path / "default", host_down=HOST_DOWN_DEFAULT),
+    )
+
+    for project in projects:
+        exit_code, answer = _validate(project, capsys)
+        assert exit_code == 0, (project.name, answer)
