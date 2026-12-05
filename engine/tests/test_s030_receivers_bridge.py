@@ -290,6 +290,29 @@ def test_s030_8_alert_that_fires_again_with_another_start_is_new(
     assert "- firing since 2026-12-06T09:00:00Z" in comment
 
 
+class _LabelDroppingGithub(GithubStandIn):
+    """GitHub for an account without triage access: 201, and the label dropped."""
+
+    def _open(self, repository: str, sent: dict[str, Any]) -> Reply:
+        return super()._open(repository, {**sent, "labels": []})
+
+
+def test_s030_8_issue_github_left_unlabelled_is_not_followed_by_another(
+    start: Start,
+) -> None:
+    # GitHub drops `labels` silently for an account that can open issues but
+    # has no triage access, and still answers 201. The label listing then never
+    # finds the key's issue, so nothing but the bridge can stop the next one.
+    with _LabelDroppingGithub() as github:
+        bridge = start(config(github, issues_receiver()))
+        bridge.notify("crm", alert("aa01", **DECLINED))
+
+        bridge.notify("crm", alert("aa02", **{**DECLINED, "server": "h2"}))
+        bridge.notify("crm", alert("aa03", **{**DECLINED, "server": "h3"}))
+
+        assert len(github.issues_of()) == 1
+
+
 def test_s030_8_open_issue_is_found_on_a_later_page_and_no_pull_request_is_taken(
     github: GithubStandIn, start: Start
 ) -> None:
