@@ -482,7 +482,11 @@ So expect an issue some time after the alert's `startsAt`: up to one
 collection interval (`metrics.collection.intervalSeconds`, which is also how
 often rules are evaluated; keep it at 10 or more, since a smaller one breaks
 the collectors' metric scrape today), plus the 30 seconds of `group_wait`,
-plus GitHub's answer. A rehearsal at a 10 second interval saw 40 seconds.
+plus GitHub's answer. The [proving
+run](proving-runs/2026-12-05-debian-containers-s030.md) saw 40 seconds at an
+interval of 10; at an interval of 60 it can be up to 90. `intervalSeconds`
+is required and has no default, so an issue within a minute of `startsAt`
+takes a short interval.
 
 The bridge writes one line per event to its journal, with ids, counts and
 statuses only:
@@ -544,8 +548,10 @@ repository and key, so two notifications never both open an issue.
   again, so no comment follows that second firing, and a firing soon after
   a recovery was told can wait up to 5 minutes for its comment
 - **Resolved**: comments on the open issue that the alerts it wrote about
-  resolved, with their end times, and leaves it open. Closing an issue is a
-  person's or the product's own call. With no open issue it writes nothing
+  resolved, with their end times, and leaves it open. A recovery too is told
+  at the group's next look, so its comment can come up to 5 minutes after
+  it. Closing an issue is a person's or the product's own call. With no open
+  issue it writes nothing
 - **A closed issue** is not looked for: a key whose issue was closed gets a
   new issue on its next new firing, and none while the same alerts keep
   firing
@@ -697,8 +703,8 @@ first, then test. An application or a receiver that is declared and not yet
 deployed gets the same refusal.
 
 The answer lists each receiver under `data.receivers` with `ok`; an issue
-receiver adds the issue's `number` and `url`, `labelApplied` and `closed`,
-and a webhook its `httpStatus`. When GitHub answers a call of the test `401`
+receiver adds the issue's `number` and `url`, `label_applied` and `closed`,
+and a webhook its `http_status`. When GitHub answers a call of the test `401`
 or `403`, the receiver's entry also carries `stopped: github-refused`,
 whatever its `fault`: the receiver is stopped until the bridge restarts, and
 the failure's message says so. A receiver that is not `ok` has a `fault`:
@@ -707,7 +713,7 @@ the failure's message says so. A receiver that is not `ok` has a `fault`:
 | --- | --- |
 | `credential-missing`, `credential-unreadable`, `credential-empty`, `credential-unusable` | the bridge has no usable credential for the receiver; nothing was called |
 | `github-refused` | GitHub answered the token `401` or `403` earlier; nothing was called. Store a token GitHub accepts and deploy, which restarts the bridge |
-| `github-error` | the call that opens the issue failed; `githubStatus` gives the status |
+| `github-error` | the call that opens the issue failed; `github_status` gives the status |
 | `label-not-applied` | the issue was opened without the declared label: give the token's account triage or push access, then test again |
 | `issue-not-closed` | the test issue was opened and labelled, and stays open: close it by hand |
 | `webhook-not-2xx`, `webhook-no-answer` | the webhook answered outside `2xx`, or not within 10 seconds |
