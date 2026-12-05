@@ -1,6 +1,6 @@
 # S-030: Alerts pushed to receivers the application declares
 
-status: approved
+status: built
 serves: G-1
 
 ## Problem
@@ -472,3 +472,194 @@ Verify, audit and the proving run:
 - cloudfall-dev/cloudfall#686: S-030-17, S-030-22
 
 ## Verification
+
+Checked on the default branch with the build parts merged (#680 in #687 and #688, #681 in
+#690, #682 in #691, #683 in #692, #684 in #689 and #685 in #693; this pull request, for
+#686, adds the guides, an example project, the proving-run record and their tests) and on
+two disposable Debian 13 hosts, privileged systemd containers on `aarch64`
+([proving run](../proving-runs/2026-12-05-debian-containers-s030.md)). The bridge's tests
+run `cloudfall-receivers.py` itself, as its own process, against stand-ins for GitHub and
+for a webhook; the render tests use the example project, whose application is `crm`. Per
+criterion:
+
+- S-030-1: `test_s030_1_*` in `sdk/tests/test_s030_application_receivers.py` run
+  `cloudfall config validate` on the example's two receivers in a project whose stack
+  declares a bridge and a `hostDown` (exit 0), read all three back from the validated
+  config and the typed inventory, check the defaults (`issuesPerHour` 5, `afterSeconds`
+  120), and check that the examples without the new fields serialize as before.
+  `engine/tests/test_s030_receivers_example.py` holds
+  `config/examples/application-receivers`, a project with both receivers, a bridge and a
+  host alert, to `config validate`, and the proving run's project validated. Holds
+- S-030-2: `test_s030_2_*` in the same file check each code through `config validate`'s
+  `CONFIG_INVALID`: `application_receivers_without_bridge` (with a stack that has no
+  bridge and with no stack), `application_receiver_duplicated`,
+  `logging_bridge_port_taken` and `alert_rule_id_reserved`, and the schema errors for a
+  receiver with both kinds, the repository `acme`, an `http` URL, `kind: other`,
+  `key: [server]`, `issuesPerHour: 0` and a `bridge` or `hostDown` without
+  `alerting.alertmanager`. Holds
+- S-030-3: `test_s030_3_*` in `sdk/tests/test_s030_receivers_deploy.py` read each secret
+  from `requirements show` as `needs-input` on the backend, owned by the application, and
+  `met` once `secrets input` stored it; `logging deploy --yes` with one missing exits 4
+  with `PRECONDITION` and `error.context.code` `INPUT_REQUIRED`, and with a stored token
+  that does not start with `github_pat_` it exits 4 with `PRECONDITION` and
+  `github_token_not_fine_grained`; after both the project's files are as before and no
+  playbook ran. Both refusals belong to `--yes`: the plan, without it, exits 0, names a
+  missing secret in `data.missing` and does not read the token. Holds, for
+  `logging deploy --yes`
+- S-030-4: `test_s006_12_examples_render_byte_identical` in
+  `engine/tests/test_examples_render_unchanged.py` compares the examples' Alertmanager
+  configuration, rule file and gateway configuration with golden copies; those of the
+  Alertmanager and gateway files were captured from the templates before this spec
+  changed them (the first commit of #691). `test_s030_4_*` in
+  `engine/tests/test_s030_receivers_role.py` check that a project without a bridge
+  renders no receivers variable, no child route and no wait route, and that no task of
+  the role that names the bridge runs. Holds
+- S-030-5: `test_s030_5_*` in `engine/tests/test_s030_receivers_role.py` render the three
+  kinds of child route in order (to `cloudfall`, `application="crm"` grouped by
+  `environment`, `application`, `measure` and `error_class` to `/v1/notify/crm`, and the
+  operator's last), the unit with its sandbox settings and one `LoadCredential=` per
+  secret, `receivers.json` with the application's receivers and rules, which the program
+  then loads, and the gateway's `location = /api/v1/alerts/wait` for `GET` behind the
+  client-certificate check, absent without a bridge. They also check that the role
+  restarts the unit on a change, writes a credential `0640` only where it is declared and
+  removes one no receiver declares. On the proving-run hosts `logging deploy --yes`
+  installed the bridge and `GET /v1/status` listed all three receivers ready. Holds
+- S-030-6: `test_s030_6_the_token_and_the_key_reach_no_argv_inventory_answer_or_record`
+  in `sdk/tests/test_s030_receivers_deploy.py` and
+  `test_the_token_and_the_key_reach_no_argv_inventory_answer_or_file_of_a_test` in
+  `engine/tests/test_s030_test_receiver.py` store sentinels as the token and the key and
+  find neither in any `ansible-playbook` argv, rendered inventory, `receivers.json`,
+  answer or file the project keeps outside its secrets, for `requirements show`,
+  `logging deploy` and `alerts test-receiver`, each as a plan and with `--yes`. The
+  proving run searched both hosts and the project for the real token and both signing
+  keys and found each in its credential file alone. Holds
+- S-030-7: `test_s030_7_*` in `engine/tests/test_s030_receivers_bridge.py` open one issue
+  with the declared label, the marker and the title for a first firing, and one for two
+  notifications of the same key sent at the same moment. Holds
+- S-030-8: `test_s030_8_*` comment on the open issue for a second firing and make no
+  request for a repeat, comment for a resolved notification and leave the issue open,
+  write nothing when none is open, and open a new issue for a new firing after the first
+  was closed. On the proving-run hosts a second firing and both recoveries commented on
+  the one issue. Holds
+- S-030-9: `test_s030_9_*` open two issues for two error classes with `key: [error_class]`
+  and one without a `key`. Holds
+- S-030-10: `test_s030_10_limit_holds_a_third_key_back_until_the_window_passes` holds a
+  third key back with `200` and one `issue-held-back` journal line, still comments on an
+  open issue, keeps the count across a restart and opens the third key's issue on its
+  next notification once 60 minutes have passed. Holds
+- S-030-11: `test_s030_11_*` send the sentinel in an annotation, in labels outside the
+  four read, in `generatorURL`, in an `error_class` that fails the pattern and in an
+  undeclared `server` and `component`, and find it in no request to GitHub or the
+  webhook and in no journal line; an alert of a rule the application does not declare
+  makes no request. Holds
+- S-030-12: `test_s030_12_receiver_whose_match_refuses_the_group_gets_no_request` sends
+  a group one receiver's `match` refuses and another's accepts. Holds
+- S-030-13: `test_s030_13_*` answer `503` to a GitHub `500` and log the status with the
+  repository, report the receiver not ready on `GET /v1/status` after a `401`, and find a
+  sentinel token in the `Authorization` header and in no journal line or answer. Holds
+- S-030-14: `test_s030_14_*` send one signed `POST` that names the issue's URL and
+  verifies against the signing key, follow no redirect, and try a failing webhook four
+  times while the notification is answered `200` and no second issue opens. On the
+  proving-run hosts each of the application's four notifications gave its webhook one
+  signed call that named the issue. Holds
+- S-030-15: `test_s030_15_*` answer at once when a notification arrived since `n`, when
+  one arrives while the request is held, and after the hold (55 seconds unless the
+  program is told otherwise), with the sequence alone. Holds
+- S-030-16: `test_s030_16_*` in `engine/tests/test_s030_host_down_render.py` and
+  `sdk/tests/test_s030_host_down.py` render `cloudfall_host_down` with its labels over
+  the collector servers only, the inhibit rule on equal `server` and one naming both
+  applications of a server that is their only one, neither for an application on a second
+  server, and none of it without `hostDown`. The rule's cases are also written for
+  `promtool`, which runs them where it is installed. Holds
+- S-030-17: on the proving-run hosts, while `cloudfall_host_down` fired for `apphost`,
+  the alerts of both applications placed only there and an alert carrying
+  `server=apphost` stayed suppressed; the packet capture shows no request to
+  `/v1/notify/shop` or `/v1/notify/blog` and none of them at the stack's webhook, which
+  got the host alert once.
+  `test_s030_17_the_record_shows_a_failed_host_silencing_its_alerts` in
+  `engine/tests/test_s030_proving_run.py` holds the record to that. Holds
+- S-030-18: `test_s030_18_*` in `sdk/tests/test_s030_operator_wake.py` start the next
+  round when the sequence moves, run one every `--interval` without a movement, and
+  start exactly one more round for a movement during a round;
+  `test_s030_18_operator_run_starts_a_round_within_ten_seconds_of_a_movement` runs
+  `cloudfall operator run --interval 300` against a gateway stand-in. On the proving-run
+  hosts the operator printed its round 14 milliseconds after Alertmanager's push. Holds
+- S-030-19: `test_s030_19_*` run rounds every `--interval` with one warning for a route
+  that answers `404` and for one that cannot be reached, and make no request to the
+  route without `--interval`. Holds
+- S-030-20: `test_s030_20_*` in `engine/tests/test_s030_test_receiver.py` run the command
+  on the example project against the running bridge: the plan names each receiver and
+  calls nothing, `--yes` names the URL of one closed test issue per `githubIssue`
+  receiver and each webhook's status, and an application without receivers exits
+  `PRECONDITION` with `application_receivers_undeclared`. `test_s030_20_*` in
+  `engine/tests/test_s030_receivers_bridge.py` check the bridge's test route, and that a
+  test issue is not counted; those in `sdk/tests/test_s030_test_receiver_answer.py`
+  check how the command reads the bridge's answer. On the proving-run hosts
+  `cloudfall alerts test-receiver shop --yes` exited 0 with a labelled test issue opened
+  and closed a second later and the webhook answering `200`. Holds
+- S-030-21: `test_s030_21_*` in `engine/tests/test_s030_bridge_inspect.py` record what
+  the running bridge reports and a unit that does not run, and those in
+  `sdk/tests/test_s030_bridge_audit.py` audit `alerting.bridge` compliant, drift for a
+  stopped unit, another digest or a receiver that is not ready, unknown when the bridge
+  was not read, and no check without a bridge. On the proving-run hosts
+  `cloudfall audit` reported `alerting.bridge` compliant after the deploy and again after
+  the timed parts. Holds
+- S-030-22: the record links the issue and shows a symptom alert of `shop` opening it 40
+  seconds after the alert's `startsAt`, as the only open issue with the label; a second
+  firing commenting on it with no second issue; `docker kill` of the host of both
+  applications giving one `cloudfall_host_down` alert to the stack's webhook and none per
+  application; and `operator run --interval 300` writing its proposal 61 seconds after
+  its first round, with the alert's `startsAt` and the proposal's `createdAt`.
+  `test_s030_22_the_record_shows_the_four_parts_with_their_times` in
+  `engine/tests/test_s030_proving_run.py` holds the record to that. Holds
+
+Where the build departs from the Behaviour's words, or adds to them:
+
+- **The token check** runs in `logging deploy --yes` only; the plan reads key names and
+  not the token (`require_fine_grained_tokens` in `sdk/src/cloudfall/logging_deploy.py`)
+- **`receivers.json`** also holds the stack's `environment`, its collector `servers`,
+  each application's `components` and the name of each credential. GitHub's API address
+  is not in it: it is the program's option `--github-api`, `https://api.github.com`
+  unless given, which the unit does not pass
+- **A label GitHub drops**: when GitHub answers an opened issue without the declared
+  label (the token's account lacks triage or push access), the bridge stops that
+  receiver with the reason `label-not-applied` and keeps the stop in its state across
+  restarts, until a test issue carries the label
+- **A refused token**: a `401` or `403` stops the receiver until the unit restarts,
+  whatever token it then holds; the Behaviour says "with a token GitHub accepts".
+  `logging deploy` waits for the bridge to report every receiver ready, restarts a
+  bridge that is not ready once, and fails naming the receivers that still are not
+- **`GET /v1/status`** gives a `reason` beside a receiver that is not ready, and a
+  credential that is missing, unreadable, empty or unusable also makes one not ready
+- **The webhook** is called only for a notification the bridge answers `200`, once per
+  `measure`, `kind` and `severity` in it, and its `issues` also name the issue an earlier
+  delivery wrote for alerts that still fire
+- **Resolved**: the comment names only the alerts the bridge wrote about, and more than
+  50 pages of open issues with the label is treated as a GitHub error
+- **Alertmanager**: an application's webhook sends at most 50 alerts a notification
+  (`max_alerts`), and the operator's route has `group_interval: 5s`, where the Behaviour
+  gives it no interval of its own
+- **The host alert** reads one host metric, `node_uname_info`, and has a `for:` of one
+  collection interval, so it fires `afterSeconds` plus one to two intervals after the
+  last report. An application is silenced as a whole only for a collector server
+- **The wait route** answers when the sequence differs from `after` in either direction
+  (a restarted bridge counts from zero), where the Behaviour says `m > n`, and
+  `after=-1` reads the sequence at once
+- **The operator** asks once for the sequence before its first round, starts a woken
+  round no sooner than one second after the wait began, never asks a route that
+  answered `404` again in that run, warns once per outage of a route that cannot be
+  reached and asks it again, and with an `--interval` of one second or less never asks.
+  The warning is `OPERATOR_WAKE_UNAVAILABLE` on stderr
+- **`alerts test-receiver`** tests only the configuration it was planned from: the
+  bridge's test route takes `{"configSha256": ...}`, answers `400` without it and `409`
+  with its own digest when the two differ, and the command then exits `PRECONDITION`
+  with `receivers_bridge_not_deployed`. A receiver that fails its test exits
+  `NOT_VERIFIED` (90) with `receiver_test_failed`; an entry whose call GitHub refused
+  carries `stopped: github-refused`; an unknown application or receiver exits
+  `NOT_FOUND`, and a project without a bridge `PRECONDITION` with
+  `receivers_bridge_undeclared`. The test's webhook call is tried once
+- **Refusals outside the Validation list**: `application_receivers_id_reserved` (an
+  application called `operator` that declares receivers),
+  `application_receiver_url_invalid` (a webhook URL the bridge would refuse, such as one
+  with a user, a query or a fragment) and `logging_host_down_after_too_short`
+  (`afterSeconds` under twice `metrics.collection.intervalSeconds`)
