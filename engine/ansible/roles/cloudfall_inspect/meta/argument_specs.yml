@@ -60,3 +60,8 @@ argument_specs:
         elements: dict
         default: []
         description: The RabbitMQ services of this server, whose cluster accounts are read
+      cloudfall_inspect_log_rules:
+        type: list
+        elements: dict
+        default: []
+        description: The log rules Loki's ruler evaluates on this server, whose health is read (S-029)

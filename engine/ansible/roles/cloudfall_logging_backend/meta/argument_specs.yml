@@ -239,3 +239,48 @@ argument_specs:
             choices:
               - symptom
               - cause
+      cloudfall_log_rules:
+        description: >-
+          The environment's log rules (S-029), evaluated by Loki's ruler from
+          <storage path>/rules/fake/cloudfall.yaml
+        type: list
+        elements: dict
+        default: []
+        options:
+          id:
+            type: str
+            required: true
+          environment:
+            type: str
+            required: true
+          expr:
+            type: str
+            required: true
+          for:
+            type: str
+            required: true
+          severity:
+            type: str
+            choices:
+              - warning
+              - critical
+            required: true
+          summary:
+            type: str
+            required: true
+          source:
+            type: str
+            choices:
+              - logs
+            required: true
+          application:
+            type: str
+          measure:
+            type: str
+            required: true
+          kind:
+            type: str
+            choices:
+              - symptom
+              - cause
+            required: true

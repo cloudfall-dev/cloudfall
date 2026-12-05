@@ -65,6 +65,8 @@ if TYPE_CHECKING:
 
 # cloudfall_bootstrap's default, below which validation holds every installRoot.
 _APPLICATIONS_ROOT = PurePosixPath("/srv/apps")
+LOG_RULES_VARIABLE = "cloudfall_log_rules"
+"""Host variable with the log rules Loki's ruler evaluates on a backend (S-029)."""
 
 
 def render_ansible_inventory(inventory: PlatformInventory) -> dict[str, object]:
@@ -492,6 +494,17 @@ def _host_logging(
             )
             if rule.environment == backend.environment and not rule.is_log_rule
         ]
+        log_rules = [
+            rule.as_dict()
+            for rule in sorted(
+                alert_rules, key=lambda rule: rule.resource_id.value
+            )
+            if rule.environment == backend.environment and rule.is_log_rule
+        ]
+        # S-029: Loki's ruler and its rules file exist only with a log rule,
+        # so a backend without one renders as before
+        if log_rules:
+            variables[LOG_RULES_VARIABLE] = log_rules
     if collector is not None:
         variables["cloudfall_logging_collector"] = collector.as_dict()
         address = logging_gateway_address(collector, server.resource_id, servers)

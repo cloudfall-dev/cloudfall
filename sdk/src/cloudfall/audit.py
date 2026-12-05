@@ -2626,16 +2626,17 @@ def _audit_alert_rules(
     if not alert_rules:
         return ()
     raw_alerting = _optional_mapping(snapshot.spec.get("alerting"))
-    observed_rules = (
-        _observed_alert_rules(raw_alerting)
-        if raw_alerting is not None
-        and raw_alerting.get("prometheusAvailable") is True
-        else None
-    )
+    # A metric rule is read from Prometheus; a log rule from Loki's ruler,
+    # under the same alerting.rules[<id>] check (S-029)
+    observed_by_source = {
+        False: _observed_rules_of(raw_alerting, "prometheusAvailable", "rulesJson"),
+        True: _observed_rules_of(raw_alerting, "lokiRulesAvailable", "lokiRulesJson"),
+    }
     checks: list[AuditCheck] = []
     for rule in alert_rules:
         rule_name = rule.resource_id.value.replace("-", "_")
         desired = {"name": rule_name, "health": "ok", "loaded": True}
+        observed_rules = observed_by_source[rule.is_log_rule]
         observed = (
             observed_rules.get(rule_name) if observed_rules is not None else None
         )
@@ -2652,10 +2653,19 @@ def _audit_alert_rules(
     return tuple(checks)
 
 
+def _observed_rules_of(
+    alerting: Mapping[str, object] | None, available: str, rules_json: str
+) -> dict[str, dict[str, object]] | None:
+    """Return the rules one evaluator listed, or ``None`` when it was not read."""
+    if alerting is None or alerting.get(available) is not True:
+        return None
+    return _observed_alert_rules(alerting, rules_json)
+
+
 def _observed_alert_rules(
-    alerting: Mapping[str, object],
+    alerting: Mapping[str, object], rules_json: str
 ) -> dict[str, dict[str, object]]:
-    raw_rules_json = alerting.get("rulesJson")
+    raw_rules_json = alerting.get(rules_json)
     if not isinstance(raw_rules_json, str):
         return {}
     try:

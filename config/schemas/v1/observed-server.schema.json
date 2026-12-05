@@ -1206,6 +1206,13 @@
             },
             "alertsJson": {
               "$ref": "#/$defs/nullableString"
+            },
+            "lokiRulesAvailable": {
+              "description": "Whether Loki's ruler API answered; read only on a backend with log rules (S-029)",
+              "type": "boolean"
+            },
+            "lokiRulesJson": {
+              "$ref": "#/$defs/nullableString"
             }
           },
           "required": [
@@ -1213,7 +1220,15 @@
             "rulesJson",
             "alertsJson"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "dependentRequired": {
+            "lokiRulesAvailable": [
+              "lokiRulesJson"
+            ],
+            "lokiRulesJson": [
+              "lokiRulesAvailable"
+            ]
+          }
         },
         "configuration": {
           "type": "array",

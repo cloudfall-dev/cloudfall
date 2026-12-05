@@ -1,6 +1,8 @@
 ---
 cloudfall_inspect_collector_version: "0.4.0"
 cloudfall_inspect_logging_backend: {}
+# The log rules Loki's ruler evaluates on this backend (S-029), or empty
+cloudfall_inspect_log_rules: []
 cloudfall_inspect_components: []
 cloudfall_inspect_baseline: {}
 cloudfall_inspect_server_id: ""

@@ -679,6 +679,47 @@
       }}
   when: cloudfall_inspect_logging_backend | length > 0
 
+- name: Collect Loki log rule evidence
+  ansible.builtin.uri:
+    url: >-
+      http://{{
+        cloudfall_inspect_logging_backend.backend.listenAddress
+      }}:{{
+        cloudfall_inspect_logging_backend.backend.port
+      }}/prometheus/api/v1/rules?type=alert
+    return_content: true
+  register: cloudfall_inspect_loki_rules
+  failed_when: false
+  when:
+    - cloudfall_inspect_logging_backend | length > 0
+    - cloudfall_inspect_log_rules | length > 0
+
+- name: Attach Loki log rule evidence for the logging backend
+  ansible.builtin.set_fact:
+    cloudfall_inspect_snapshot: >-
+      {{
+        cloudfall_inspect_snapshot | combine(
+          {
+            'spec': {
+              'alerting': {
+                'lokiRulesAvailable': (
+                  cloudfall_inspect_loki_rules.status | default(0) == 200
+                ),
+                'lokiRulesJson': (
+                  cloudfall_inspect_loki_rules.content
+                  if cloudfall_inspect_loki_rules.status | default(0) == 200
+                  else none
+                ),
+              }
+            }
+          },
+          recursive=true
+        )
+      }}
+  when:
+    - cloudfall_inspect_logging_backend | length > 0
+    - cloudfall_inspect_log_rules | length > 0
+
 - name: Collect certificate evidence
   ansible.builtin.include_tasks: certificates.yml
   when: cloudfall_inspect_certificates | length > 0

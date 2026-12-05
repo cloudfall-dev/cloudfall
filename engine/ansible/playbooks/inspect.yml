@@ -14,6 +14,8 @@
       cloudfall_inspect_baseline: "{{ cloudfall_baseline }}"
       cloudfall_inspect_logging_backend: >-
         {{ cloudfall_logging_backend | default({}) }}
+      cloudfall_inspect_log_rules: >-
+        {{ cloudfall_log_rules | default([]) }}
       cloudfall_inspect_components: >-
         {{ cloudfall_components | default([]) }}
       cloudfall_inspect_certificates: >-
