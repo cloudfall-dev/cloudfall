@@ -56,6 +56,58 @@ it ran licensed ones, `noop` otherwise). A one-pass run ends with a closing
 line carrying `meta.end`; stopping a watcher (Ctrl-C or SIGTERM) ends it
 with a `CANCELLED` line and exit 130 or 143.
 
+### Woken by an alert
+
+With `--interval` the operator does not sleep between rounds. It waits on
+the gateway's wait route, `GET /api/v1/alerts/wait`, and starts the next
+round as soon as Alertmanager notified an alert, so its reaction does not
+wait for the next tick. A gateway serves the route when its stack declares
+`alerting.bridge` (see [Application
+receivers](logging-service-guide.md#application-receivers)): the receivers
+bridge counts every notification Alertmanager sends to its operator route,
+and the wait route answers with that count, `{"sequence": <n>}`, and
+nothing else.
+
+- The route is the alerts URL plus `/wait`, behind the same client
+  certificate; with `--gateway-url` it is that URL's path plus `/wait`
+- Before the first round the operator asks once for the current sequence,
+  which is no wake
+- After each round it asks with the sequence it knows. The route holds the
+  request for up to 55 seconds and answers at once when its sequence
+  differs. With nothing new the operator asks again, at most once a second,
+  until `--interval` seconds have passed since the round ended. A round
+  therefore still starts every `--interval` at the latest, as the reconcile
+- A sequence that differs starts the next round, no sooner than one second
+  after the wait began. A smaller sequence counts too: the bridge restarted
+  and counts from zero
+- Rounds never overlap. The route is asked only between rounds, so a
+  notification that arrives during a round starts exactly one more round
+  after it
+
+The wake grants nothing and carries no alert. A woken round is the same
+round as any other: it reads `GET /api/v1/alerts` itself and proposes behind
+the same gate. That route lists Prometheus's alerts, while the wake comes
+for every notification, so a round woken by a log rule's alert (Loki's ruler
+evaluates those) or by an alert that resolved may find nothing to propose.
+
+When the route cannot wake it, the operator says so once and runs on
+`--interval` alone:
+
+- A gateway without the route (it answers `404`, as a stack without a bridge
+  does) is not asked again in that run
+- A route that cannot be reached, answers another status, or answers
+  anything but a sequence is asked again in the next wait; the warning is
+  repeated only after an ask succeeded in between
+
+The warning is one JSON line on stderr with the code
+`OPERATOR_WAKE_UNAVAILABLE` and the reason in `context.reason`
+(`operator_wake_route_missing` or `operator_wake_route_unavailable`); the
+per-pass lines on stdout stay as they are. Without `--interval`, and with an
+`--interval` of one second or less, the route is never asked.
+
+With a bridge, `--interval` can be minutes instead of seconds: rounds start
+on alerts, and the interval is only the reconcile.
+
 Every proposal is a schema-validated receipt in `--proposals`
 (default `record/operator/proposals`): the trigger evidence (alert labels or
 drifted checks), a diagnosis, the exact operation, and later its outcome.
