@@ -718,10 +718,11 @@ A stack without a bridge has no such check.
 
 Taking a receiver or an application out of the declaration removes its
 credentials from the backend on the next deploy. Taking `alerting.bridge`
-out does less: Alertmanager stops routing to the bridge and the gateway
-stops serving the wait route, but nothing removes the bridge itself. Its
-unit keeps running and its tokens stay under `/etc/cloudfall/receivers`
-until you remove them by hand on the backend:
+out, which validates only once no application declares receivers, does
+less: Alertmanager stops routing to the bridge and the gateway stops serving
+the wait route, but nothing removes the bridge itself. Its unit keeps
+running and its tokens stay under `/etc/cloudfall/receivers` until you
+remove them by hand on the backend:
 
 ```console
 systemctl disable --now cloudfall-receivers.service
@@ -731,8 +732,8 @@ rm -r /etc/cloudfall/receivers /var/lib/cloudfall-receivers
 rm /usr/local/lib/cloudfall/cloudfall-receivers.py
 ```
 
-Revoke the tokens on GitHub as well: a file removed from the backend is
-still a valid token.
+Revoke the tokens on GitHub as well: removing a file from the backend does
+not end the token.
 
 ## Application telemetry and log rules
 
