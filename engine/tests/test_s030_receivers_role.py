@@ -59,6 +59,11 @@ READINESS = "Hold the deploy to a receivers bridge that can deliver"
 WAIT = "Wait for the receivers bridge and every receiver to be ready"
 NOT_READY = "Name the receivers that are not ready"
 ANSWER = "cloudfall_logging_backend_receivers_readiness"
+FIRST_READ = "Read what the receivers bridge reports before the wait"
+RESTART_NOT_READY = "Restart a receivers bridge that is not ready"
+FIRST_ANSWER = "cloudfall_logging_backend_receivers_first"
+RESTARTED = "cloudfall_logging_backend_receivers_restarted"
+REMEMBER = "Remember the receivers bridge was restarted in this run"
 PREFLIGHT = "Check the service users reach their files before anything is installed"
 RESTART = "Restart the receivers bridge"
 DELIVER = "Deliver the credentials Cloudfall staged for the receivers bridge"
@@ -676,7 +681,7 @@ def _answered(**ready: bool) -> dict[str, Any]:
 
 def _readiness() -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the task that waits and the task that fails naming who is not ready."""
-    held = _tasks("main.yml")[READINESS]
+    *_, held = _tasks("main.yml")[READINESS]["block"]
     (wait,) = held["block"]
     (refuse,) = held["rescue"]
     assert wait["name"] == WAIT
@@ -770,3 +775,86 @@ def test_a_receiver_without_its_credential_holds_the_deploy(
     assert not _holds(wait["until"], context)
     message = _evaluate(refuse["ansible.builtin.fail"]["msg"], context)
     assert "not ready (application/receiver): crm/incidents." in message
+
+
+# --- A bridge that is not ready is restarted once ---------------------------
+
+# What a skipped task registers: the first read after a restart by the handler
+SKIPPED = {"changed": False, "skipped": True, "skip_reason": "Conditional result"}
+
+
+def _first_read_and_restart() -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the task that reads the status first and the one that restarts."""
+    first, restart, _ = _tasks("main.yml")[READINESS]["block"]
+    assert first["name"] == FIRST_READ
+    assert restart["name"] == RESTART_NOT_READY
+    assert first["register"] == FIRST_ANSWER
+    return first, restart
+
+
+@pytest.mark.parametrize(
+    ("first_answer", "restarted", "restarts"),
+    [
+        # A healthy bridge is left running: a second deploy changes nothing
+        (_answered(incidents=True, wake=True), None, False),
+        (_answered(), None, False),
+        (_answered(incidents=True, wake=True), False, False),
+        # Not ready recovers only on a restart
+        (_answered(incidents=False, wake=True), None, True),
+        (_answered(incidents=True, wake=False), None, True),
+        (_answered(incidents=False, wake=False), False, True),
+        # No answer: the unit is down or refuses its configuration
+        ({"status": -1, "msg": "Connection refused"}, None, True),
+        ({"status": 503, "content": ""}, None, True),
+        ({"failed": True}, None, True),
+        # A change in this run already restarted it: not twice
+        (SKIPPED, True, False),
+        (_answered(incidents=False, wake=True), True, False),
+    ],
+)
+def test_a_bridge_that_is_not_ready_is_restarted_once(
+    bridged: Path,
+    first_answer: dict[str, Any],
+    restarted: bool | None,  # noqa: FBT001 - a parametrized precondition
+    restarts: bool,  # noqa: FBT001 - a parametrized outcome
+) -> None:
+    first, restart = _first_read_and_restart()
+    context = {**_context(bridged), FIRST_ANSWER: first_answer}
+    if restarted is not None:
+        context[RESTARTED] = restarted
+
+    assert _holds(restart["when"], context) is restarts
+    # The first read runs only when the handler did not restart the unit
+    assert _holds([first["when"]], context) is (restarted is not True)
+
+
+def test_the_restart_follows_the_first_read_and_precedes_the_wait(
+    bridged: Path,
+) -> None:
+    first, restart = _first_read_and_restart()
+    wait, _ = _readiness()
+    context = _context(bridged)
+
+    assert restart["ansible.builtin.systemd_service"] == {
+        "name": "cloudfall-receivers.service",
+        "state": "restarted",
+    }
+    # No answer must reach the restart task, not fail the deploy before it
+    assert first["failed_when"] is False
+    module = first["ansible.builtin.uri"]
+    assert module["return_content"] is True
+    assert _evaluate(module["url"], context) == f"{BRIDGE_URL}/v1/status"
+    assert module["url"] == wait["ansible.builtin.uri"]["url"]
+    # Neither is a handler's work: no task of the block notifies anything
+    assert "notify" not in first
+    assert "notify" not in restart
+
+
+def test_the_restart_handler_leaves_word_that_it_ran() -> None:
+    handlers = _tasks("../handlers/main.yml")
+    remember = handlers[REMEMBER]
+
+    # Notified with the restart handler, by every task that notifies it
+    assert remember["listen"] == RESTART
+    assert remember["ansible.builtin.set_fact"] == {RESTARTED: True}
+    assert list(handlers).index(RESTART) < list(handlers).index(REMEMBER)

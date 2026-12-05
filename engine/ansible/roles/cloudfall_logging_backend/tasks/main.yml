@@ -718,13 +718,18 @@
 # reports each receiver ready only with its credential loaded, so a
 # configuration or a unit it refuses, or a bridge that can deliver nothing,
 # fails the deploy here (S-030). The status holds ids and no secret.
+#
+# A receiver that is not ready (GitHub refused its token, say) recovers only
+# when the unit restarts, and a deploy that changes no file restarts nothing.
+# So a bridge that is not ready is restarted here, once, unless a change in
+# this run already restarted it; a healthy bridge is left running.
 - name: Hold the deploy to a receivers bridge that can deliver
   when:
     - not ansible_check_mode
     - "'alerting' in cloudfall_logging_backend_stack"
     - "'bridge' in cloudfall_logging_backend_stack.alerting"
   block:
-    - name: Wait for the receivers bridge and every receiver to be ready
+    - name: Read what the receivers bridge reports before the wait
       ansible.builtin.uri:
         url: >-
           http://{{
@@ -732,33 +737,59 @@
           }}:{{
             cloudfall_logging_backend_stack.alerting.bridge.port
           }}/v1/status
-        status_code: 200
         return_content: true
-      register: cloudfall_logging_backend_receivers_readiness
-      retries: 12
-      delay: 5
-      until:
-        - cloudfall_logging_backend_receivers_readiness.status | default(-1) == 200
+      register: cloudfall_logging_backend_receivers_first
+      # No answer is an answer here: the next task acts on it
+      failed_when: false
+      when: not (cloudfall_logging_backend_receivers_restarted | default(false))
+
+    - name: Restart a receivers bridge that is not ready
+      ansible.builtin.systemd_service:
+        name: cloudfall-receivers.service
+        state: restarted
+      when:
+        - not (cloudfall_logging_backend_receivers_restarted | default(false))
         - >-
-          (cloudfall_logging_backend_receivers_readiness.content | from_json).receivers
-          | rejectattr('ready') | list | length == 0
-  rescue:
-    - name: Name the receivers that are not ready
-      ansible.builtin.fail:
-        msg: >-
-          {%- set answer = cloudfall_logging_backend_receivers_readiness -%}
-          {%- set answered = answer.status | default(-1) == 200 -%}
-          {%- set not_ready = ((answer.content | from_json).receivers
-                               | rejectattr('ready') | list) if answered else [] -%}
-          {{
-            ('The receivers bridge has receivers that are not ready (application/receiver): '
-             ~ (not_ready | map(attribute='application')
-                | zip(not_ready | map(attribute='id')) | map('join', '/') | join(', ')))
-            if answered else
-            'The receivers bridge did not answer GET /v1/status with 200'
-          }}.
-          Read `journalctl -u cloudfall-receivers` on the backend for the reason;
-          a receiver stays not ready until the unit restarts
+          cloudfall_logging_backend_receivers_first.status | default(-1) != 200
+          or (cloudfall_logging_backend_receivers_first.content | from_json).receivers
+             | rejectattr('ready') | list | length > 0
+
+    - name: Wait for the receivers bridge, or name what is not ready
+      block:
+        - name: Wait for the receivers bridge and every receiver to be ready
+          ansible.builtin.uri:
+            url: >-
+              http://{{
+                cloudfall_logging_backend_stack.alerting.bridge.listenAddress
+              }}:{{
+                cloudfall_logging_backend_stack.alerting.bridge.port
+              }}/v1/status
+            status_code: 200
+            return_content: true
+          register: cloudfall_logging_backend_receivers_readiness
+          retries: 12
+          delay: 5
+          until:
+            - cloudfall_logging_backend_receivers_readiness.status | default(-1) == 200
+            - >-
+              (cloudfall_logging_backend_receivers_readiness.content | from_json).receivers
+              | rejectattr('ready') | list | length == 0
+      rescue:
+        - name: Name the receivers that are not ready
+          ansible.builtin.fail:
+            msg: >-
+              {%- set answer = cloudfall_logging_backend_receivers_readiness -%}
+              {%- set answered = answer.status | default(-1) == 200 -%}
+              {%- set not_ready = ((answer.content | from_json).receivers
+                                   | rejectattr('ready') | list) if answered else [] -%}
+              {{
+                ('The receivers bridge has receivers that are not ready (application/receiver): '
+                 ~ (not_ready | map(attribute='application')
+                    | zip(not_ready | map(attribute='id')) | map('join', '/') | join(', ')))
+                if answered else
+                'The receivers bridge did not answer GET /v1/status with 200'
+              }}.
+              Read `journalctl -u cloudfall-receivers` on the backend for the reason
 
 - name: Wait for Grafana readiness
   ansible.builtin.uri:
