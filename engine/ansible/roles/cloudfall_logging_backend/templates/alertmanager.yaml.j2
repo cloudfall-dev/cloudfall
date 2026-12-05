@@ -1,5 +1,8 @@
 # Managed by Cloudfall. Local changes will be overwritten.
 {% set alerting = cloudfall_logging_backend_stack.alerting %}
+{# S-030: with a bridge, the address every route to it posts to #}
+{% set bridge_url = ('http://' ~ alerting.bridge.listenAddress ~ ':' ~ alerting.bridge.port)
+   if alerting.bridge is defined else none %}
 route:
   receiver: cloudfall
   group_by:
@@ -8,6 +11,33 @@ route:
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
+{% if bridge_url is not none %}
+  # S-030: every route goes on to the next (continue), so the stack's own
+  # receivers still get every alert, grouped as the top route groups them
+  routes:
+    - receiver: cloudfall
+      continue: true
+{% for route in cloudfall_logging_receivers.routes %}
+    # One application's alerts, one group per issue key
+    - receiver: {{ ('cloudfall-application-' ~ route.application) | tojson }}
+      matchers:
+        - {{ ('application="' ~ route.application ~ '"') | tojson }}
+      group_by:
+{% for label in route.groupBy %}
+        - {{ label | tojson }}
+{% endfor %}
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      continue: true
+{% endfor %}
+    # The operator's wake: every alert its own group, sent at once
+    - receiver: cloudfall-operator
+      group_by:
+        - "..."
+      group_wait: 0s
+      continue: true
+{% endif %}
 
 receivers:
   - name: cloudfall
@@ -38,4 +68,19 @@ receivers:
         auth_password_file: {{ receiver.email.authPasswordFile | tojson }}
 {% endif %}
 {% endfor %}
+{% endif %}
+{% if bridge_url is not none %}
+{% for route in cloudfall_logging_receivers.routes %}
+  - name: {{ ('cloudfall-application-' ~ route.application) | tojson }}
+    webhook_configs:
+      - url: {{ (bridge_url ~ '/v1/notify/' ~ route.application) | tojson }}
+        send_resolved: true
+        # The bridge answers 413 to a body over 1 MiB, which Alertmanager
+        # does not retry: 50 alerts stay well under it
+        max_alerts: 50
+{% endfor %}
+  - name: cloudfall-operator
+    webhook_configs:
+      - url: {{ (bridge_url ~ '/v1/notify/operator') | tojson }}
+        send_resolved: true
 {% endif %}

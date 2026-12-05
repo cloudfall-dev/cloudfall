@@ -1,0 +1,156 @@
+---
+# S-030: the application receivers bridge. main.yml includes this file only
+# for a stack that declares alerting.bridge, so every task here is skipped
+# for a stack without one.
+- name: Require what the controller rendered for the receivers bridge
+  ansible.builtin.assert:
+    that:
+      - cloudfall_logging_backend_stack.alerting.bridge.listenAddress == "127.0.0.1"
+      - cloudfall_logging_receivers is defined
+      - cloudfall_logging_receivers.config.applications is mapping
+      - >-
+        cloudfall_logging_receivers.credentials | map(attribute='path')
+        | reject('match', '^/etc/cloudfall/receivers/[a-z][a-z0-9-]*/[a-z][a-z0-9-]*$')
+        | list | length == 0
+    fail_msg: >-
+      A stack that declares alerting.bridge needs cloudfall_logging_receivers
+      from the rendered inventory, with each credential under
+      /etc/cloudfall/receivers/<application>/, and a loopback listen address
+    quiet: true
+
+- name: Create the receivers bridge group
+  ansible.builtin.group:
+    name: cloudfall-receivers
+    system: true
+    state: present
+
+- name: Create the receivers bridge account
+  ansible.builtin.user:
+    name: cloudfall-receivers
+    group: cloudfall-receivers
+    shell: /usr/sbin/nologin
+    create_home: false
+    system: true
+    state: present
+
+- name: Create the receivers bridge program directory
+  ansible.builtin.file:
+    path: /usr/local/lib/cloudfall
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the receivers bridge program
+  ansible.builtin.copy:
+    src: cloudfall-receivers.py
+    dest: /usr/local/lib/cloudfall/cloudfall-receivers.py
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the receivers bridge
+
+- name: Create the receivers directory and each application's credential directory
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: >-
+    {{
+      ['/etc/cloudfall/receivers']
+      + (cloudfall_logging_receivers.credentials | map(attribute='path')
+         | map('dirname') | unique | sort)
+    }}
+
+# The store is the source of truth, so a credential already here is replaced;
+# the unit reads it only when it starts (LoadCredential), so a change restarts it.
+- name: Deliver the credentials Cloudfall staged for the receivers bridge
+  ansible.builtin.copy:
+    src: "{{ item.source }}"
+    dest: "{{ item.path }}"
+    owner: root
+    group: cloudfall-receivers
+    mode: "0640"
+  loop: >-
+    {{
+      (cloudfall_logging_delivered_files | default({})).get(cloudfall_server_id, [])
+      | selectattr('role', 'equalto', 'receivers')
+      | selectattr('path', 'in', cloudfall_logging_receivers.credentials | map(attribute='path') | list)
+      | list
+    }}
+  loop_control:
+    label: "{{ item.path }}"
+  no_log: true
+  notify: Restart the receivers bridge
+
+- name: Inspect each credential the receivers bridge loads
+  ansible.builtin.stat:
+    path: "{{ item.path }}"
+    get_checksum: false
+  loop: "{{ cloudfall_logging_receivers.credentials }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: cloudfall_logging_backend_receiver_credentials
+
+# In a dry run nothing was delivered, so a first deploy has no file to check
+- name: Require each credential before the receivers bridge is installed
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg
+    fail_msg: >-
+      The receivers bridge credential {{ item.item.name }} is missing; run
+      `cloudfall logging deploy --yes`, which delivers it from the secret store
+    quiet: true
+  loop: "{{ cloudfall_logging_backend_receiver_credentials.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+  when: not ansible_check_mode
+
+- name: Find what the receivers directory holds
+  ansible.builtin.find:
+    paths: /etc/cloudfall/receivers
+    patterns: "*"
+    file_type: any
+    hidden: true
+    recurse: true
+  register: cloudfall_logging_backend_receivers_found
+
+# A receiver or an application taken out of the project leaves no credential
+# behind: everything here that the declaration does not name is removed.
+- name: Remove credentials no receiver declares
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{
+      cloudfall_logging_backend_receivers_found.files | map(attribute='path')
+      | difference(
+          ['/etc/cloudfall/receivers/receivers.json']
+          + (cloudfall_logging_receivers.credentials | map(attribute='path') | list)
+          + (cloudfall_logging_receivers.credentials | map(attribute='path')
+             | map('dirname') | list)
+        )
+      | sort
+    }}
+  notify: Restart the receivers bridge
+
+- name: Install the receivers bridge configuration
+  ansible.builtin.template:
+    src: receivers.json.j2
+    dest: /etc/cloudfall/receivers/receivers.json
+    owner: root
+    group: cloudfall-receivers
+    mode: "0640"
+  notify: Restart the receivers bridge
+
+- name: Install the receivers bridge unit
+  ansible.builtin.template:
+    src: cloudfall-receivers.service.j2
+    dest: /etc/systemd/system/cloudfall-receivers.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart the receivers bridge

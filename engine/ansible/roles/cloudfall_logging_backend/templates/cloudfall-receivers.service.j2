@@ -1,0 +1,55 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+{% set bridge = cloudfall_logging_backend_stack.alerting.bridge %}
+{# With no receiver there is no credential to load, so systemd sets no
+   $CREDENTIALS_DIRECTORY, which the program asks for at its start: it is
+   then given the receivers directory, from which it reads nothing #}
+{% set credentials_dir = '' if cloudfall_logging_receivers.credentials
+   else ' --credentials-dir /etc/cloudfall/receivers' %}
+[Unit]
+Description=Cloudfall application receivers bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=cloudfall-receivers
+Group=cloudfall-receivers
+ExecStart=/usr/bin/python3 /usr/local/lib/cloudfall/cloudfall-receivers.py --config /etc/cloudfall/receivers/receivers.json --listen {{ bridge.listenAddress }}:{{ bridge.port }} --state-dir /var/lib/cloudfall-receivers{{ credentials_dir }}
+Restart=on-failure
+RestartSec=5
+# The one directory the bridge writes: what it opened and wrote about
+StateDirectory=cloudfall-receivers
+StateDirectoryMode=0750
+# Each token and signing key reaches the bridge as a credential only this
+# unit sees, read from $CREDENTIALS_DIRECTORY and never from its command
+# line or its configuration (D-10)
+{% for credential in cloudfall_logging_receivers.credentials %}
+LoadCredential={{ credential.name }}:{{ credential.path }}
+{% endfor %}
+# The bridge only reads its configuration and its credentials, answers on
+# loopback and calls api.github.com and the declared webhooks (D-10)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

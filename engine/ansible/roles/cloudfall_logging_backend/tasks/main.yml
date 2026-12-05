@@ -100,6 +100,17 @@
             + (cloudfall_logging_alert_channels | default([])
                | map(attribute='botTokenFile') | list)
           }}
+      # S-030: the bridge's own user reads its configuration; no path, so
+      # nothing to check, for a stack without a bridge
+      - user: cloudfall-receivers
+        group: cloudfall-receivers
+        paths: >-
+          {{
+            ['/etc/cloudfall/receivers/receivers.json']
+            if 'alerting' in cloudfall_logging_backend_stack
+            and 'bridge' in cloudfall_logging_backend_stack.alerting
+            else []
+          }}
 
 - name: Install Grafana repository prerequisites
   ansible.builtin.apt:
@@ -407,6 +418,14 @@
       }}
   when: cloudfall_logging_alert_channels | default([]) | length > 0
 
+# S-030: before Alertmanager's configuration, which routes to the bridge
+- name: Install the application receivers bridge
+  ansible.builtin.include_tasks:
+    file: receivers.yml
+  when:
+    - "'alerting' in cloudfall_logging_backend_stack"
+    - "'bridge' in cloudfall_logging_backend_stack.alerting"
+
 - name: Install declared Alertmanager configuration before package configuration
   ansible.builtin.template:
     src: alertmanager.yaml.j2
@@ -650,6 +669,9 @@
        'grafana-server.service']
       + (['prometheus-alertmanager.service']
          if 'alerting' in cloudfall_logging_backend_stack else [])
+      + (['cloudfall-receivers.service']
+         if 'alerting' in cloudfall_logging_backend_stack
+         and 'bridge' in cloudfall_logging_backend_stack.alerting else [])
     }}
 
 - name: Wait for Loki readiness
@@ -691,6 +713,27 @@
   when:
     - not ansible_check_mode
     - "'alerting' in cloudfall_logging_backend_stack"
+
+# The bridge answers its status only once its configuration loaded, so a
+# configuration or a unit it refuses fails the deploy here (S-030)
+- name: Wait for the receivers bridge readiness
+  ansible.builtin.uri:
+    url: >-
+      http://{{
+        cloudfall_logging_backend_stack.alerting.bridge.listenAddress
+      }}:{{
+        cloudfall_logging_backend_stack.alerting.bridge.port
+      }}/v1/status
+    status_code: 200
+    return_content: false
+  register: cloudfall_logging_backend_receivers_readiness
+  retries: 12
+  delay: 5
+  until: cloudfall_logging_backend_receivers_readiness.status == 200
+  when:
+    - not ansible_check_mode
+    - "'alerting' in cloudfall_logging_backend_stack"
+    - "'bridge' in cloudfall_logging_backend_stack.alerting"
 
 - name: Wait for Grafana readiness
   ansible.builtin.uri:
