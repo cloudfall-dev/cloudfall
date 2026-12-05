@@ -1813,8 +1813,10 @@ class Credentials:
     ) -> None:
         """Read every receiver's credential; one that is missing is not ready.
 
-        Nor is a receiver the state file holds stopped: the stop for an
-        issue left without its label outlives a restart.
+        Nor is a github-issue receiver the state file holds stopped: the
+        stop for an issue left without its label outlives a restart. A
+        webhook receiver declared under a stopped receiver's id is not
+        held to it: it opens no issue, so no test could end that stop.
         """
         self._journal = journal
         self._state = state
@@ -1823,7 +1825,11 @@ class Credentials:
         self._unready: dict[str, str] = {}
         for receiver in config.receivers:
             reason = self._read(directory / receiver.destination.credential, receiver)
-            if reason is None and state.stopped(receiver.name):
+            if (
+                reason is None
+                and isinstance(receiver.destination, GithubIssue)
+                and state.stopped(receiver.name)
+            ):
                 reason = LABEL_NOT_APPLIED
             if reason is not None:
                 self._mark(receiver, reason)

@@ -1817,6 +1817,31 @@ def test_s030_stop_of_a_receiver_the_configuration_dropped_is_forgotten(
         assert list(bridge.state()["receivers"]) == ["crm/incidents"]
 
 
+def test_s030_stop_does_not_pass_to_a_webhook_receiver_of_the_same_id(
+    prepare: Start, webhook: WebhookStandIn
+) -> None:
+    with _LabelDroppingGithub() as github:
+        bridge = prepare(config(github, issues_receiver()))
+        bridge.start()
+        assert bridge.notify("crm", alert(**DECLINED)).status == 200
+        bridge.stop()
+        state = bridge.state()
+        assert state["receivers"]["crm/incidents"]["stopped"] == "label-not-applied"
+
+        # The same id declared again as a webhook: it opens no issue, so no
+        # test could end a stop it was held to.
+        again = prepare(config(github, webhook_receiver(webhook, "incidents")))
+        (again.state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        again.start()
+
+        assert again.get("/v1/status").json()["receivers"] == [
+            {"application": "crm", "id": "incidents", "ready": True}
+        ]
+        assert again.test("crm").json()["receivers"] == [
+            {"id": "incidents", "type": "webhook", "ok": True, "status": 200}
+        ]
+
+
 # --- The program itself ----------------------------------------------------
 
 
