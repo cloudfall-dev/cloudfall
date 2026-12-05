@@ -90,6 +90,11 @@ the same gate. That route lists Prometheus's alerts, while the wake comes
 for every notification, so a round woken by a log rule's alert (Loki's ruler
 evaluates those) or by an alert that resolved may find nothing to propose.
 
+Alertmanager looks at the operator's route every 5 seconds, so an alert that
+resolves and fires again wakes the operator within seconds. A recovery and a
+second firing inside one such look are one firing to the route: they do not
+wake it again.
+
 When the route cannot wake it, the operator says so once and runs on
 `--interval` alone:
 
