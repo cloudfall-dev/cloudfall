@@ -92,6 +92,11 @@ target-version = "py314"
 # package's lint domain.
 extend-exclude = ["examples"]
 
+# The receivers bridge runs on the logging backend's own python3, which is
+# 3.11 on Debian 12, so it is linted and formatted for that version (S-030).
+[tool.ruff.per-file-target-version]
+"engine/ansible/roles/cloudfall_logging_backend/files/cloudfall-receivers.py" = "py311"
+
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [
