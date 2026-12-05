@@ -14,6 +14,11 @@ from cloudfall.elasticsearch_cluster import (
     transport_for_server,
     transport_rules_for_server,
 )
+from cloudfall.host_down import (
+    HOST_DOWN_VARIABLE,
+    declared_host_down,
+    host_down_variable,
+)
 from cloudfall.inventory import (
     DomainStaticRoute,
     firewall_rules_for_server,
@@ -191,6 +196,7 @@ def _host_variables(inventory: PlatformInventory) -> dict[str, object]:
             **_host_telemetry(server, inventory),
             **_host_alert_channels(server, inventory),
             **_host_receivers(server, inventory),
+            **_host_down(server, inventory),
             **(
                 {"cloudfall_alert_channel": channel.value}
                 if (channel := baselines_by_id[server.baseline_id].alert_channel)
@@ -406,6 +412,24 @@ def _host_receivers(
             and declared_bridge(stack) is not None
         ):
             return {RECEIVERS_VARIABLE: receivers_variable(inventory, stack)}
+    return {}
+
+
+def _host_down(
+    server: ServerInventory, inventory: PlatformInventory
+) -> dict[str, object]:
+    """Return what this backend renders for the built-in host alert (S-030).
+
+    Only for a stack that declares ``alerting.hostDown``, so a backend
+    without one renders as before: the rule's expression over the stack's
+    collector servers, and the applications each server's failure silences.
+    """
+    for stack in inventory.logging_stacks:
+        if (
+            stack.backend.server_id == server.resource_id
+            and declared_host_down(stack) is not None
+        ):
+            return {HOST_DOWN_VARIABLE: host_down_variable(inventory, stack)}
     return {}
 
 
