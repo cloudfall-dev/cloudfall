@@ -463,6 +463,36 @@ def test_s030_8_open_issue_is_found_on_a_later_page_and_no_pull_request_is_taken
     assert pages == ["page=1", "page=2"]
 
 
+@pytest.mark.parametrize(
+    "separator", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\r", " "]
+)
+def test_s030_8_marker_counts_only_as_a_whole_line_of_the_body(
+    github: GithubStandIn, start: Start, separator: str
+) -> None:
+    # None of these ends a line, so the marker here is the middle of one: an
+    # issue that quotes it is not the key's issue.
+    quoting = github.seed(f"Someone wrote about it{separator}{MARKER}\n")
+    bridge = start(config(github, issues_receiver()))
+
+    assert bridge.notify("crm", alert(**DECLINED)).status == 200
+
+    assert quoting.comments == []
+    assert [each.title for each in github.issues_of()] == ["Seeded", TITLE]
+
+
+def test_s030_8_marker_is_found_in_a_body_with_carriage_returns(
+    github: GithubStandIn, start: Start
+) -> None:
+    # GitHub's own form writes a body's lines with a carriage return.
+    mine = github.seed(f"Opened earlier.\r\n{MARKER}\r\nAnd edited since.\r\n")
+    bridge = start(config(github, issues_receiver()))
+
+    assert bridge.notify("crm", alert(**DECLINED)).status == 200
+
+    assert len(mine.comments) == 1
+    assert len(github.issues_of()) == 1
+
+
 # --- S-030-9 ---------------------------------------------------------------
 
 
@@ -1099,6 +1129,22 @@ def test_s030_15_wait_answers_after_its_seconds_with_the_current_sequence(
     assert (answer.status, answer.json()) == (200, {"sequence": 1})
 
 
+def test_s030_15_wait_answers_at_once_when_asked_from_before_a_restart(
+    github: GithubStandIn, start: Start
+) -> None:
+    # The sequence starts at 0 with the program, so an operator that waited
+    # after 7 before a restart is above it: held, it would sleep through
+    # every alert until the sequence passed 7.
+    bridge = start(config(github, issues_receiver()), "--wait-seconds", "30")
+    assert bridge.post("/v1/notify/operator", notification()).status == 200
+    started = time.monotonic()
+
+    answer = bridge.get("/v1/wait?after=7")
+
+    assert time.monotonic() - started < 15
+    assert (answer.status, answer.json()) == (200, {"sequence": 1})
+
+
 def test_s030_15_wait_holds_a_request_for_55_seconds_unless_told_otherwise() -> None:
     tree = ast.parse(PROGRAM.read_text(encoding="utf-8"))
     constants = {
@@ -1182,6 +1228,18 @@ def _receiver(configuration: dict[str, Any]) -> dict[str, Any]:
         ),
         (
             lambda c: _receiver(c)["githubIssue"].update(repository="acme"),
+            "receivers[0].githubIssue.repository: must be <owner>/<name>",
+        ),
+        (
+            lambda c: _receiver(c)["githubIssue"].update(repository="acme/."),
+            "receivers[0].githubIssue.repository: must be <owner>/<name>",
+        ),
+        (
+            lambda c: _receiver(c)["githubIssue"].update(repository="acme/.."),
+            "receivers[0].githubIssue.repository: must be <owner>/<name>",
+        ),
+        (
+            lambda c: _receiver(c)["githubIssue"].update(repository="../crm"),
             "receivers[0].githubIssue.repository: must be <owner>/<name>",
         ),
         (

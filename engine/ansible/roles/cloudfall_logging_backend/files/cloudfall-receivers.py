@@ -76,9 +76,11 @@ answer and no journal line repeats anything a client sent):
 - ``POST /v1/notify/operator``: counts one notification; the body is not
   read for anything.
 - ``GET /v1/wait?after=<n>`` (``n`` from ``-1`` up): answers
-  ``{"sequence": <m>}`` as soon as ``m > n``, or after ``--wait-seconds`` with
-  the current ``m``. The sequence starts at 0 with the process, so a client
-  that reads an ``m`` below its ``n`` takes ``m`` as its new ``n``.
+  ``{"sequence": <m>}`` as soon as ``m`` is not ``n``, or after
+  ``--wait-seconds`` with the current ``m``. So ``-1`` reads the sequence at
+  once, and a request is held only while ``m == n``. The sequence starts at 0
+  with the process: an ``n`` above ``m`` is from before a restart and is
+  answered at once, and the client takes that ``m`` as its new ``n``.
 - ``GET /v1/status``: ``{"configSha256": "...", "receivers": [{"application":
   "...", "id": "...", "ready": true}]}``, applications by id and receivers in
   declared order. ``configSha256`` is the SHA-256 of
@@ -491,7 +493,12 @@ class GithubIssue:
             optional=("key",),
         )
         repository = members["repository"]
-        if not isinstance(repository, str) or not _REPOSITORY.fullmatch(repository):
+        if (
+            not isinstance(repository, str)
+            or not _REPOSITORY.fullmatch(repository)
+            # Neither part may be a path's own name for "here" or "up".
+            or {".", ".."} & set(repository.split("/"))
+        ):
             _config_fault(f"{path}.repository", "must be <owner>/<name>")
         label = _printable(members["label"], f"{path}.label", _MAX_LABEL_LENGTH)
         if "," in label:
@@ -1336,7 +1343,12 @@ def _carries(issue: object, marker: str) -> bool:
     if "pull_request" in issue:
         return False
     body = issue.get("body")
-    return isinstance(body, str) and marker in body.splitlines()
+    if not isinstance(body, str):
+        return False
+    # A line ends at a line feed (after a carriage return, as GitHub's own
+    # form writes it) and nowhere else: ``splitlines`` would also end one at
+    # a form feed or U+2028, and take the marker out of the middle of a line.
+    return marker in [line.removesuffix("\r") for line in body.split("\n")]
 
 
 def _issue_number(issue: object, operation: str) -> int:
@@ -1522,10 +1534,15 @@ class Wake:
             self._changed.notify_all()
 
     def wait(self, after: int) -> int:
-        """Return the sequence once it is above ``after``, or after the wait."""
+        """Return the sequence once it is not ``after``, or after the wait.
+
+        Held only while the sequence equals ``after``. One above it is from
+        before a restart, which set the sequence back to 0: the asker learns
+        that at once, not after the whole wait.
+        """
         with self._changed:
             self._changed.wait_for(
-                lambda: self._sequence > after, timeout=self._seconds
+                lambda: self._sequence != after, timeout=self._seconds
             )
             return self._sequence
 
