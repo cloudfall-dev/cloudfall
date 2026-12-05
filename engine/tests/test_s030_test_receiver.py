@@ -7,6 +7,14 @@ delivers them, with stand-ins for GitHub and for the product's automation.
 In place of ``ansible-playbook`` runs ``receiver_test_playbook``, which
 evaluates ``alerts-test-receiver.yml`` itself and makes its one call, so no
 play runs (D-28) and the command still reads what the playbook hands back.
+
+The bridge runs the very configuration the project declares
+(``receivers_config``, byte for byte what the deploy writes), since it tests
+nothing for a caller that planned from another. So the stand-ins are reached
+without touching that configuration: the project declares the webhook at the
+``https`` address of a stand-in that serves TLS, whose authority the bridge's
+process trusts through ``SSL_CERT_FILE``, and GitHub's address is the
+program's ``--github-api``, which is no part of the configuration.
 """
 
 from __future__ import annotations
@@ -28,7 +36,7 @@ from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar, trust_as_template
 from cloudfall.alerts_test_receiver import NOT_READY_REASONS, ReceiverFault
 from cloudfall.ansible_data import unmarked
-from cloudfall.application_receivers import receivers_config
+from cloudfall.application_receivers import config_sha256, receivers_config
 from cloudfall_engine.ansible_inventory import render_ansible_inventory
 from cloudfall_engine.cli import main as engine_main
 from receiver_test_playbook import stand_in_script
@@ -40,6 +48,7 @@ from receivers_bridge import (
     WebhookStandIn,
     alert,
     program_module,
+    write_tls,
 )
 from receivers_project import (
     BRIDGE_PORT,
@@ -62,7 +71,10 @@ SENTINELS = (TOKEN, SIGNING_KEY)
 VALUES = {"CLOUDFALL_TEST_TOKEN": TOKEN, "CLOUDFALL_TEST_KEY": SIGNING_KEY}
 ISSUE_URL = "https://github.com/acme/crm/issues/1"
 INCIDENTS = {"id": "incidents", "type": "githubIssue", "repository": "acme/crm"}
-WAKE = {"id": "wake", "type": "webhook", "host": "automation.example.com"}
+# The declared webhook is the stand-in's own address, so its host is this one
+WAKE = {"id": "wake", "type": "webhook", "host": "127.0.0.1"}
+EXAMPLE_WEBHOOK = "https://automation.example.com/hooks/cloudfall"
+HOOK_PATH = "/hooks/cloudfall"
 NOT_FOUND = 5
 ENGINE_STEP_FAILED = 87
 NOT_VERIFIED = 90
@@ -121,21 +133,52 @@ class Deployed:
         new = url.rpartition(":")[2]
         replace_in(stack, f"      port: {port}\n", f"      port: {new}\n")
 
+    @property
+    def application(self) -> Path:
+        """The file that declares ``crm`` and its receivers."""
+        return self.project / "applications" / "crm.yaml"
 
-def _configuration(
-    project: Path, github: GithubStandIn, webhook: WebhookStandIn
-) -> dict[str, Any]:
-    """Build ``receivers.json`` as declared, calling the stand-ins instead."""
+    def declared_digest(self) -> str:
+        """Return the digest of the configuration the project declares now."""
+        return config_sha256(_declared(self.project))
+
+    def refused_as_not_deployed(self, *argv: str) -> dict[str, Any]:
+        """Run a test the bridge must refuse; return the error it comes to."""
+        calls = len(self.calls())
+        running = self.bridge.get("/v1/status").json()["configSha256"]
+        declared = self.declared_digest()
+        assert declared != running
+
+        code, envelope, output = self.test(*argv, "--yes")
+
+        assert code != 0, output
+        assert envelope["data"] is None
+        error: dict[str, Any] = envelope["error"]
+        assert error["code"] == "PRECONDITION"
+        assert error["context"] == {
+            "code": "receivers_bridge_not_deployed",
+            "declared": declared,
+            "running": running,
+        }
+        assert error["message"] == (
+            f"The receivers bridge on h1 runs another configuration ({running[:12]})"
+            f" than the declaration gives ({declared[:12]}): what is declared now"
+            " was not deployed. Nothing was tested: no issue was opened and no"
+            " webhook was called. Run `cloudfall logging deploy`, then test again."
+        )
+        # The play did run, and the bridge itself refused before any call
+        assert len(self.calls()) == calls + 1
+        assert self.bridge.journal()[-1] == "test-refused reason=configuration"
+        return error
+
+
+def _declared(project: Path) -> dict[str, Any]:
+    """Build ``receivers.json`` as the project declares it, as the deploy does."""
     inventory = inventory_of(project)
     (stack,) = inventory.logging_stacks
     configuration: dict[str, Any] = json.loads(
         json.dumps(receivers_config(inventory, stack))
     )
-    configuration["githubApi"] = github.url
-    for application in configuration["applications"].values():
-        for receiver in application["receivers"]:
-            if "webhook" in receiver:
-                receiver["webhook"]["url"] = f"{webhook.url}/hooks/cloudfall"
     return configuration
 
 
@@ -155,14 +198,27 @@ def deploy(tmp_path: Path) -> Iterator[Callable[..., Deployed]]:
             github = running.enter_context(
                 GithubStandIn() if github is None else github
             )
-            webhook = running.enter_context(WebhookStandIn())
+            tls = write_tls(tmp_path / "tls")
+            webhook = running.enter_context(WebhookStandIn(tls))
+            # The project declares the webhook where the stand-in listens
+            replace_in(
+                project / "applications" / "crm.yaml",
+                EXAMPLE_WEBHOOK,
+                f"{webhook.url}{HOOK_PATH}",
+            )
             credentials = {
                 "crm.github-issues-token": TOKEN,
                 "crm.wake-signing-key": SIGNING_KEY,
             }
             (tmp_path / "bridge").mkdir()
-            configuration = _configuration(project, github, webhook)
-            bridge = Bridge(tmp_path / "bridge", configuration, credentials)
+            # The bridge runs what the project declares, and nothing else
+            bridge = Bridge(
+                tmp_path / "bridge",
+                _declared(project),
+                credentials,
+                github_api=github.url,
+                trust=tls.authority,
+            )
             running.callback(bridge.stop)
             bridge.start()
             tools = tmp_path / "tools"
@@ -246,7 +302,7 @@ def test_s030_20_without_yes_the_plan_names_each_receiver_and_nothing_runs(
     }
     # A webhook is named by its host: the URL's path may be a secret of its own
     assert "hooks/cloudfall" not in output
-    assert "https://automation" not in output
+    assert deployed.webhook.url not in output
     # Nothing ran and nothing was written
     assert deployed.calls() == []
     assert deployed.github.requests == []
@@ -269,6 +325,9 @@ def test_s030_20_with_yes_the_answer_names_each_closed_issue_and_webhook_status(
     deploy: Callable[..., Deployed],
 ) -> None:
     deployed = deploy()
+    # Deployed as declared: the bridge runs the configuration the plan is from
+    status = deployed.bridge.get("/v1/status").json()
+    assert status["configSha256"] == deployed.declared_digest()
 
     code, envelope, output = deployed.test("crm", "--yes")
 
@@ -333,6 +392,90 @@ def test_s030_20_receiver_option_tests_that_receiver_alone(
     assert [each["id"] for each in envelope["data"]["receivers"]] == ["incidents"]
     assert envelope["data"]["receivers"][0]["url"] == ISSUE_URL
     assert len(deployed.webhook.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("deployed_text", "declared_text"),
+    [
+        # Another URL: the bridge would call the one it was deployed with
+        (f"{HOOK_PATH}\n", "/hooks/other\n"),
+        # Another label: the test issue would carry the deployed one
+        ("label: incident\n", "label: page\n"),
+        # Another repository: the test issue would open in the deployed one
+        ("repository: acme/crm\n", "repository: acme/other\n"),
+        # Another limit: nothing a test shows, and still not what was deployed
+        ("issuesPerHour: 5\n", "issuesPerHour: 6\n"),
+    ],
+)
+def test_s030_20_declaration_changed_since_the_deploy_is_not_tested(
+    deploy: Callable[..., Deployed], deployed_text: str, declared_text: str
+) -> None:
+    deployed = deploy()
+    replace_in(deployed.application, deployed_text, declared_text)
+
+    # The bridge runs the configuration of the last deploy, so a test through
+    # it would prove nothing about the receivers now declared. None runs: no
+    # success is reported (Q-1) and nothing the plan did not show is written
+    # (Q-2).
+    deployed.refused_as_not_deployed("crm")
+
+    assert deployed.github.requests == []
+    assert deployed.webhook.requests == []
+    assert list(deployed.scratch.glob("cloudfall-test-receiver-*")) == []
+
+    # Declared again as it was deployed, the same bridge tests it
+    replace_in(deployed.application, declared_text, deployed_text)
+    code, envelope, output = deployed.test("crm", "--yes")
+    assert code == 0, output
+    assert envelope["data"]["status"] == "ok"
+
+
+def test_s030_20_receiver_the_plan_does_not_name_is_not_tested(
+    deploy: Callable[..., Deployed],
+) -> None:
+    deployed = deploy()
+    text = deployed.application.read_text(encoding="utf-8")
+    start = text.index("      - id: incidents\n")
+    end = text.index("      - id: wake\n")
+    # Taken out of the declaration, and still in the bridge's configuration
+    deployed.application.write_text(text[:start] + text[end:], encoding="utf-8")
+
+    code, envelope, output = deployed.test("crm")
+
+    assert code == 0, output
+    assert [each["id"] for each in envelope["data"]["receivers"]] == ["wake"]
+    assert "acme/crm" not in envelope["data"]["would_run"]
+
+    deployed.refused_as_not_deployed("crm")
+    deployed.refused_as_not_deployed("crm", "--receiver", "wake")
+
+    # The plan named the webhook alone: no issue is opened in a repository
+    # it did not name, and the webhook it did name is not called either
+    assert deployed.github.requests == []
+    assert deployed.webhook.requests == []
+
+
+def test_s030_20_receiver_declared_and_not_deployed_is_not_tested(
+    deploy: Callable[..., Deployed],
+) -> None:
+    deployed = deploy()
+    added = (
+        "      - id: pages\n"
+        "        githubIssue:\n"
+        "          repository: acme/pages\n"
+        "          label: page\n"
+        "          tokenSecret: github-issues-token\n"
+    )
+    with deployed.application.open("a", encoding="utf-8") as declaration:
+        declaration.write(added)
+
+    # The bridge was never given this receiver: it is "not deployed", not an
+    # answer about two receivers read as one about three
+    deployed.refused_as_not_deployed("crm")
+    deployed.refused_as_not_deployed("crm", "--receiver", "pages")
+
+    assert deployed.github.requests == []
+    assert deployed.webhook.requests == []
 
 
 def test_s030_20_failed_receiver_is_named_and_what_was_opened_is_still_listed(
@@ -518,6 +661,73 @@ def test_s030_20_answer_the_test_route_does_not_write_is_an_engine_step_failure(
     assert list(deployed.scratch.glob("cloudfall-test-receiver-*")) == []
 
 
+def test_s030_20_refused_answer_still_names_every_issue_it_carried(
+    deploy: Callable[..., Deployed],
+) -> None:
+    # An answer about three receivers where two were asked for: refused, and
+    # the issues it says were opened, one of them left open, are not lost
+    deployed = deploy()
+    left_open = {
+        **TESTED,
+        "ok": False,
+        "number": 7,
+        "url": "https://github.com/acme/other/issues/7",
+        "closed": False,
+        "fault": "issue-not-closed",
+    }
+    odd = {"id": SAID, "number": 9, "url": f"https://github.com/{SAID}"}
+    answer = {"application": "crm", "receivers": [TESTED, WOKEN, left_open, odd]}
+    with BridgeStandIn(Reply.of(200, answer)) as other:
+        deployed.declare_bridge_at(other.url)
+
+        code, envelope, output = deployed.test("crm", "--yes")
+
+    assert code == ENGINE_STEP_FAILED, output
+    error = envelope["error"]
+    assert error["code"] == "ENGINE_STEP_FAILED"
+    assert error["context"] == {
+        "code": "lifecycle_execution_failed",
+        "issues": [
+            {"number": 1, "url": ISSUE_URL},
+            {"number": 7, "url": "https://github.com/acme/other/issues/7"},
+            # A number is kept; a URL that is no issue's address is not
+            {"number": 9},
+        ],
+    }
+    assert error["message"] == (
+        "The receivers bridge's answer to the test is malformed: it does not list"
+        f" the receivers that were asked for. It names {ISSUE_URL},"
+        " https://github.com/acme/other/issues/7, issue 9, which the test may"
+        " have left open."
+    )
+    assert SAID not in output
+
+
+def test_s030_20_stand_in_for_the_bridge_that_refuses_is_read_as_not_deployed(
+    deploy: Callable[..., Deployed],
+) -> None:
+    # The refusal as the command reads it, whatever sends it; the bridge's
+    # own is in the tests of a changed declaration above
+    deployed = deploy()
+    running = "ab" * 32
+    refusal = {"error": "Conflict", "configSha256": running}
+    with BridgeStandIn(Reply.of(409, refusal)) as other:
+        deployed.declare_bridge_at(other.url)
+
+        code, envelope, output = deployed.test("crm", "--yes")
+
+        [request] = other.requests
+    assert code != 0, output
+    assert envelope["error"]["code"] == "PRECONDITION"
+    assert envelope["error"]["context"] == {
+        "code": "receivers_bridge_not_deployed",
+        "declared": deployed.declared_digest(),
+        "running": running,
+    }
+    # The call carried the digest of the declaration, and nothing else
+    assert request.json() == {"configSha256": deployed.declared_digest()}
+
+
 def test_s030_20_answer_for_a_failed_call_is_read_with_what_was_opened(
     deploy: Callable[..., Deployed],
 ) -> None:
@@ -597,23 +807,32 @@ def test_the_playbook_makes_one_loopback_post_and_hands_the_answer_back() -> Non
     module = call["ansible.builtin.uri"]
     assert {name: value for name, value in module.items() if name != "url"} == {
         "method": "POST",
-        "body": {},
+        # The digest of the configuration the test was planned from, alone
+        "body": {"configSha256": "{{ cloudfall_receiver_test_config_sha256 }}"},
         "body_format": "json",
-        "status_code": 200,
+        # A test that ran, or the bridge's refusal to test another configuration
+        "status_code": [200, 409],
         "return_content": True,
         "follow_redirects": "none",
         "use_proxy": False,
         "timeout": "{{ cloudfall_receiver_test_timeout_seconds }}",
     }
-    # The answer goes to the controller alone, readable by its user alone
-    assert back["ansible.builtin.copy"] == {
-        "content": "{{ cloudfall_receiver_test_called.json | to_json }}",
+    # The answer goes to the controller alone, readable by its user alone,
+    # with the status that tells a test from a refusal
+    copy = back["ansible.builtin.copy"]
+    assert {name: value for name, value in copy.items() if name != "content"} == {
         "dest": "{{ cloudfall_receiver_test_answer }}",
         "mode": "0600",
     }
+    called = {"status": 409, "json": {"error": "Conflict", "configSha256": "ab" * 32}}
+    templar = Templar(
+        loader=DataLoader(), variables={"cloudfall_receiver_test_called": called}
+    )
+    handed = templar.template(trust_as_template(copy["content"]))
+    assert json.loads(handed) == {"status": 409, "answer": called["json"]}
     assert back["delegate_to"] == "localhost"
     assert back["become"] is False
-    # The declaration is checked before the call
+    # The ids are checked before the call
     assert "ansible.builtin.assert" in check
     assert [name for task in play["tasks"] for name in task if "." in name] == [
         "ansible.builtin.assert",
@@ -637,25 +856,39 @@ def backend(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     return host
 
 
+DIGEST = "5e" * 32
+
+
 @pytest.mark.parametrize(
-    ("application", "receiver", "path"),
+    ("application", "receiver", "digest", "path"),
     [
-        ("crm", "", "/v1/test/crm"),
-        ("crm", "incidents", "/v1/test/crm/incidents"),
-        ("crm", "wake", "/v1/test/crm/wake"),
+        ("crm", "", DIGEST, "/v1/test/crm"),
+        ("crm", "incidents", DIGEST, "/v1/test/crm/incidents"),
+        ("crm", "wake", DIGEST, "/v1/test/crm/wake"),
         # Not declared for this bridge: nothing is called
-        ("billing", "", None),
-        ("unknown", "", None),
-        ("crm", "unknown", None),
-        ("crm", "incidents/../wake", None),
-        ("crm/incidents", "", None),
-        ("", "", None),
-        ("crm", 7, None),
-        (["crm"], "", None),
+        ("billing", "", DIGEST, None),
+        ("unknown", "", DIGEST, None),
+        ("crm", "unknown", DIGEST, None),
+        ("crm", "incidents/../wake", DIGEST, None),
+        ("crm/incidents", "", DIGEST, None),
+        ("", "", DIGEST, None),
+        ("crm", 7, DIGEST, None),
+        (["crm"], "", DIGEST, None),
+        # No digest to hold the bridge to: nothing is called
+        ("crm", "", "", None),
+        ("crm", "", DIGEST.upper(), None),
+        ("crm", "", DIGEST[:-1], None),
+        ("crm", "", f"{DIGEST}\n", None),
+        ("crm", "", 7, None),
+        ("crm", "", [DIGEST], None),
     ],
 )
 def test_the_playbook_holds_both_ids_to_the_declaration_before_the_call(
-    backend: dict[str, Any], application: object, receiver: object, path: str | None
+    backend: dict[str, Any],
+    application: object,
+    receiver: object,
+    digest: object,
+    path: str | None,
 ) -> None:
     play = _play()
     check, call, _ = play["tasks"]
@@ -664,6 +897,7 @@ def test_the_playbook_holds_both_ids_to_the_declaration_before_the_call(
         **{name: trust_as_template(value) for name, value in play["vars"].items()},
         "cloudfall_receiver_test_application": application,
         "cloudfall_receiver_test_receiver": receiver,
+        "cloudfall_receiver_test_config_sha256": digest,
     }
     templar = Templar(loader=DataLoader(), variables=variables)
 
@@ -674,13 +908,16 @@ def test_the_playbook_holds_both_ids_to_the_declaration_before_the_call(
 
     assert held is (path is not None)
     if path is not None:
-        url = templar.template(trust_as_template(call["ansible.builtin.uri"]["url"]))
+        module = call["ansible.builtin.uri"]
+        url = templar.template(trust_as_template(module["url"]))
         assert url == f"http://127.0.0.1:{BRIDGE_PORT}{path}"
+        sent = templar.template(trust_as_template(module["body"]["configSha256"]))
+        assert sent == DIGEST
     message = templar.template(
         trust_as_template(check["ansible.builtin.assert"]["fail_msg"])
     )
     assert message == (
-        "h1 runs no receivers bridge that serves the application and the"
+        "h1 declares no receivers bridge that serves the application and the"
         " receiver asked for; nothing was called"
     )
 
@@ -757,6 +994,7 @@ def _handed_back(call: dict[str, Any]) -> Path:
     assert sorted(extra) == [
         "cloudfall_receiver_test_answer",
         "cloudfall_receiver_test_application",
+        "cloudfall_receiver_test_config_sha256",
         "cloudfall_receiver_test_receiver",
         "cloudfall_receiver_test_timeout_seconds",
     ]

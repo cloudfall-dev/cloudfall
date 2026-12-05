@@ -15,15 +15,20 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from cloudfall.alerts_test_receiver import (
     ERROR_APPLICATION_UNDECLARED,
+    ERROR_BRIDGE_NOT_DEPLOYED,
     ERROR_BRIDGE_UNDECLARED,
     ERROR_RECEIVER_UNDECLARED,
     ERROR_RECEIVERS_UNDECLARED,
+    GithubIssueUrl,
     ReceiverTestError,
     ReceiverTestPlan,
+    issues_named,
     plan_receiver_test,
     read_answer,
+    read_handed_back,
 )
-from cloudfall.domain import ResourceId
+from cloudfall.application_receivers import config_sha256, receivers_config
+from cloudfall.domain import ResourceId, Sha256Digest
 from cloudfall.lifecycle import ERROR_EXECUTION_FAILED
 from cloudfall.lifecycle_error import LifecycleError
 from receivers_project import add_application, inventory_of, receivers_project
@@ -410,5 +415,237 @@ def test_s030_20_refusal_of_an_answer_quotes_nothing_of_it(
 
         assert said not in refused.value.detail
         assert said not in str(refused.value)
+        assert said not in str(dict(refused.value.context))
         cause = refused.value.__cause__
         assert cause is None or said not in str(cause)
+
+
+# --- A refused answer still names what the test opened -----------------------
+
+
+def test_s030_20_refused_answer_keeps_every_issue_number_and_url_it_carried(
+    inventory: PlatformInventory,
+) -> None:
+    left_open = {
+        **TESTED,
+        "ok": False,
+        "number": 7,
+        "url": "https://github.com/acme/other/issues/7",
+        "closed": False,
+        "fault": "issue-not-closed",
+    }
+
+    # Three entries where two were asked for
+    with pytest.raises(LifecycleError) as refused:
+        read_answer(_plan(inventory), _answer(TESTED, WOKEN, left_open))
+
+    assert refused.value.code == ERROR_EXECUTION_FAILED
+    assert refused.value.context == {
+        "issues": [
+            {"number": 1, "url": ISSUE_URL},
+            {"number": 7, "url": "https://github.com/acme/other/issues/7"},
+        ]
+    }
+    assert refused.value.detail == (
+        "the receivers bridge's answer to the test is malformed: it does not list"
+        f" the receivers that were asked for. It names {ISSUE_URL},"
+        " https://github.com/acme/other/issues/7, which the test may have left open"
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "issues"),
+    [
+        # An issue in another repository than the declared one
+        (
+            _answer({**TESTED, "url": "https://github.com/other/crm/issues/1"}, WOKEN),
+            [{"number": 1, "url": "https://github.com/other/crm/issues/1"}],
+        ),
+        # An entry the route never writes, about an application not asked for
+        (
+            {"application": "billing", "receivers": [{"number": 3}, TESTED]},
+            [{"number": 3}, {"number": 1, "url": ISSUE_URL}],
+        ),
+        # A URL alone, and a number alone beside a URL that is no issue's
+        (
+            _answer({"url": ISSUE_URL}, {"number": 4, "url": "https://example.com/4"}),
+            [{"url": ISSUE_URL}, {"number": 4}],
+        ),
+        # Nothing that is a number or an issue's URL is kept
+        (
+            _answer(
+                {"number": 0, "url": "http://github.com/acme/crm/issues/1"},
+                {"number": True, "url": "https://github.com/acme/crm/issues/0"},
+                {"number": "5", "url": "https://github.com/acme/crm/issues/5?x=1"},
+                {"number": -2, "url": "https://github.com/acme/crm/pull/5"},
+                {"number": 1.5, "url": "https://github.com/acme/../issues/5"},
+                {"number": None, "url": "https://github.com/acme/crm/issues/5\n"},
+                {"number": [6], "url": ["https://github.com/acme/crm/issues/6"]},
+                "incidents",
+            ),
+            [],
+        ),
+        # No answer of the route at all
+        ([TESTED], []),
+        ({"application": "crm", "receivers": {"incidents": TESTED}}, []),
+        (None, []),
+    ],
+)
+def test_s030_20_issues_of_a_refused_answer_are_numbers_and_github_urls_alone(
+    inventory: PlatformInventory, answer: object, issues: list[dict[str, object]]
+) -> None:
+    assert [item.as_dict() for item in issues_named(answer)] == issues
+
+    with pytest.raises(LifecycleError) as refused:
+        read_answer(_plan(inventory), answer)
+
+    assert refused.value.context == {"issues": issues}
+    assert ("which the test may have left open" in refused.value.detail) is bool(issues)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://github.com/acme/crm/issues/1",
+        "https://github.com/a/b/issues/1234567890123456789",
+        "https://github.com/Acme-Co/crm.api_v2/issues/42",
+    ],
+)
+def test_github_issue_url_is_an_issue_address_on_github(value: str) -> None:
+    assert GithubIssueUrl(value).value == value
+    assert GithubIssueUrl.from_boundary(value) == GithubIssueUrl(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "http://github.com/acme/crm/issues/1",
+        "https://github.com.example/acme/crm/issues/1",
+        "https://example.com/acme/crm/issues/1",
+        "https://github.com/acme/crm/issues/",
+        "https://github.com/acme/crm/issues/0",
+        "https://github.com/acme/crm/issues/01",
+        "https://github.com/acme/crm/issues/1/",
+        "https://github.com/acme/crm/issues/1#x",
+        "https://github.com/acme/crm/issues/12345678901234567890",
+        "https://github.com/acme/issues/1",
+        "https://github.com/acme/crm/extra/issues/1",
+        "https://github.com/acme/../issues/1",
+        "https://github.com/acme/crm/pull/1",
+        " https://github.com/acme/crm/issues/1",
+        "https://github.com/acme/crm/issues/1\n",
+    ],
+)
+def test_github_issue_url_refuses_anything_else_without_repeating_it(
+    value: str,
+) -> None:
+    with pytest.raises(ValueError, match="invalid GitHub issue URL") as refused:
+        GithubIssueUrl(value)
+
+    assert str(refused.value) == "invalid GitHub issue URL"
+    assert refused.value.__cause__ is None
+
+    with pytest.raises(TypeError):
+        GithubIssueUrl.from_boundary(7)
+
+
+# --- The bridge runs the configuration the plan was made from, or nothing ----
+
+RUNNING = "ab" * 32
+
+
+def test_s030_20_plan_carries_the_digest_of_the_configuration_as_declared(
+    inventory: PlatformInventory,
+) -> None:
+    (stack,) = inventory.logging_stacks
+    declared = config_sha256(receivers_config(inventory, stack))
+
+    # What audit's alerting.bridge holds the running bridge to, for every plan
+    assert _plan(inventory).config_sha256 == Sha256Digest(declared)
+    assert _plan(inventory, "wake").config_sha256 == Sha256Digest(declared)
+    assert "githubApi" not in receivers_config(inventory, stack)
+
+
+def test_s030_20_answer_handed_back_with_200_is_read_as_the_test_it_is(
+    inventory: PlatformInventory,
+) -> None:
+    plan = _plan(inventory)
+    handed = {"status": 200, "answer": _answer(TESTED, WOKEN)}
+
+    assert read_handed_back(plan, handed) == read_answer(plan, _answer(TESTED, WOKEN))
+
+
+def test_s030_20_bridge_that_runs_another_configuration_is_not_deployed(
+    inventory: PlatformInventory,
+) -> None:
+    plan = _plan(inventory)
+    refusal = {"error": "Conflict", "configSha256": RUNNING}
+
+    with pytest.raises(LifecycleError) as refused:
+        read_handed_back(plan, {"status": 409, "answer": refusal})
+
+    declared = plan.config_sha256.value
+    assert ERROR_BRIDGE_NOT_DEPLOYED == "receivers_bridge_not_deployed"
+    assert refused.value.code == ERROR_BRIDGE_NOT_DEPLOYED
+    assert refused.value.context == {"declared": declared, "running": RUNNING}
+    assert refused.value.detail == (
+        "the receivers bridge on h1 runs another configuration (abababababab) than"
+        f" the declaration gives ({declared[:12]}): what is declared now was not"
+        " deployed. Nothing was tested: no issue was opened and no webhook was"
+        " called. Run `cloudfall logging deploy`, then test again"
+    )
+
+
+def _handed_back_malformed(declared: str) -> list[object]:
+    tested = _answer(TESTED, WOKEN)
+    return [
+        # Not what the playbook hands back
+        None,
+        [],
+        tested,
+        {"status": 200},
+        {"answer": tested},
+        {"status": 200, "answer": tested, "more": 1},
+        # A status the route does not answer a test with
+        {"status": 201, "answer": tested},
+        {"status": 404, "answer": {"error": "Not Found"}},
+        {"status": "200", "answer": tested},
+        {"status": True, "answer": tested},
+        {"status": None, "answer": tested},
+        # A refusal that is not the bridge's
+        {"status": 409, "answer": tested},
+        {"status": 409, "answer": {"error": "Conflict"}},
+        {"status": 409, "answer": {"configSha256": RUNNING}},
+        {"status": 409, "answer": {"error": "Conflict", "configSha256": "ab"}},
+        {"status": 409, "answer": {"error": "Conflict", "configSha256": 7}},
+        {"status": 409, "answer": {"error": "Conflict", "configSha256": None}},
+        {
+            "status": 409,
+            "answer": {"error": "Conflict", "configSha256": RUNNING.upper()},
+        },
+        {
+            "status": 409,
+            "answer": {"error": "Conflict", "configSha256": RUNNING, "more": 1},
+        },
+        # A refusal of the very digest that was sent
+        {"status": 409, "answer": {"error": "Conflict", "configSha256": declared}},
+        # A test's answer that is malformed, as read_answer refuses it
+        {"status": 200, "answer": _answer(TESTED)},
+    ]
+
+
+def test_s030_20_anything_else_handed_back_is_an_engine_step_that_failed(
+    inventory: PlatformInventory,
+) -> None:
+    plan = _plan(inventory)
+
+    for handed in _handed_back_malformed(plan.config_sha256.value):
+        with pytest.raises(LifecycleError) as refused:
+            read_handed_back(plan, handed)
+
+        assert refused.value.code == ERROR_EXECUTION_FAILED, handed
+        assert refused.value.detail.startswith(
+            "the receivers bridge's answer to the test is malformed: "
+        )
+        assert RUNNING not in refused.value.detail

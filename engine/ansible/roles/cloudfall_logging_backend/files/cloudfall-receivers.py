@@ -9,12 +9,16 @@ Command line::
 
     cloudfall-receivers.py --config <path> --listen <host:port>
         --state-dir <dir> [--credentials-dir <dir>]
+        [--github-api https://api.github.com]
         [--wait-seconds 55] [--webhook-backoff-seconds 1]
 
 ``--listen`` takes a loopback IP literal (``127.0.0.1:9095``, ``[::1]:9095``)
 and nothing else; port ``0`` binds a free port. ``--credentials-dir`` defaults
-to ``$CREDENTIALS_DIRECTORY`` (systemd ``LoadCredential=``). ``--wait-seconds``
-is how long ``GET /v1/wait`` holds a request, and
+to ``$CREDENTIALS_DIRECTORY`` (systemd ``LoadCredential=``). ``--github-api``
+is where GitHub's REST API is called, ``https://api.github.com`` unless it is
+given; the unit never gives it. It is no part of the configuration, so the
+configuration and its digest hold what the project declares and nothing
+else. ``--wait-seconds`` is how long ``GET /v1/wait`` holds a request, and
 ``--webhook-backoff-seconds`` the pause before a webhook's first retry (it
 doubles for each later one); both exist so a test need not wait.
 
@@ -30,7 +34,6 @@ sockets (D-10).
 Configuration (JSON, no secret value in it, unknown keys refused)::
 
     {"environment": "production",
-     "githubApi": "https://api.github.com",
      "servers": ["h1", "h2"],
      "applications": {"crm": {
        "components": ["crm-api", "crm-worker"],
@@ -51,11 +54,11 @@ optional, and an omitted one matches any value. ``key`` is optional and lists
 any of ``error_class`` and ``component``. ``issuesPerHour`` (1 to 60) is
 always given. ``tokenCredential`` and ``signingCredential`` name a file in the
 credentials directory; its content, with surrounding whitespace stripped, is
-the token or the HMAC key. ``githubApi`` and a webhook's ``url`` are ``https``;
-``http`` is taken for a loopback IP literal only, which is how a test points
-the program at a stand-in. No application may be called ``operator``: that
-name is the operator's route below. Calls out use no proxy and follow no
-redirect, so a token reaches the declared API host alone.
+the token or the HMAC key. ``--github-api`` and a webhook's ``url`` are
+``https``; ``http`` is taken for a loopback IP literal only, which is how a
+test points the program at a stand-in. No application may be called
+``operator``: that name is the operator's route below. Calls out use no proxy
+and follow no redirect, so a token reaches the API's host alone.
 
 Routes (anything else is ``404``, a wrong method ``405``, a body over 1 MiB
 ``413``, which Alertmanager's ``max_alerts`` keeps a notification under; no
@@ -98,7 +101,13 @@ answer and no journal line repeats anything a client sent):
   a test that passes ends (below).
 - ``POST /v1/test/<application>`` and ``POST /v1/test/<application>/<receiver
   id>``: test every receiver of the application, or the one named; the
-  verify step of a receiver. The body is not read for anything. A
+  verify step of a receiver. The body is ``{"configSha256": "<64 hex>"}``,
+  the digest of the configuration the caller planned the test from. Any
+  other body is ``400``, and a digest that is not the one ``GET /v1/status``
+  reports is ``409`` with ``{"error": "Conflict", "configSha256": "<the
+  loaded configuration's>"}``: the caller planned from another configuration
+  than the one loaded, so nothing is tested and no request goes to GitHub
+  or to a webhook. The digest is checked before the names are looked up. A
   github-issue receiver opens one issue titled ``Cloudfall receiver test:
   <application>/<receiver id>`` with the declared label and a fixed body (no
   marker, so it is never taken for a key's issue), checks GitHub's answer
@@ -228,6 +237,7 @@ WEBHOOK_TRIES = 4
 REQUEST_TIMEOUT_SECONDS = 30.0
 DEFAULT_WAIT_SECONDS = 55.0
 DEFAULT_WEBHOOK_BACKOFF_SECONDS = 1.0
+DEFAULT_GITHUB_API = "https://api.github.com"
 STATE_FILE = "state.json"
 STATE_VERSION = 1
 
@@ -248,6 +258,7 @@ _HEADER_VALUE = re.compile(r"[\x21-\x7e]{1,1024}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _AFTER = re.compile(r"-1|0|[1-9][0-9]{0,17}")
 _LENGTH = re.compile(r"[0-9]{1,12}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _TIME = re.compile(
     r"(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?"
     r"(?:([Zz])|([+-])(\d{2}):(\d{2}))"
@@ -264,6 +275,7 @@ _HTTP_UNAUTHORIZED = 401
 _HTTP_FORBIDDEN = 403
 _HTTP_NOT_FOUND = 404
 _HTTP_METHOD_NOT_ALLOWED = 405
+_HTTP_CONFLICT = 409
 _HTTP_LENGTH_REQUIRED = 411
 _HTTP_TOO_LARGE = 413
 _HTTP_NOT_IMPLEMENTED = 501
@@ -419,25 +431,33 @@ class Url:
     @classmethod
     def parse(cls, value: object, path: str) -> Url:
         """Read a URL from the configuration, refusing what is not plain."""
+        found = cls.read(value)
+        if isinstance(found, str):
+            _config_fault(path, found)
+        return found
+
+    @classmethod
+    def read(cls, value: object) -> Url | str:  # noqa: PLR0911 - one per fault.
+        """Read a URL; for one that is not plain, say what it must be instead."""
         if not isinstance(value, str) or not 1 <= len(value) <= MAX_URL_LENGTH:
-            _config_fault(path, f"must be a URL of at most {MAX_URL_LENGTH} characters")
+            return f"must be a URL of at most {MAX_URL_LENGTH} characters"
         if _CONTROL.search(value) or " " in value or not value.isascii():
-            _config_fault(path, "must be an ASCII URL with no space or control")
+            return "must be an ASCII URL with no space or control"
         try:
             parts = urllib.parse.urlsplit(value)
             port = parts.port
         except ValueError:
-            _config_fault(path, "must be a URL")
+            return "must be a URL"
         host = parts.hostname
         if not host or parts.username is not None or parts.password is not None:
-            _config_fault(path, "must name a host and no user")
+            return "must name a host and no user"
         if parts.query or parts.fragment:
-            _config_fault(path, "must have no query and no fragment")
+            return "must have no query and no fragment"
         if parts.scheme == "http":
             if not _is_loopback(host):
-                _config_fault(path, "must be https (http is for a loopback address)")
+                return "must be https (http is for a loopback address)"
         elif parts.scheme != "https":
-            _config_fault(path, "must be https")
+            return "must be https"
         secure = parts.scheme == "https"
         return cls(
             secure=secure,
@@ -706,7 +726,11 @@ class Application:
 
 @dataclasses.dataclass(frozen=True)
 class Config:
-    """The loaded configuration and the digest ``/v1/status`` reports."""
+    """The loaded configuration and the digest ``/v1/status`` reports.
+
+    ``github_api`` is the one member that is no part of the file, and so of
+    the digest: the command line names it.
+    """
 
     environment: str
     github_api: Url
@@ -715,7 +739,7 @@ class Config:
     sha256: str
 
     @classmethod
-    def load(cls, path: Path) -> Config:
+    def load(cls, path: Path, github_api: Url) -> Config:
         """Read and check the configuration file; any fault stops the start."""
         try:
             text = path.read_text(encoding="utf-8")
@@ -730,7 +754,7 @@ class Config:
         members = _members(
             loaded,
             "configuration",
-            required=("environment", "githubApi", "servers", "applications"),
+            required=("environment", "servers", "applications"),
         )
         applications = members["applications"]
         if not isinstance(applications, dict):
@@ -744,7 +768,7 @@ class Config:
         ).hexdigest()
         return cls(
             environment=_resource_id(members["environment"], "environment"),
-            github_api=Url.parse(members["githubApi"], "githubApi"),
+            github_api=github_api,
             servers=frozenset(_resource_ids(members["servers"], "servers")),
             applications={
                 _resource_id(name, "applications"): Application.parse(
@@ -2258,8 +2282,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         route, name = self._route()
         application = self._bridge.config.applications.get(name)
         if route == "test":
-            # The body was read to its length and is used for nothing.
-            self._test(name)
+            self._test(name, body)
         elif route != "notify":
             self.send_error(_HTTP_METHOD_NOT_ALLOWED if route else _HTTP_NOT_FOUND)
         elif name == OPERATOR:
@@ -2270,12 +2293,30 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         else:
             self._notify(application, body)
 
-    def _test(self, named: str) -> None:
+    def _test(self, named: str, body: bytes) -> None:
         """Test an application's receivers, or the one the path names.
 
-        Both names are looked up in the configuration before anything is
-        called, and neither is repeated: an unknown one is ``404``.
+        The caller says which configuration it planned the test from, by
+        its digest. Unless that is the configuration loaded here, nothing is
+        tested: the check comes first, and the configuration never changes
+        while the program runs, so no call is ever made for a plan of
+        another one. Both names are then looked up in the configuration
+        before anything is called, and neither is repeated: an unknown one
+        is ``404``.
         """
+        planned = _planned_digest(body)
+        if planned is None:
+            self.send_error(_HTTP_BAD_REQUEST)
+            return
+        loaded = self._bridge.config.sha256
+        if planned != loaded:
+            self._bridge.journal.write("test-refused", reason="configuration")
+            refused = {
+                "error": http.HTTPStatus(_HTTP_CONFLICT).phrase,
+                "configSha256": loaded,
+            }
+            self._answer(_HTTP_CONFLICT, refused)
+            return
         application_id, slash, receiver_id = named.partition("/")
         application = self._bridge.config.applications.get(application_id)
         if application is None:
@@ -2325,6 +2366,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return body
 
 
+def _planned_digest(body: bytes) -> str | None:
+    """Read the digest a test's caller planned from; ``None`` for any other body."""
+    try:
+        sent = cast("object", json.loads(body))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(sent, dict) or set(sent) != {"configSha256"}:
+        return None
+    digest = sent["configSha256"]
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+        return None
+    return digest
+
+
 # --- The command line ------------------------------------------------------
 
 
@@ -2369,6 +2424,7 @@ def _arguments(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--listen", required=True)
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--credentials-dir", type=Path)
+    parser.add_argument("--github-api", default=DEFAULT_GITHUB_API)
     parser.add_argument("--wait-seconds", type=_seconds, default=DEFAULT_WAIT_SECONDS)
     parser.add_argument(
         "--webhook-backoff-seconds",
@@ -2389,7 +2445,11 @@ def serve(argv: Sequence[str]) -> None:
             message = "--credentials-dir: give it, or set CREDENTIALS_DIRECTORY"
             raise StartError(EXIT_USAGE, message)
         credentials_dir = Path(named)
-    config = Config.load(arguments.config)
+    github_api = Url.read(arguments.github_api)
+    if isinstance(github_api, str):
+        message = f"--github-api: {github_api}"
+        raise StartError(EXIT_USAGE, message)
+    config = Config.load(arguments.config, github_api)
     journal = Journal()
     receivers = [each.name for each in config.receivers]
     state = State(arguments.state_dir, receivers, journal)

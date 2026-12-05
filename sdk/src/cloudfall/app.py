@@ -6726,8 +6726,10 @@ def _receiver_test_refused(error: ReceiverTestError) -> Exception:
         "Test an application's alert receivers through the receivers bridge "
         "on the logging backend, the receivers' verify step: each githubIssue "
         "receiver opens one labelled test issue and closes it at once, each "
-        "webhook receiver gets one signed call with status test. Without "
-        "--yes it shows the plan"
+        "webhook receiver gets one signed call with status test. The bridge "
+        "tests only the configuration the declaration gives: one that was "
+        "not deployed is refused with receivers_bridge_not_deployed and "
+        "nothing is opened. Without --yes it shows the plan"
     ),
     danger_level="mutating",
     exit_codes=[*_LIFECYCLE_EXIT_CODES, "NOT_FOUND", "NOT_VERIFIED"],

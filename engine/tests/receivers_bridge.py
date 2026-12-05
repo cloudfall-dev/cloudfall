@@ -9,17 +9,29 @@ change, and
 ``WebhookStandIn`` records what a webhook receiver is sent. Each listens on
 a free loopback port, so the program reaches them where a deployed one
 reaches ``api.github.com`` and the product's automation.
+
+Neither stand-in is reached by changing a configuration the project
+declares. GitHub's address is the program's ``--github-api``, which is no
+part of its configuration. A webhook's address is: a test that writes a
+configuration by hand puts the stand-in's ``http`` loopback address there,
+and a test that declares a project declares the ``https`` address of a
+stand-in that serves TLS (``write_tls``), whose authority the program is told
+to trust the way any process is, by ``SSL_CERT_FILE``.
 """
 
 from __future__ import annotations
 
 import abc
 import dataclasses
+import datetime as dt
+import hashlib
 import http.client
 import http.server
 import importlib.util
+import ipaddress
 import json
 import os
+import ssl
 import subprocess
 import sys
 import threading
@@ -27,6 +39,11 @@ import time
 import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 if TYPE_CHECKING:
     import types
@@ -87,6 +104,106 @@ class Reply:
         return cast("dict[str, Any]", json.loads(self.body))
 
 
+@dataclasses.dataclass(frozen=True)
+class Tls:
+    """A stand-in's certificate and key, and the authority that signed it."""
+
+    authority: Path
+    """What a caller is told to trust, as ``SSL_CERT_FILE``."""
+    certificate: Path
+    key: Path
+
+
+def _name(common: str) -> x509.Name:
+    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common)])
+
+
+def _usage(*, authority: bool) -> x509.KeyUsage:
+    return x509.KeyUsage(
+        digital_signature=True,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        key_cert_sign=authority,
+        crl_sign=authority,
+        encipher_only=False,
+        decipher_only=False,
+    )
+
+
+def write_tls(directory: Path) -> Tls:
+    """Write a test authority and its certificate for ``127.0.0.1``.
+
+    With the extensions a strict verification asks for (Python 3.13 and
+    later verify so by default), so the program verifies the stand-in as it
+    verifies any host: nothing about its TLS is relaxed for a test.
+    """
+    now = dt.datetime.now(dt.UTC)
+    authority_key = ec.generate_private_key(ec.SECP256R1())
+    key = ec.generate_private_key(ec.SECP256R1())
+    authority_id = x509.SubjectKeyIdentifier.from_public_key(authority_key.public_key())
+    authority = (
+        x509.CertificateBuilder()
+        .subject_name(_name("cloudfall-test-authority"))
+        .issuer_name(_name("cloudfall-test-authority"))
+        .public_key(authority_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(_usage(authority=True), critical=True)
+        .add_extension(authority_id, critical=False)
+        .sign(authority_key, hashes.SHA256())
+    )
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(_name("cloudfall-test-stand-in"))
+        .issuer_name(authority.subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=30))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(_usage(authority=False), critical=True)
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
+        )
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+            ),
+            critical=False,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(
+                authority_id
+            ),
+            critical=False,
+        )
+        .sign(authority_key, hashes.SHA256())
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    tls = Tls(
+        authority=directory / "authority.crt",
+        certificate=directory / "stand-in.crt",
+        key=directory / "stand-in.key",
+    )
+    tls.authority.write_bytes(authority.public_bytes(serialization.Encoding.PEM))
+    tls.certificate.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    tls.key.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return tls
+
+
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
@@ -119,13 +236,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 class _StandIn(abc.ABC):
-    """A loopback HTTP server that records every request it gets."""
+    """A loopback HTTP server that records every request it gets.
 
-    def __init__(self) -> None:
+    Given ``tls``, it serves HTTPS with that certificate instead.
+    """
+
+    def __init__(self, tls: Tls | None = None) -> None:
         self._lock = threading.Lock()
         self._requests: list[Recorded] = []
         self._server = _Server(("127.0.0.1", 0), _Handler)
         self._server.answer = self._record_and_answer
+        self._scheme = "http" if tls is None else "https"
+        if tls is not None:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(tls.certificate, tls.key)
+            self._server.socket = context.wrap_socket(
+                self._server.socket, server_side=True
+            )
         # A short poll, so stopping a stand-in does not wait half a second.
         self._thread = threading.Thread(
             target=self._server.serve_forever, args=(0.01,), daemon=True
@@ -143,7 +270,7 @@ class _StandIn(abc.ABC):
     @property
     def url(self) -> str:
         """Where the stand-in listens."""
-        return f"http://127.0.0.1:{self._server.server_address[1]}"
+        return f"{self._scheme}://127.0.0.1:{self._server.server_address[1]}"
 
     @property
     def requests(self) -> list[Recorded]:
@@ -316,9 +443,9 @@ class GithubStandIn(_StandIn):
 class WebhookStandIn(_StandIn):
     """A product's automation: it answers what the test tells it to."""
 
-    def __init__(self) -> None:
+    def __init__(self, tls: Tls | None = None) -> None:
         """Start answering ``200``."""
-        super().__init__()
+        super().__init__(tls)
         self.status = 200
 
     def _answer(self, request: Recorded) -> Reply:  # noqa: ARG002
@@ -356,6 +483,25 @@ def program_module() -> types.ModuleType:
     return module
 
 
+def digest_of(configuration: dict[str, Any]) -> str:
+    """Return the digest the program reports for a configuration it loaded."""
+    canonical = json.dumps(configuration, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class Configuration(dict[str, Any]):
+    """A ``receivers.json`` written by hand, and the GitHub its bridge is to call.
+
+    The API's address is no part of the file: ``Bridge`` gives it to the
+    program as ``--github-api``.
+    """
+
+    def __init__(self, members: dict[str, Any], github_api: str) -> None:
+        """Keep the file's members, and the address beside them."""
+        super().__init__(members)
+        self.github_api = github_api
+
+
 def call(url: str, method: str, path: str, body: bytes | None = None) -> Reply:
     """Make one request to a loopback server and read its whole answer."""
     address = urllib.parse.urlsplit(url)
@@ -379,9 +525,22 @@ class Bridge:
         config: dict[str, Any],
         credentials: dict[str, str],
         *options: str,
+        github_api: str | None = None,
+        trust: Path | None = None,
     ) -> None:
-        """Lay out the files the program reads; nothing runs yet."""
+        """Lay out the files the program reads; nothing runs yet.
+
+        ``github_api`` becomes ``--github-api``; a ``Configuration`` names
+        its own, and without either the program calls its default. ``trust``
+        is the authority file the process verifies TLS against
+        (``SSL_CERT_FILE``), for a webhook stand-in that serves HTTPS.
+        """
         self.config = config
+        self._trust = trust
+        if github_api is None and isinstance(config, Configuration):
+            github_api = config.github_api
+        if github_api is not None:
+            options = ("--github-api", github_api, *options)
         self.state_dir = directory / "state"
         self.credentials_dir = directory / "credentials"
         self._config_path = directory / "receivers.json"
@@ -425,6 +584,8 @@ class Bridge:
         }
         if self.credentials_from == "environment":
             environment[variable] = str(self.credentials_dir)
+        if self._trust is not None:
+            environment["SSL_CERT_FILE"] = str(self._trust)
         return environment
 
     def start(self) -> Self:
@@ -485,10 +646,26 @@ class Bridge:
         """Post alerts as one Alertmanager notification for an application."""
         return self.post(f"/v1/notify/{application}", notification(*alerts))
 
-    def test(self, application: str, receiver: str | None = None) -> Reply:
-        """Ask for a test of an application's receivers, or of the one named."""
+    @property
+    def digest(self) -> str:
+        """The digest of the configuration the program was started with."""
+        return digest_of(self.config)
+
+    def test(
+        self,
+        application: str,
+        receiver: str | None = None,
+        *,
+        planned_from: str | None = None,
+    ) -> Reply:
+        """Ask for a test of an application's receivers, or of the one named.
+
+        As a caller that planned from the configuration the bridge runs,
+        unless ``planned_from`` is the digest of another.
+        """
         path = f"/v1/test/{application}"
-        return self.post(path if receiver is None else f"{path}/{receiver}", {})
+        sent = {"configSha256": self.digest if planned_from is None else planned_from}
+        return self.post(path if receiver is None else f"{path}/{receiver}", sent)
 
     def post(self, path: str, payload: object) -> Reply:
         """Post a JSON document, or the bytes given."""
@@ -511,28 +688,30 @@ class Bridge:
 
 def config(
     github: GithubStandIn, *receivers: dict[str, Any], **rules: dict[str, str]
-) -> dict[str, Any]:
+) -> Configuration:
     """Build the configuration of the spec's example, with these receivers."""
-    return {
-        "environment": "production",
-        "githubApi": github.url,
-        "servers": ["h1", "h2"],
-        "applications": {
-            "crm": {
-                "components": ["crm-api", "crm-worker"],
-                "rules": {
-                    "crm-payment-declined": {
-                        "measure": "error-class",
-                        "kind": "cause",
-                        "severity": "warning",
-                        "summary": "Payments are being declined",
+    return Configuration(
+        {
+            "environment": "production",
+            "servers": ["h1", "h2"],
+            "applications": {
+                "crm": {
+                    "components": ["crm-api", "crm-worker"],
+                    "rules": {
+                        "crm-payment-declined": {
+                            "measure": "error-class",
+                            "kind": "cause",
+                            "severity": "warning",
+                            "summary": "Payments are being declined",
+                        },
+                        **rules,
                     },
-                    **rules,
-                },
-                "receivers": list(receivers),
-            }
+                    "receivers": list(receivers),
+                }
+            },
         },
-    }
+        github.url,
+    )
 
 
 def issues_receiver(receiver: str = "incidents", **settings: object) -> dict[str, Any]:

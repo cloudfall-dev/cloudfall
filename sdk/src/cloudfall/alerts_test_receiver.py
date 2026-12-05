@@ -7,6 +7,13 @@ it at once, and sends each ``webhook`` receiver one signed call. This module
 plans that call from the typed inventory, makes it through
 ``alerts-test-receiver.yml`` and reads what the bridge answered.
 
+The bridge tests the configuration it was deployed with, and the plan is made
+from the declaration, which may have changed since. So the call carries the
+digest of the configuration the declaration gives, and the bridge tests
+nothing unless that is the one it loaded: a test never runs against another
+configuration than the one it was planned from, and the command then says
+the declaration is not deployed.
+
 Nothing here reads or carries a secret value. A plan names a repository or a
 webhook URL's host, never the URL's path, which may be a secret of its own;
 the bridge's answer holds ids, issue numbers and statuses, and is read from a
@@ -24,15 +31,24 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 from urllib.parse import urlsplit
 
-from cloudfall.application_receivers import declared_bridge
-from cloudfall.domain import HttpStatusCode, PositiveCount
+from cloudfall.application_receivers import (
+    config_sha256,
+    declared_bridge,
+    receivers_config,
+)
+from cloudfall.domain import (
+    GithubRepository,
+    HttpStatusCode,
+    PositiveCount,
+    Sha256Digest,
+)
 from cloudfall.lifecycle import ERROR_EXECUTION_FAILED, run_engine_playbook
 from cloudfall.lifecycle_error import LifecycleError
 
 if TYPE_CHECKING:
     from collections.abc import Collection
 
-    from cloudfall.domain import GithubRepository, HttpsWebhookUrl, ResourceId
+    from cloudfall.domain import HttpsWebhookUrl, ResourceId
     from cloudfall.inventory import (
         ApplicationReceiver,
         GithubIssueReceiver,
@@ -46,6 +62,8 @@ ERROR_APPLICATION_UNDECLARED = "application_undeclared"
 ERROR_RECEIVERS_UNDECLARED = "application_receivers_undeclared"
 ERROR_RECEIVER_UNDECLARED = "application_receiver_undeclared"
 ERROR_BRIDGE_UNDECLARED = "receivers_bridge_undeclared"
+ERROR_BRIDGE_NOT_DEPLOYED = "receivers_bridge_not_deployed"
+"""The bridge runs another configuration than the declaration gives: no test ran."""
 ERROR_TEST_FAILED = "receiver_test_failed"
 """``error.context.code`` of a test that ran and found a receiver at fault."""
 
@@ -58,7 +76,11 @@ _WAIT_SECONDS = 30
 _NO_ANSWER = "no-answer"
 _HTTP_OK = 200
 _HTTP_MULTIPLE_CHOICES = 300
+_HTTP_CONFLICT = 409
 _CALL_STATUS_PATTERN = re.compile(r"[A-Za-z0-9-]{1,64}")
+_ISSUES_URL = "https://github.com/"
+_ISSUE_NUMBER_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+_SHORT_DIGEST_LENGTH = 12
 
 
 class ReceiverTestError(Exception):
@@ -203,6 +225,12 @@ class ReceiverTestPlan:
     """Every receiver of the application, or the one ``--receiver`` names."""
     only: ResourceId | None
     """The receiver ``--receiver`` names; ``None`` tests them all."""
+    config_sha256: Sha256Digest
+    """The digest of the bridge's configuration as the declaration gives it.
+
+    The plan is made from that configuration, so the bridge is asked to test
+    only while it is the one it loaded.
+    """
 
     @property
     def call_seconds(self) -> PositiveCount:
@@ -293,6 +321,7 @@ def plan_receiver_test(
         server=stack.backend.server_id,
         receivers=receivers,
         only=receiver_id,
+        config_sha256=Sha256Digest(config_sha256(receivers_config(inventory, stack))),
     )
 
 
@@ -372,7 +401,10 @@ def run_receiver_test(
 
     The playbook runs on the stack's backend alone and hands the bridge's
     answer back to a scratch directory outside the project, removed with the
-    answer in it as soon as the answer is read.
+    answer in it as soon as the answer is read. The call carries the digest
+    of the configuration the plan was made from; a bridge that loaded
+    another one tests nothing, which is raised as
+    ``receivers_bridge_not_deployed``.
     """
     with tempfile.TemporaryDirectory(prefix="cloudfall-test-receiver-") as scratch:
         answer_file = Path(scratch) / "answer.json"
@@ -384,13 +416,110 @@ def run_receiver_test(
                 "cloudfall_receiver_test_receiver": (
                     "" if plan.only is None else plan.only.value
                 ),
+                "cloudfall_receiver_test_config_sha256": plan.config_sha256.value,
                 "cloudfall_receiver_test_timeout_seconds": plan.call_seconds.value,
                 "cloudfall_receiver_test_answer": str(answer_file),
             },
             limit=plan.server,
         )
-        answer = _read_answer(answer_file)
-    return read_answer(plan, answer)
+        handed = _handed_back(answer_file)
+    return read_handed_back(plan, handed)
+
+
+@dataclass(frozen=True, slots=True)
+class GithubIssueUrl:
+    """Where a person reads an issue on github.com, in GitHub's own form."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept ``https://github.com/<owner>/<name>/issues/<number>`` alone."""
+        message = "invalid GitHub issue URL"
+        repository, issues, number = self.value.removeprefix(_ISSUES_URL).rpartition(
+            "/issues/"
+        )
+        if (
+            not self.value.startswith(_ISSUES_URL)
+            or not issues
+            or not _ISSUE_NUMBER_PATTERN.fullmatch(number)
+        ):
+            raise ValueError(message)
+        try:
+            GithubRepository(repository)
+        except ValueError:
+            # Not the repository's own error: it repeats the value
+            raise ValueError(message) from None
+
+    @classmethod
+    def from_boundary(cls, value: object) -> GithubIssueUrl:
+        """Coerce a boundary value into an issue's URL."""
+        if not isinstance(value, str):
+            message = f"GitHub issue URL must be a string, got {type(value).__name__}"
+            raise TypeError(message)
+        return cls(value)
+
+
+@dataclass(frozen=True, slots=True)
+class IssueNamed:
+    """An issue an answer of the bridge names: its number, its URL, or both."""
+
+    number: PositiveCount | None
+    url: GithubIssueUrl | None
+
+    def __post_init__(self) -> None:
+        """Require one of the two: an issue named by nothing is no issue."""
+        if self.number is None and self.url is None:
+            message = "an issue is named by its number or its URL"
+            raise ValueError(message)
+
+    @property
+    def text(self) -> str:
+        """Name the issue for a person: by its URL when the answer has one."""
+        if self.url is not None:
+            return self.url.value
+        return "an issue" if self.number is None else f"issue {self.number.value}"
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize what the answer named of the issue."""
+        named: dict[str, object] = {}
+        if self.number is not None:
+            named["number"] = self.number.value
+        if self.url is not None:
+            named["url"] = self.url.value
+        return named
+
+
+def issues_named(answer: object) -> tuple[IssueNamed, ...]:
+    """Return every issue an answer names, whatever else it holds or lacks.
+
+    For an answer that is refused: the route may have opened an issue before
+    it wrote something that cannot be read as a test's answer, and may have
+    left it open, so the refusal still names it. Only a positive number and a
+    URL in GitHub's own form of an issue's address are kept; nothing else of
+    a refused answer is repeated.
+    """
+    entries = answer.get("receivers") if isinstance(answer, dict) else None
+    if not isinstance(entries, list):
+        return ()
+    named = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            number = PositiveCount.from_boundary(entry.get("number"))
+        except TypeError, ValueError:
+            number = None
+        try:
+            url = GithubIssueUrl.from_boundary(entry.get("url"))
+        except TypeError, ValueError:
+            url = None
+        if number is not None or url is not None:
+            named.append(IssueNamed(number, url))
+    return tuple(named)
+
+
+class _MalformedAnswerError(Exception):
+    """A part of the bridge's answer is not as the test route writes it."""
 
 
 def _refuse(what: str, cause: Exception | None = None) -> NoReturn:
@@ -398,18 +527,83 @@ def _refuse(what: str, cause: Exception | None = None) -> NoReturn:
 
     Never the answer's own text.
     """
-    detail = f"the receivers bridge's answer to the test is malformed: {what}"
-    raise LifecycleError(ERROR_EXECUTION_FAILED, detail) from cause
+    raise _MalformedAnswerError(what) from cause
 
 
-def _read_answer(path: Path) -> object:
+def _malformed(fault: _MalformedAnswerError, answer: object) -> LifecycleError:
+    """Return the refusal of an answer, with every issue the answer names.
+
+    The test ran before its answer was refused, so an issue it opened may
+    still be open: each one the answer carries is in the message and in
+    ``error.context.issues``.
+    """
+    issues = issues_named(answer)
+    detail = f"the receivers bridge's answer to the test is malformed: {fault}"
+    if issues:
+        named = ", ".join(item.text for item in issues)
+        detail += f". It names {named}, which the test may have left open"
+    context = {"issues": [item.as_dict() for item in issues]}
+    return LifecycleError(ERROR_EXECUTION_FAILED, detail, context)
+
+
+def _handed_back(path: Path) -> object:
+    """Read the file the playbook wrote on the controller."""
     if not path.is_file():
         detail = f"{PLAYBOOK} reported success but handed back no answer"
         raise LifecycleError(ERROR_EXECUTION_FAILED, detail)
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
-        _refuse("it is not JSON", error)
+        detail = f"{PLAYBOOK} handed back an answer that is not JSON"
+        raise LifecycleError(ERROR_EXECUTION_FAILED, detail) from error
+
+
+def read_handed_back(plan: ReceiverTestPlan, handed: object) -> ReceiverTestResult:
+    """Read what the playbook handed back: the route's status and its answer.
+
+    ``200`` is a test that ran, read by ``read_answer``. ``409`` is the
+    bridge refusing to test because it runs another configuration than the
+    plan's: raised as ``receivers_bridge_not_deployed``, a precondition, with
+    both digests. Anything else is no answer of the route.
+    """
+    answer = handed.get("answer") if isinstance(handed, dict) else None
+    try:
+        members = _members(
+            handed, "what the playbook handed back", required=("status", "answer")
+        )
+        status = members["status"]
+        if isinstance(status, bool) or status not in {_HTTP_OK, _HTTP_CONFLICT}:
+            _refuse("its status is not one the test route answers a test with")
+        if status == _HTTP_CONFLICT:
+            raise _not_deployed(plan, answer)
+    except _MalformedAnswerError as fault:
+        raise _malformed(fault, answer) from fault
+    return read_answer(plan, answer)
+
+
+def _not_deployed(plan: ReceiverTestPlan, answer: object) -> LifecycleError:
+    """Return the refusal of a test the bridge would run on another configuration.
+
+    The bridge checked the digest before it looked anything up, so it opened
+    no issue and called no webhook.
+    """
+    members = _members(answer, "its refusal", required=("error", "configSha256"))
+    try:
+        running = Sha256Digest.from_boundary(members["configSha256"])
+    except (TypeError, ValueError) as error:
+        _refuse("its refusal names no digest", error)
+    declared = plan.config_sha256
+    if running == declared:
+        _refuse("it refuses the digest it reports")
+    detail = (
+        f"the receivers bridge on {plan.server.value} runs another configuration "
+        f"({running.value[:_SHORT_DIGEST_LENGTH]}) than the declaration gives "
+        f"({declared.value[:_SHORT_DIGEST_LENGTH]}): what is declared now was not "
+        "deployed. Nothing was tested: no issue was opened and no webhook was "
+        "called. Run `cloudfall logging deploy`, then test again"
+    )
+    context = {"declared": declared.value, "running": running.value}
+    return LifecycleError(ERROR_BRIDGE_NOT_DEPLOYED, detail, context)
 
 
 def _members(
@@ -440,8 +634,16 @@ def read_answer(plan: ReceiverTestPlan, answer: object) -> ReceiverTestResult:
 
     Strictly: the application, each receiver in the order asked for, exactly
     the members the route writes, and a fault that agrees with what the entry
-    shows. Anything else is refused whole, as an engine step that failed.
+    shows. Anything else is refused whole, as an engine step that failed; the
+    refusal still names every issue the answer carried.
     """
+    try:
+        return _read(plan, answer)
+    except _MalformedAnswerError as fault:
+        raise _malformed(fault, answer) from fault
+
+
+def _read(plan: ReceiverTestPlan, answer: object) -> ReceiverTestResult:
     members = _members(answer, "it", required=("application", "receivers"))
     entries = members["receivers"]
     if members["application"] != plan.application.value:

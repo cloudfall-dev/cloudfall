@@ -25,12 +25,14 @@ from receivers_bridge import (
     PROGRAM,
     SIGNING_KEY,
     Bridge,
+    Configuration,
     GithubStandIn,
     Reply,
     WebhookStandIn,
     alert,
     config,
     credentials,
+    digest_of,
     issues_receiver,
     notification,
     webhook_receiver,
@@ -54,7 +56,7 @@ class Start(Protocol):
     """Start a bridge with a configuration, options and credential values."""
 
     def __call__(
-        self, configuration: dict[str, Any], *options: str, **values: str
+        self, configuration: Configuration, *options: str, **values: str
     ) -> Bridge:
         """Return the bridge once it listens."""
 
@@ -76,7 +78,9 @@ def prepare(tmp_path: Path) -> Iterator[Start]:
     """Lay out a bridge's files without starting it; stop it after the test."""
     bridges: list[Bridge] = []
 
-    def _prepare(configuration: dict[str, Any], *options: str, **values: str) -> Bridge:
+    def _prepare(configuration: Configuration, *options: str, **values: str) -> Bridge:
+        # A plain dict would name no GitHub, and the program would call the real one
+        assert isinstance(configuration, Configuration)
         directory = tmp_path / f"bridge-{len(bridges)}"
         directory.mkdir()
         bridge = Bridge(
@@ -92,7 +96,7 @@ def prepare(tmp_path: Path) -> Iterator[Start]:
 
 @pytest.fixture
 def start(prepare: Start) -> Start:
-    def _start(configuration: dict[str, Any], *options: str, **values: str) -> Bridge:
+    def _start(configuration: Configuration, *options: str, **values: str) -> Bridge:
         return prepare(configuration, *options, **values).start()
 
     return _start
@@ -1445,24 +1449,73 @@ def test_s030_20_unknown_application_or_receiver_is_404_and_calls_nothing(
     assert bridge.journal()[-1].startswith("listening ")
 
 
-def test_s030_20_request_body_is_ignored_and_nothing_remote_is_repeated(
+def test_s030_20_test_planned_from_another_configuration_is_409_and_calls_nothing(
+    github: GithubStandIn, webhook: WebhookStandIn, start: Start
+) -> None:
+    configuration = config(github, issues_receiver(), webhook_receiver(webhook))
+    bridge = start(configuration)
+    # What a caller plans from once the label was changed and not deployed
+    changed = config(github, issues_receiver(label="page"), webhook_receiver(webhook))
+    other = digest_of(changed)
+
+    answers = [
+        bridge.test("crm", planned_from=other),
+        bridge.test("crm", "incidents", planned_from=other),
+        bridge.test("crm", "wake", planned_from=other),
+        # Before the names are looked up: an application the bridge was not
+        # deployed with is "not deployed", not "not found"
+        bridge.test("billing", planned_from=other),
+    ]
+
+    assert other != bridge.digest
+    assert [each.status for each in answers] == [409] * 4
+    for each in answers:
+        # Its own digest, for the caller to name beside the one it planned from
+        assert each.json() == {"error": "Conflict", "configSha256": bridge.digest}
+        assert other not in each.body.decode("utf-8")
+    assert github.requests == []
+    assert webhook.requests == []
+    assert bridge.journal()[-4:] == ["test-refused reason=configuration"] * 4
+    assert bridge.state()["receivers"]["crm/incidents"] == {"opened": [], "keys": {}}
+    # The same caller, planning from what the bridge runs, is served
+    assert bridge.test("crm").json()["receivers"][0]["ok"] is True
+
+
+def test_s030_20_test_without_the_digest_is_400_and_nothing_remote_is_repeated(
     webhook: WebhookStandIn, start: Start
 ) -> None:
     token = f"github_pat_{SENTINEL}_token"
     with _RelabellingGithub("incident", f"{SENTINEL}-label") as github:
         configuration = config(github, issues_receiver(), webhook_receiver(webhook))
         bridge = start(configuration, **{"crm.incidents-token": token})
+        planned = {"configSha256": bridge.digest}
 
-        answers = [
-            bridge.post("/v1/test/crm", {"title": SENTINEL, "receivers": [SENTINEL]}),
+        refused = [
+            bridge.post("/v1/test/crm", {}),
+            bridge.post("/v1/test/crm", {**planned, "title": SENTINEL}),
+            bridge.post("/v1/test/crm", {"configSha256": SENTINEL}),
+            bridge.post("/v1/test/crm", {"configSha256": bridge.digest.upper()}),
+            bridge.post("/v1/test/crm", {"configSha256": [bridge.digest]}),
+            bridge.post("/v1/test/crm", {"configSha256": None}),
+            bridge.post("/v1/test/crm", [bridge.digest]),
+            bridge.post("/v1/test/crm", json.dumps(bridge.digest).encode("utf-8")),
             bridge.post("/v1/test/crm", f"{{{SENTINEL}".encode()),
+            bridge.post("/v1/test/crm", b""),
+            bridge.post("/v1/test/crm/incidents", {}),
         ]
+
+        assert [each.status for each in refused] == [400] * len(refused)
+        assert github.requests == []
+        assert webhook.requests == []
+
+        answers = [bridge.test("crm"), bridge.test("crm")]
 
         assert [each.status for each in answers] == [200, 200]
         assert [each.json()["receivers"][0]["ok"] for each in answers] == [True, True]
         # The URL is built from the declared repository, not GitHub's html_url.
         assert answers[0].json()["receivers"][0]["url"] == ISSUE_URL
         assert len(github.requests) == 4
+        answers = [*refused, *answers]
         for request in github.requests:
             assert request.headers["authorization"] == f"Bearer {token}"
             assert SENTINEL not in request.text.replace(f"Bearer {token}", "")
@@ -1879,7 +1932,11 @@ def _receiver(configuration: dict[str, Any]) -> dict[str, Any]:
         (lambda c: c.update(extra=1), "configuration: holds a member"),
         (lambda c: c.pop("servers"), "servers: is required"),
         (lambda c: c.update(environment="Production"), "environment: must be"),
-        (lambda c: c.update(githubApi="http://api.github.com"), "githubApi: must be"),
+        # GitHub's API is the command line's, no member of the file
+        (
+            lambda c: c.update(githubApi="https://api.github.com"),
+            "configuration: holds a member the program does not know",
+        ),
         (
             lambda c: c["applications"].update(operator=_crm(c)),
             "applications.operator: is the name of the operator's route",
@@ -1972,6 +2029,45 @@ def test_s030_malformed_configuration_is_a_non_zero_exit_naming_the_fault(
     assert named in done.stderr
     assert len(done.stderr.splitlines()) == 1
     assert github.requests == []
+
+
+@pytest.mark.parametrize(
+    ("address", "named"),
+    [
+        ("http://api.github.com", "must be https (http is for a loopback address)"),
+        ("ftp://127.0.0.1", "must be https"),
+        ("https://user@api.github.com", "must name a host and no user"),
+        ("https://api.github.com/?page=2", "must have no query and no fragment"),
+        ("", "must be a URL of at most 500 characters"),
+    ],
+)
+def test_s030_github_api_that_is_not_a_plain_https_address_is_refused(
+    github: GithubStandIn, tmp_path: Path, address: str, named: str
+) -> None:
+    bridge = Bridge(tmp_path, config(github, issues_receiver()), {}, github_api=address)
+
+    done = bridge.run_to_exit()
+
+    assert done.returncode == 2
+    assert done.stderr == f"cloudfall-receivers: --github-api: {named}\n"
+    assert github.requests == []
+
+
+def test_s030_github_api_is_no_part_of_the_configuration_or_its_digest(
+    github: GithubStandIn, prepare: Start
+) -> None:
+    configuration = config(github, issues_receiver())
+    with GithubStandIn() as other:
+        here = prepare(configuration).start()
+        there = prepare(Configuration(dict(configuration), other.url)).start()
+
+        # One file, so one digest, whichever API each was started to call
+        assert "githubApi" not in configuration
+        assert here.get("/v1/status").json()["configSha256"] == digest_of(configuration)
+        assert there.get("/v1/status").json()["configSha256"] == here.digest
+        assert there.notify("crm", alert(**DECLINED)).status == 200
+        assert len(other.issues_of()) == 1
+        assert github.requests == []
 
 
 def test_s030_configuration_that_is_not_json_or_repeats_a_member_is_refused(

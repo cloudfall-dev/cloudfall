@@ -5,11 +5,16 @@
 # for each githubIssue receiver and call each webhook once, with the
 # credentials it already holds: none is read or carried here.
 #
-# The application and the receiver reach a URL path, so both are held to the
-# declaration this host was rendered with before any call. What the bridge
-# answers (ids, issue numbers and statuses, never a secret) is handed back to
-# the controller at cloudfall_receiver_test_answer, as domains-observe.yml
-# hands back its reading.
+# The application and the receiver reach a URL path, so both are checked
+# against the receivers this inventory was rendered with before any call.
+# That inventory is rendered from the declaration the test was planned from,
+# so the check says the ids are declared, and nothing about what the bridge
+# runs. The bridge itself holds the call to its configuration: the call
+# carries the digest of the planned configuration, and a bridge that loaded
+# another one answers 409 and tests nothing. Both answers are handed back to
+# the controller at cloudfall_receiver_test_answer, with their status, as
+# domains-observe.yml hands back its reading: ids, issue numbers, statuses
+# and a digest, never a secret.
 - name: Test an application's alert receivers through the receivers bridge
   hosts: cloudfall_logging_backends
   become: false
@@ -28,6 +33,9 @@
           - cloudfall_logging_backend.alerting.bridge is defined
           - cloudfall_receiver_test_application is string
           - cloudfall_receiver_test_receiver is string
+          - cloudfall_receiver_test_config_sha256 is string
+          - cloudfall_receiver_test_config_sha256 | length == 64
+          - cloudfall_receiver_test_config_sha256 is match('^[0-9a-f]+$')
           - cloudfall_receiver_test_application in cloudfall_receiver_test_declared
           - >-
             cloudfall_receiver_test_receiver == ''
@@ -36,12 +44,14 @@
               .receivers | map(attribute='id') | list
             )
         fail_msg: >-
-          {{ cloudfall_server_id }} runs no receivers bridge that serves the
-          application and the receiver asked for; nothing was called
+          {{ cloudfall_server_id }} declares no receivers bridge that serves
+          the application and the receiver asked for; nothing was called
         quiet: true
 
-    # The route answers 200 whenever it ran: a receiver's fault is in the
-    # answer, not in the status. Anything else is no answer of the route.
+    # The route answers 200 whenever it tested, with a receiver's fault in
+    # the answer, and 409 when the bridge runs another configuration than
+    # the one the test was planned from. Anything else is no answer of the
+    # route.
     - name: Have the receivers bridge test the receivers
       ansible.builtin.uri:
         url: >-
@@ -56,19 +66,26 @@
             if cloudfall_receiver_test_receiver != '' else ''
           }}
         method: POST
-        body: {}
+        body:
+          configSha256: "{{ cloudfall_receiver_test_config_sha256 }}"
         body_format: json
-        status_code: 200
+        status_code: [200, 409]
         return_content: true
         follow_redirects: none
         use_proxy: false
         timeout: "{{ cloudfall_receiver_test_timeout_seconds }}"
       register: cloudfall_receiver_test_called
-      changed_when: true
+      changed_when: cloudfall_receiver_test_called.status == 200
 
     - name: Hand the bridge's answer back to the controller
       ansible.builtin.copy:
-        content: "{{ cloudfall_receiver_test_called.json | to_json }}"
+        content: >-
+          {{
+            {
+              'status': cloudfall_receiver_test_called.status,
+              'answer': cloudfall_receiver_test_called.json
+            } | to_json
+          }}
         dest: "{{ cloudfall_receiver_test_answer }}"
         mode: "0600"
       delegate_to: localhost

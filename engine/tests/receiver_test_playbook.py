@@ -105,16 +105,17 @@ def _call(task: dict[str, Any], variables: dict[str, Any]) -> str | None:
     module = task[URI]
     if module["method"] != "POST" or module["body_format"] != "json":
         return "the stand-in makes a POST with a JSON body only"
+    accepted = module["status_code"]
     answer = _post(
         str(_evaluate(module["url"], variables)),
-        module["body"],
+        {name: _evaluate(value, variables) for name, value in module["body"].items()},
         float(_evaluate(module["timeout"], variables)),
     )
     if answer is None:
-        return "Status code was -1 and not [200]: Request failed"
+        return f"Status code was -1 and not {accepted}: Request failed"
     status, content = answer
-    if status != module["status_code"]:
-        return f"Status code was {status} and not [{module['status_code']}]"
+    if status not in accepted:
+        return f"Status code was {status} and not {accepted}"
     variables[task["register"]] = _registered(status, content)
     return None
 
