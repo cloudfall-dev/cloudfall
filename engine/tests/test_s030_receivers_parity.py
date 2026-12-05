@@ -108,9 +108,11 @@ REPOSITORIES_BOTH_ACCEPT = [
     "a" * 39 + "/" + "b" * 100,
 ]
 REPOSITORIES_BOTH_REFUSE = [
-    # An owner that is dots
+    # An owner or a name that is dots
     "./crm",
     "../crm",
+    "acme/.",
+    "acme/..",
     # Not an owner and a name
     "acme",
     "acme/",
@@ -123,17 +125,6 @@ REPOSITORIES_BOTH_REFUSE = [
     "acme/" + "b" * 101,
     "",
 ]
-# cloudfall-dev/cloudfall#690 makes the program refuse a repository whose name
-# is ``.`` or ``..``, which the SDK refuses already. Until that fix is in this
-# branch's base the two differ on these rows alone. Once it is, the rows pass,
-# the strict mark fails them, and the mark is to be deleted: the rows then
-# belong to REPOSITORIES_BOTH_REFUSE.
-UNTIL_690 = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="the bridge accepts this repository until #690 is merged",
-)
-REPOSITORIES_THE_BRIDGE_REFUSES_WITH_690 = ["acme/.", "acme/.."]
 # What the SDK alone refuses. The schema holds a URL to ``https`` and an owner
 # to GitHub's own rule; the program takes ``http`` for a loopback address (how
 # a test points it at a stand-in), a scheme in capitals and an owner that ends
@@ -249,10 +240,6 @@ def test_config_validate_and_the_bridge_agree_on_a_webhook_url(
     [
         *((repository, True) for repository in REPOSITORIES_BOTH_ACCEPT),
         *((repository, False) for repository in REPOSITORIES_BOTH_REFUSE),
-        *(
-            pytest.param(repository, False, marks=UNTIL_690)
-            for repository in REPOSITORIES_THE_BRIDGE_REFUSES_WITH_690
-        ),
     ],
 )
 def test_config_validate_and_the_bridge_agree_on_a_repository(
