@@ -325,6 +325,22 @@ class WebhookStandIn(_StandIn):
         return Reply(self.status)
 
 
+class BridgeStandIn(_StandIn):
+    """Something on the bridge's port that is not the bridge.
+
+    It answers every request with ``reply``, for a test of how a caller reads
+    an answer the program itself never gives.
+    """
+
+    def __init__(self, reply: Reply) -> None:
+        """Start answering ``reply``."""
+        super().__init__()
+        self.reply = reply
+
+    def _answer(self, request: Recorded) -> Reply:  # noqa: ARG002
+        return self.reply
+
+
 def call(url: str, method: str, path: str, body: bytes | None = None) -> Reply:
     """Make one request to a loopback server and read its whole answer."""
     address = urllib.parse.urlsplit(url)

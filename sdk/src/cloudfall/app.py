@@ -110,6 +110,14 @@ from cloudfall.alerting import (
     require_tokens,
     staged_channels,
 )
+from cloudfall.alerts_test_receiver import (
+    ERROR_APPLICATION_UNDECLARED,
+    ERROR_RECEIVER_UNDECLARED,
+    ERROR_TEST_FAILED,
+    ReceiverTestError,
+    plan_receiver_test,
+    run_receiver_test,
+)
 from cloudfall.ansible_api import (
     AnsibleReadError,
     InventorySource,
@@ -6574,7 +6582,10 @@ def logging_open_command(
 # alerts test (S-015)
 
 
-alerts_group = app.group("alerts", description="Check a host's alert channel")
+alerts_group = app.group(
+    "alerts",
+    description="Check a host's alert channel or an application's receivers",
+)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -6670,6 +6681,99 @@ def alerts_test_command(
             "effect": "updated",
         }
     )
+
+
+# alerts test-receiver (S-030)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AlertsTestReceiverArgs(EngineArgs):
+    """Arguments of ``alerts test-receiver``."""
+
+    application: ResourceId = Arg(description="Application whose receivers to test")
+    receiver: ResourceId | None = Flag(
+        default=None,
+        description="Test this receiver only (default: every receiver it declares)",
+    )
+    yes: bool = Flag(
+        default=False,
+        confirm=True,
+        description=(
+            "Run the test, which opens and closes one issue in each declared "
+            "repository; without it the command validates the request and "
+            "only shows what it would do"
+        ),
+    )
+
+
+class AlertsTestReceiverPayload(Payload):
+    """``alerts test-receiver``: the plan, or what each receiver's test found."""
+
+    command = "alerts test-receiver"
+    writes = True
+
+
+def _receiver_test_refused(error: ReceiverTestError) -> Exception:
+    context = {"code": error.code}
+    if error.code in {ERROR_APPLICATION_UNDECLARED, ERROR_RECEIVER_UNDECLARED}:
+        return Exit.NOT_FOUND(error.detail, context=context)
+    return Exit.PRECONDITION(error.detail, context=context)
+
+
+@alerts_group.command(
+    "test-receiver",
+    description=(
+        "Test an application's alert receivers through the receivers bridge "
+        "on the logging backend, the receivers' verify step: each githubIssue "
+        "receiver opens one labelled test issue and closes it at once, each "
+        "webhook receiver gets one signed call with status test. Without "
+        "--yes it shows the plan"
+    ),
+    danger_level="mutating",
+    exit_codes=[*_LIFECYCLE_EXIT_CODES, "NOT_FOUND", "NOT_VERIFIED"],
+    timeout=None,
+    subprocess=Subprocess("ansible-playbook"),
+    required_tools={"ansible-playbook": "2.21.0"},
+    supports_raw_payload=True,
+    examples=[
+        ("Show the plan", "cloudfall alerts test-receiver crm"),
+        ("Test every receiver", "cloudfall alerts test-receiver crm --yes"),
+        (
+            "Test one receiver",
+            "cloudfall alerts test-receiver crm --receiver incidents --yes",
+        ),
+    ],
+)
+def alerts_test_receiver_command(
+    args: AlertsTestReceiverArgs, ctx: Ctx, fleet: Fleet
+) -> AlertsTestReceiverPayload:
+    """Test the application's receivers through the bridge, or show the plan."""
+    try:
+        plan = plan_receiver_test(fleet.inventory, args.application, args.receiver)
+    except ReceiverTestError as error:
+        raise _receiver_test_refused(error) from error
+    if not args.yes:
+        return AlertsTestReceiverPayload(
+            {
+                **plan.as_dict(),
+                "instruction": _PLAN_INSTRUCTION,
+                "effect": "would_update",
+            }
+        )
+    try:
+        result = run_receiver_test(args.context(fleet, ctx), plan)
+    except LifecycleError as error:
+        raise _lifecycle_failed(error) from error
+    payload = AlertsTestReceiverPayload({**result.as_dict(), "effect": "updated"})
+    if result.failed:
+        # The verify step ran and did not confirm the receivers; what it
+        # opened is in the answer all the same.
+        context = {
+            "code": ERROR_TEST_FAILED,
+            "failed": [item.receiver.resource_id.value for item in result.failed],
+        }
+        raise Exit.NOT_VERIFIED(result.failure, context=context, data=payload)
+    return payload
 
 
 # release approve: a person's record that one release may be deployed (S-008)

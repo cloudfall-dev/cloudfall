@@ -1,0 +1,414 @@
+"""S-030-20: how ``alerts test-receiver`` plans a test and reads the bridge's answer.
+
+The plan comes from the typed inventory of the example project with the
+spec's two receivers and a bridge. The answers are the documents the bridge's
+test route writes, and ones it never writes: the command reads the first and
+refuses the second whole, without quoting it. The command itself, against a
+running bridge, is tested in ``engine/tests/test_s030_test_receiver.py``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from cloudfall.alerts_test_receiver import (
+    ERROR_APPLICATION_UNDECLARED,
+    ERROR_BRIDGE_UNDECLARED,
+    ERROR_RECEIVER_UNDECLARED,
+    ERROR_RECEIVERS_UNDECLARED,
+    ReceiverTestError,
+    ReceiverTestPlan,
+    plan_receiver_test,
+    read_answer,
+)
+from cloudfall.domain import ResourceId
+from cloudfall.lifecycle import ERROR_EXECUTION_FAILED
+from cloudfall.lifecycle_error import LifecycleError
+from receivers_project import add_application, inventory_of, receivers_project
+
+if TYPE_CHECKING:
+    from cloudfall.inventory import PlatformInventory
+
+ISSUE_URL = "https://github.com/acme/crm/issues/1"
+INCIDENTS = {"id": "incidents", "type": "githubIssue", "repository": "acme/crm"}
+WAKE = {"id": "wake", "type": "webhook", "host": "automation.example.com"}
+TESTED = {
+    "id": "incidents",
+    "type": "githubIssue",
+    "ok": True,
+    "number": 1,
+    "url": ISSUE_URL,
+    "labelApplied": True,
+    "closed": True,
+}
+WOKEN = {"id": "wake", "type": "webhook", "ok": True, "status": 200}
+
+
+@pytest.fixture(scope="module")
+def inventory(tmp_path_factory: pytest.TempPathFactory) -> PlatformInventory:
+    """Return the example project's inventory, ``billing`` without receivers."""
+    project = receivers_project(tmp_path_factory.mktemp("receivers") / "project")
+    add_application(project, "billing")
+    return inventory_of(project)
+
+
+def _plan(
+    inventory: PlatformInventory, receiver: str | None = None
+) -> ReceiverTestPlan:
+    return plan_receiver_test(
+        inventory, ResourceId("crm"), None if receiver is None else ResourceId(receiver)
+    )
+
+
+def _answer(*receivers: object) -> dict[str, Any]:
+    return {"application": "crm", "receivers": list(receivers)}
+
+
+def test_s030_20_plan_is_on_the_backend_for_every_receiver_or_the_one_named(
+    inventory: PlatformInventory,
+) -> None:
+    plan = _plan(inventory)
+
+    assert plan.server == ResourceId("h1")
+    assert [item.resource_id.value for item in plan.receivers] == ["incidents", "wake"]
+    assert plan.only is None
+    # Two calls to GitHub, one to the webhook, and a wait for a held lock
+    assert plan.call_seconds.value == 80
+    assert plan.as_dict()["receivers"] == [
+        {
+            **INCIDENTS,
+            "wouldDo": (
+                "open one issue labelled incident in acme/crm and close it at once"
+            ),
+        },
+        {**WAKE, "wouldDo": "send one signed POST with status test"},
+    ]
+
+    one = _plan(inventory, "wake")
+
+    assert [item.resource_id.value for item in one.receivers] == ["wake"]
+    assert one.only == ResourceId("wake")
+    assert one.call_seconds.value == 40
+    # Nothing of a webhook's URL but its host
+    assert "hooks" not in str(one.as_dict())
+    assert "acme/crm" not in str(one.as_dict())
+
+
+@pytest.mark.parametrize(
+    ("application", "receiver", "code"),
+    [
+        ("unknown", None, ERROR_APPLICATION_UNDECLARED),
+        ("operator", "wake", ERROR_APPLICATION_UNDECLARED),
+        ("billing", None, ERROR_RECEIVERS_UNDECLARED),
+        ("billing", "wake", ERROR_RECEIVERS_UNDECLARED),
+        ("crm", "unknown", ERROR_RECEIVER_UNDECLARED),
+        ("crm", "crm", ERROR_RECEIVER_UNDECLARED),
+    ],
+)
+def test_s030_20_what_is_not_declared_is_refused_by_its_code(
+    inventory: PlatformInventory, application: str, receiver: str | None, code: str
+) -> None:
+    with pytest.raises(ReceiverTestError) as refused:
+        plan_receiver_test(
+            inventory,
+            ResourceId(application),
+            None if receiver is None else ResourceId(receiver),
+        )
+
+    assert refused.value.code == code
+    assert application in refused.value.detail
+    assert ERROR_RECEIVERS_UNDECLARED == "application_receivers_undeclared"
+
+
+def test_s030_20_stack_without_a_bridge_has_nothing_to_test_with(
+    inventory: PlatformInventory,
+) -> None:
+    (stack,) = inventory.logging_stacks
+    assert stack.alerting is not None
+    bridgeless = dataclasses.replace(
+        stack, alerting=dataclasses.replace(stack.alerting, bridge=None)
+    )
+
+    for stacks in ((), (bridgeless,)):
+        with pytest.raises(ReceiverTestError) as refused:
+            _plan(dataclasses.replace(inventory, logging_stacks=stacks))
+
+        assert refused.value.code == ERROR_BRIDGE_UNDECLARED
+
+
+def test_s030_20_answer_names_each_issue_url_and_each_webhook_status(
+    inventory: PlatformInventory,
+) -> None:
+    result = read_answer(_plan(inventory), _answer(TESTED, WOKEN))
+
+    assert result.failed == ()
+    assert result.as_dict() == {
+        "status": "ok",
+        "action": "alerts-test-receiver",
+        "application": "crm",
+        "server": "h1",
+        "receivers": [
+            {
+                **INCIDENTS,
+                "ok": True,
+                "number": 1,
+                "url": ISSUE_URL,
+                "labelApplied": True,
+                "closed": True,
+            },
+            {**WAKE, "ok": True, "httpStatus": 200},
+        ],
+    }
+
+    one = read_answer(_plan(inventory, "wake"), _answer({**WOKEN, "status": 204}))
+
+    assert one.as_dict()["receivers"] == [{**WAKE, "ok": True, "httpStatus": 204}]
+
+
+SEVENTH = {
+    "number": 7,
+    "url": "https://github.com/acme/crm/issues/7",
+    "labelApplied": True,
+    "closed": False,
+}
+
+
+@pytest.mark.parametrize(
+    ("said", "read"),
+    [
+        # GitHub refused or failed the call that opens the issue
+        (
+            {"fault": "github-error", "githubStatus": "500"},
+            {"fault": "github-error", "githubStatus": "500"},
+        ),
+        (
+            {"fault": "github-error", "githubStatus": "TimeoutError"},
+            {"fault": "github-error", "githubStatus": "TimeoutError"},
+        ),
+        (
+            {"fault": "github-error", "githubStatus": "unreadable-answer"},
+            {"fault": "github-error", "githubStatus": "unreadable-answer"},
+        ),
+        # The receiver was not ready, so it was not called
+        ({"fault": "github-refused"}, {"fault": "github-refused"}),
+        ({"fault": "credential-missing"}, {"fault": "credential-missing"}),
+        ({"fault": "credential-unreadable"}, {"fault": "credential-unreadable"}),
+        ({"fault": "credential-empty"}, {"fault": "credential-empty"}),
+        ({"fault": "credential-unusable"}, {"fault": "credential-unusable"}),
+        # An issue was opened: it is named whatever came after
+        (
+            {**SEVENTH, "githubStatus": "502", "fault": "issue-not-closed"},
+            {**SEVENTH, "githubStatus": "502", "fault": "issue-not-closed"},
+        ),
+        (
+            {**SEVENTH, "fault": "issue-not-closed"},
+            {**SEVENTH, "fault": "issue-not-closed"},
+        ),
+        (
+            {**SEVENTH, "labelApplied": False, "fault": "label-not-applied"},
+            {**SEVENTH, "labelApplied": False, "fault": "label-not-applied"},
+        ),
+        (
+            {
+                **SEVENTH,
+                "labelApplied": False,
+                "closed": True,
+                "fault": "label-not-applied",
+            },
+            {
+                **SEVENTH,
+                "labelApplied": False,
+                "closed": True,
+                "fault": "label-not-applied",
+            },
+        ),
+    ],
+)
+def test_s030_20_failed_issue_receiver_is_read_with_what_was_opened(
+    inventory: PlatformInventory, said: dict[str, Any], read: dict[str, Any]
+) -> None:
+    entry = {"id": "incidents", "type": "githubIssue", "ok": False, **said}
+
+    result = read_answer(_plan(inventory), _answer(entry, WOKEN))
+
+    assert [item.receiver.resource_id.value for item in result.failed] == ["incidents"]
+    assert result.as_dict()["status"] == "failed"
+    assert result.as_dict()["receivers"] == [
+        {**INCIDENTS, "ok": False, **read},
+        {**WAKE, "ok": True, "httpStatus": 200},
+    ]
+    assert result.failure == (
+        f"receivers of crm failed their test: incidents ({said['fault']})"
+    )
+
+
+@pytest.mark.parametrize(
+    ("said", "read"),
+    [
+        (
+            {"status": 500, "fault": "webhook-not-2xx"},
+            {"httpStatus": 500, "fault": "webhook-not-2xx"},
+        ),
+        (
+            {"status": 302, "fault": "webhook-not-2xx"},
+            {"httpStatus": 302, "fault": "webhook-not-2xx"},
+        ),
+        (
+            {"status": "no-answer", "fault": "webhook-no-answer"},
+            {"fault": "webhook-no-answer"},
+        ),
+        ({"fault": "credential-empty"}, {"fault": "credential-empty"}),
+    ],
+)
+def test_s030_20_failed_webhook_receiver_is_read_with_its_status(
+    inventory: PlatformInventory, said: dict[str, Any], read: dict[str, Any]
+) -> None:
+    entry = {"id": "wake", "type": "webhook", "ok": False, **said}
+
+    result = read_answer(_plan(inventory), _answer(TESTED, entry))
+
+    assert [item.receiver.resource_id.value for item in result.failed] == ["wake"]
+    assert result.as_dict()["receivers"] == [
+        {
+            **INCIDENTS,
+            "ok": True,
+            "number": 1,
+            "url": ISSUE_URL,
+            "labelApplied": True,
+            "closed": True,
+        },
+        {**WAKE, "ok": False, **read},
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # Not the route's document at all
+        [],
+        "crm",
+        {"receivers": [TESTED, WOKEN]},
+        {"application": "crm"},
+        {**_answer(TESTED, WOKEN), "more": 1},
+        {"application": "billing", "receivers": [TESTED, WOKEN]},
+        {"application": "crm", "receivers": {"incidents": TESTED}},
+        # Not the receivers that were asked for, in their order
+        _answer(),
+        _answer(TESTED),
+        _answer(TESTED, WOKEN, WOKEN),
+        _answer(WOKEN, TESTED),
+        _answer(TESTED, {**WOKEN, "id": "other"}),
+        _answer({**TESTED, "type": "webhook"}, WOKEN),
+        _answer(TESTED, "wake"),
+        # An entry that says more, or less, than the route does
+        _answer({**TESTED, "token": "x"}, WOKEN),
+        _answer(TESTED, {**WOKEN, "number": 1}),
+        _answer(TESTED, {"id": "wake", "ok": True}),
+        _answer({**TESTED, "ok": "yes"}, WOKEN),
+        _answer({**TESTED, "ok": 1}, WOKEN),
+        # ok and fault that disagree, and a fault the bridge does not name
+        _answer({**TESTED, "ok": False}, WOKEN),
+        _answer({**TESTED, "fault": "label-not-applied"}, WOKEN),
+        _answer(TESTED, {**WOKEN, "ok": False, "fault": "x"}),
+        _answer(TESTED, {**WOKEN, "ok": False, "fault": None}),
+        _answer(TESTED, {**WOKEN, "ok": False, "fault": ["webhook-not-2xx"]}),
+        # A fault that is not what the entry shows
+        _answer(TESTED, {**WOKEN, "ok": False, "fault": "webhook-not-2xx"}),
+        _answer(TESTED, {**WOKEN, "ok": False, "fault": "github-refused"}),
+        _answer(TESTED, {**WOKEN, "ok": False, "fault": "label-not-applied"}),
+        _answer(TESTED, {**WOKEN, "status": 500}),
+        _answer(TESTED, {**WOKEN, "status": "no-answer"}),
+        _answer(TESTED, {"id": "wake", "type": "webhook", "ok": True}),
+        _answer({**TESTED, "ok": False, "fault": "issue-not-closed"}, WOKEN),
+        _answer({**TESTED, "ok": False, "fault": "webhook-not-2xx"}, WOKEN),
+        _answer({**TESTED, "closed": False}, WOKEN),
+        _answer({**TESTED, "labelApplied": False}, WOKEN),
+        _answer({**TESTED, "githubStatus": "500"}, WOKEN),
+        _answer({"id": "incidents", "type": "githubIssue", "ok": True}, WOKEN),
+        _answer(
+            {
+                "id": "incidents",
+                "type": "githubIssue",
+                "ok": False,
+                "fault": "github-error",
+            },
+            WOKEN,
+        ),
+        _answer(
+            {
+                "id": "incidents",
+                "type": "githubIssue",
+                "ok": False,
+                "fault": "github-refused",
+                "githubStatus": "401",
+            },
+            WOKEN,
+        ),
+        _answer(
+            {
+                "id": "incidents",
+                "type": "githubIssue",
+                "ok": False,
+                "fault": "label-not-applied",
+            },
+            WOKEN,
+        ),
+        # An issue that is not the declared repository's, or not whole
+        _answer({**TESTED, "url": "https://github.com/other/crm/issues/1"}, WOKEN),
+        _answer({**TESTED, "url": "https://github.com/acme/crm/issues/2"}, WOKEN),
+        _answer({**TESTED, "number": 0}, WOKEN),
+        _answer({**TESTED, "number": True}, WOKEN),
+        _answer({**TESTED, "number": "1"}, WOKEN),
+        _answer({**TESTED, "labelApplied": 1}, WOKEN),
+        _answer({**TESTED, "closed": "true"}, WOKEN),
+        _answer(
+            {"id": "incidents", "type": "githubIssue", "ok": True, "number": 1}, WOKEN
+        ),
+        # A status that is no status
+        _answer({**TESTED, "closed": False, "githubStatus": "has a space"}, WOKEN),
+        _answer({**TESTED, "closed": False, "githubStatus": 500}, WOKEN),
+        _answer(TESTED, {**WOKEN, "status": "200"}),
+        _answer(TESTED, {**WOKEN, "status": 99}),
+        _answer(TESTED, {**WOKEN, "status": True}),
+        _answer(TESTED, {**WOKEN, "status": None}),
+    ],
+)
+def test_s030_20_answer_the_test_route_does_not_write_is_refused_whole(
+    inventory: PlatformInventory, answer: object
+) -> None:
+    with pytest.raises(LifecycleError) as refused:
+        read_answer(_plan(inventory), answer)
+
+    assert refused.value.code == ERROR_EXECUTION_FAILED
+    assert refused.value.detail.startswith(
+        "the receivers bridge's answer to the test is malformed: "
+    )
+
+
+def test_s030_20_refusal_of_an_answer_quotes_nothing_of_it(
+    inventory: PlatformInventory,
+) -> None:
+    said = "sentinel-said-by-something-else"
+    answers = (
+        {**_answer(TESTED, WOKEN), said: said},
+        {"application": said, "receivers": [TESTED, WOKEN]},
+        _answer({**TESTED, "id": said}, WOKEN),
+        _answer({**TESTED, "type": said}, WOKEN),
+        _answer({**TESTED, said: said}, WOKEN),
+        _answer({**TESTED, "url": said}, WOKEN),
+        _answer({**TESTED, "number": said}, WOKEN),
+        _answer({**TESTED, "ok": False, "fault": said}, WOKEN),
+        _answer({**TESTED, "closed": False, "githubStatus": said + " "}, WOKEN),
+        _answer(TESTED, {**WOKEN, "status": said}),
+    )
+
+    for answer in answers:
+        with pytest.raises(LifecycleError) as refused:
+            read_answer(_plan(inventory), answer)
+
+        assert said not in refused.value.detail
+        assert said not in str(refused.value)
+        cause = refused.value.__cause__
+        assert cause is None or said not in str(cause)
