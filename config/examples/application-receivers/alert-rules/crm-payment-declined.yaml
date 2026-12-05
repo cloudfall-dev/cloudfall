@@ -1,0 +1,17 @@
+---
+apiVersion: cloudfall/v1
+kind: AlertRule
+metadata:
+  id: crm-payment-declined
+  description: Example log rule; each error class it returns gets its own issue
+spec:
+  environment: production
+  source: logs
+  # yamllint disable-line rule:line-length
+  expr: 'sum by (error_class) (count_over_time({application="crm"} | error_class="PaymentDeclined" [5m])) > 0'
+  for: 0m
+  severity: warning
+  summary: Payments are being declined
+  application: crm
+  measure: error-class
+  kind: cause

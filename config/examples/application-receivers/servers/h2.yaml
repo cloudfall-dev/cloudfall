@@ -1,0 +1,19 @@
+---
+apiVersion: cloudfall/v1
+kind: Server
+metadata:
+  id: h2
+  description: Application host; the only server crm runs on
+spec:
+  hostname: h2.example.internal
+  address: h2.example.internal
+  environment: production
+  baseline: debian-application
+  lifecycle: active
+  network:
+    ipv4: 203.0.113.12
+    ipv6Cidr: 2001:db8:12::/64
+    reverseDns: h2.example.internal
+  ssh:
+    user: cloudfall
+    port: 22
