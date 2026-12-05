@@ -12,6 +12,7 @@ from ipaddress import IPv6Network as StandardIPv6Network
 from ipaddress import ip_address, ip_network
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -1548,6 +1549,30 @@ _HOST_DOWN_AFTER_SECONDS_MAXIMUM = 3600
 _HOST_DOWN_AFTER_SECONDS_DEFAULT = 120
 HOST_DOWN_RULE_ID = ResourceId("host-down")
 """Id of the built-in host alert; no ``AlertRule`` beside it may take it (S-030)"""
+OPERATOR_ROUTE_ID = ResourceId("operator")
+"""The bridge's route of the operator's wake, ``/v1/notify/operator``; no
+application with receivers may take the id, whose route it would be (S-030)"""
+
+
+def _https_webhook_url_fault(value: str) -> str | None:
+    """Say what the receivers bridge would refuse in an ``https`` URL, if anything.
+
+    The checks of ``Url.parse`` in ``cloudfall-receivers.py``, in its order
+    and with the same parser, so the two never disagree on a URL.
+    """
+    if not value.isascii():
+        return "be ASCII: write an international host name in its xn-- form"
+    try:
+        parts = urlsplit(value)
+        # Reading the port is what refuses one that is no number up to 65535
+        _ = parts.port
+    except ValueError:
+        return "be a URL whose host and port can be read"
+    if not parts.hostname or parts.username is not None or parts.password is not None:
+        return "name a host, and no user or password"
+    if parts.query or parts.fragment:
+        return "have no query and no fragment"
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1557,7 +1582,14 @@ class HttpsWebhookUrl:
     value: str
 
     def __post_init__(self) -> None:
-        """Accept ``https://`` and at most 500 characters, no space or control one."""
+        """Accept a plain ``https`` URL the receivers bridge accepts too.
+
+        ``https://`` and at most 500 characters, no space or control one, as
+        the schema says; and what the bridge asks of a URL when it starts,
+        read as it reads one: ASCII only, a host, a port that is a number up
+        to 65535, and no user, query or fragment. One URL the bridge refuses
+        would stop it for every application, so none validates.
+        """
         too_long = len(self.value) > _HTTPS_WEBHOOK_URL_MAX_LENGTH
         if too_long or not _HTTPS_WEBHOOK_URL_PATTERN.fullmatch(self.value):
             message = (
@@ -1565,6 +1597,11 @@ class HttpsWebhookUrl:
                 "'https://', have no spaces or control characters and be at "
                 "most 500 characters"
             )
+            raise ValueError(message)
+        fault = _https_webhook_url_fault(self.value)
+        if fault is not None:
+            # Not the value: a user, a query or a fragment may hold a secret
+            message = f"invalid https webhook url: it must {fault}"
             raise ValueError(message)
 
     @classmethod

@@ -30,9 +30,13 @@ GOLDEN = Path(__file__).parent / "golden" / "examples"
 BEFORE_S029 = Path(__file__).parent / "golden" / "before-s029"
 # S-029-4: the logging files a project without application telemetry or a
 # log rule renders byte for byte as before spec 029
+# S-030-4: the Alertmanager and gateway files a project without receivers, a
+# bridge or a host alert renders byte for byte as before spec 030
 LOGGING_BACKEND_TEMPLATES = {
     "loki.yaml": "loki.yaml.j2",
     "cloudfall-rules.yaml": "prometheus-rules.yaml.j2",
+    "cloudfall-alertmanager.yaml": "alertmanager.yaml.j2",
+    "nginx-loki-gateway.conf": "nginx-loki-gateway.conf.j2",
 }
 POSTGRESQL_TEMPLATES = {
     "cloudfall.conf": "cloudfall.conf.j2",
@@ -113,7 +117,11 @@ def _render_logging(host: str, variables: dict[str, object]) -> dict[str, str]:
             **variables,
             "cloudfall_logging_backend_stack": variables["cloudfall_logging_backend"],
         }
+        stack = cast("dict[str, object]", variables["cloudfall_logging_backend"])
         for name, template in LOGGING_BACKEND_TEMPLATES.items():
+            # The role installs Alertmanager's file only for a stack with alerting
+            if template == "alertmanager.yaml.j2" and "alerting" not in stack:
+                continue
             rendered[f"{host}/{name}"] = backend.get_template(template).render(
                 **context
             )
@@ -157,6 +165,7 @@ def examples_without_s029(destination: Path) -> Path:
 
 
 # proves: S-006-12
+# proves: S-030-4
 def test_s006_12_examples_render_byte_identical(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

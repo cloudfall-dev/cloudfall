@@ -279,6 +279,7 @@ from cloudfall.logging_deploy import (
     prepare_secrets,
     preview_logging_deploy,
     read_requests,
+    receiver_credential_files,
     secret_files,
     staged_files,
 )
@@ -6203,7 +6204,10 @@ class LoggingDeployPayload(Payload):
         "store, and each stored secret is copied to its host path, keeping a "
         "file already there. A secret only a person can supply that is "
         "missing exits 4, error.context.code INPUT_REQUIRED, before any server "
-        "is touched. "
+        "is touched. A stack that declares alerting.bridge also gets each "
+        "secret its applications' receivers name; a stored GitHub token that "
+        "is not fine-grained exits PRECONDITION, error.context.code "
+        "github_token_not_fine_grained, before any server is touched. "
         "Without --yes it shows the plan"
     ),
     danger_level="mutating",
@@ -6256,7 +6260,11 @@ def logging_deploy_command(
                     for server, report in read_reports(Path(reports), servers).items()
                 }
             volume_plan = plan_volumes(servers, facts)
-        files = secret_files(servers, store) + channel_token_files(inventory, store)
+        files = (
+            secret_files(servers, store)
+            + channel_token_files(inventory, store)
+            + receiver_credential_files(inventory, store)
+        )
         outcomes: list[CertificateOutcome] = []
         ca_created = False
         requests = certificate_requests(servers)
@@ -6292,8 +6300,10 @@ def logging_deploy_command(
                 "missing": [str(item["name"]) for item in error.missing],
             },
             suggestion=(
-                "a person runs `cloudfall secrets input <name> --owner <stack>` "
-                "for each missing secret"
+                "a person runs `cloudfall secrets input <name> --owner <owner>` "
+                "for each missing secret; the owner is the stack, or the "
+                "channel or application a name written `<name> of <owner>` ends "
+                "with"
             ),
         ) from error
     except VolumeRefusedError as error:

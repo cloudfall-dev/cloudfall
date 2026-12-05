@@ -41,9 +41,11 @@ from cloudfall.clickhouse import supported_series as clickhouse_series
 from cloudfall.clickhouse import supported_series_text as clickhouse_series_text
 from cloudfall.domain import (
     HOST_DOWN_RULE_ID,
+    OPERATOR_ROUTE_ID,
     AlertRuleSource,
     ConnectionAddress,
     DomainRoutePath,
+    HttpsWebhookUrl,
     IpAddress,
     IpNetworkCidr,
     OpenSshPublicKey,
@@ -660,6 +662,8 @@ class StateValidator:
         _validate_application_telemetries(documents, index)
         # After them too, so a stack's own faults are named first (S-030)
         _validate_application_receivers(documents, index)
+        _validate_reserved_application_ids(documents)
+        _validate_receiver_webhook_urls(documents)
         _validate_reserved_alert_rule_ids(documents, index)
         _validate_logging_uniqueness(documents)
         _validate_service_uniqueness(documents)
@@ -1049,6 +1053,73 @@ def _declares_alerting_block(stack_spec: Mapping[str, object], block: str) -> bo
     """Return whether a ``LoggingStack`` declares ``alerting.<block>``."""
     alerting = stack_spec.get("alerting")
     return isinstance(alerting, dict) and alerting.get(block) is not None
+
+
+def _validate_reserved_application_ids(
+    documents: Sequence[ResourceDocument],
+) -> None:
+    """Refuse an ``Application`` with receivers that takes the operator's route.
+
+    S-030: Alertmanager posts an application's alerts to the bridge's
+    ``/v1/notify/<application>``, and ``/v1/notify/operator`` is the
+    operator's wake, so the bridge refuses to start with an application of
+    that id. An application without receivers has no route and may keep it.
+    """
+    for document in documents:
+        if (
+            document.key.kind is not ResourceKind.APPLICATION
+            or document.key.resource_id != OPERATOR_ROUTE_ID
+        ):
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        if spec.get("alerting") is None:
+            continue
+        issue = ValidationIssue(
+            code="application_receivers_id_reserved",
+            message=(
+                f"Application/{OPERATOR_ROUTE_ID} declares receivers, and its "
+                f"id is the name of the bridge's route for the operator's wake "
+                f"(/v1/notify/{OPERATOR_ROUTE_ID}); give the application "
+                "another id"
+            ),
+            source=document.source,
+            field_path=("metadata", "id"),
+        )
+        raise ConfigValidationError(issue)
+
+
+def _validate_receiver_webhook_urls(documents: Sequence[ResourceDocument]) -> None:
+    """Refuse a webhook ``url`` the receivers bridge would refuse when it starts.
+
+    S-030: the bridge reads every application's receivers at its start and
+    refuses the whole configuration for one URL it does not accept, so one
+    application's declaration would stop it for all. ``HttpsWebhookUrl``
+    holds a URL to what the bridge accepts; its refusal is named here, at
+    validation, and not by the first deploy.
+    """
+    for document in documents:
+        if document.key.kind is not ResourceKind.APPLICATION:
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        if spec.get("alerting") is None:
+            continue
+        alerting = _required_mapping(spec, "alerting", document.source)
+        for position, receiver in enumerate(
+            _receiver_entries(alerting, document.source)
+        ):
+            webhook = receiver.get("webhook")
+            if not isinstance(webhook, dict):
+                continue
+            try:
+                HttpsWebhookUrl.from_boundary(webhook.get("url"))
+            except (TypeError, ValueError) as error:
+                issue = ValidationIssue(
+                    code="application_receiver_url_invalid",
+                    message=str(error),
+                    source=document.source,
+                    field_path=(*_RECEIVERS_PATH, position, "webhook", "url"),
+                )
+                raise ConfigValidationError(issue) from error
 
 
 def _validate_reserved_alert_rule_ids(

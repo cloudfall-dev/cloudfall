@@ -5,6 +5,11 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, cast
 
+from cloudfall.application_receivers import (
+    RECEIVERS_VARIABLE,
+    declared_bridge,
+    receivers_variable,
+)
 from cloudfall.elasticsearch_cluster import (
     transport_for_server,
     transport_rules_for_server,
@@ -185,6 +190,7 @@ def _host_variables(inventory: PlatformInventory) -> dict[str, object]:
             ),
             **_host_telemetry(server, inventory),
             **_host_alert_channels(server, inventory),
+            **_host_receivers(server, inventory),
             **(
                 {"cloudfall_alert_channel": channel.value}
                 if (channel := baselines_by_id[server.baseline_id].alert_channel)
@@ -382,6 +388,25 @@ def _host_alert_channels(
         if receiver.channel is not None
     ]
     return {"cloudfall_logging_alert_channels": found} if found else {}
+
+
+def _host_receivers(
+    server: ServerInventory, inventory: PlatformInventory
+) -> dict[str, object]:
+    """Return what the receivers bridge on this backend is given (S-030).
+
+    Only for a stack that declares ``alerting.bridge``, so a backend without
+    one renders as before: the bridge's configuration, the name and file of
+    each credential, and Alertmanager's route per application. No secret
+    value: a credential is a name and a path.
+    """
+    for stack in inventory.logging_stacks:
+        if (
+            stack.backend.server_id == server.resource_id
+            and declared_bridge(stack) is not None
+        ):
+            return {RECEIVERS_VARIABLE: receivers_variable(inventory, stack)}
+    return {}
 
 
 def _host_infrastructure(server: ServerInventory) -> dict[str, object]:

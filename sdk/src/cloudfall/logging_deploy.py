@@ -12,6 +12,12 @@ a private temp dir and ``logging.yml`` copies them to the host paths the
 stack declares. A secret file already on a host is kept; a certificate is
 replaced only when it was just signed. The staged files are removed when the
 run ends, whether it passed or failed.
+
+A stack that declares ``alerting.bridge`` is also given each secret its
+applications' receivers name (S-030), staged the same way for the bridge's
+unit. One that is not stored stops the run with the other missing inputs, and
+a stored GitHub token that is not fine-grained stops it too, both before
+anything is generated or any server is touched.
 """
 
 from __future__ import annotations
@@ -26,6 +32,11 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from cloudfall.application_receivers import (
+    BRIDGE_GROUP,
+    FINE_GRAINED_TOKEN_PREFIX,
+    receiver_credentials,
+)
 from cloudfall.domain import ResourceKind
 from cloudfall.pki import CertificateState
 from cloudfall.requirements import (
@@ -63,6 +74,7 @@ PLAYBOOK = "logging.yml"
 REQUESTS_PLAYBOOK = "logging-requests.yml"
 ERROR_STACK_UNDECLARED = "logging_stack_undeclared"
 ERROR_REQUEST_MISSING = "logging_certificate_request_missing"
+ERROR_TOKEN_NOT_FINE_GRAINED = "github_token_not_fine_grained"  # noqa: S105 - a code
 _STAGED_MODE = 0o600
 _PRIVATE_MODE = "0600"
 _PUBLIC_MODE = "0644"
@@ -73,6 +85,8 @@ class DeliveryRole(StrEnum):
 
     BACKEND = "backend"
     COLLECTOR = "collector"
+    RECEIVERS = "receivers"
+    """The backend role's bridge tasks, which restart the unit on a change (S-030)."""
 
 
 class LoggingDeployError(RuntimeError):
@@ -189,12 +203,15 @@ def preview_logging_deploy(
     """Return the plan: the stack, its servers, and each requirement's state.
 
     ``channels`` says whether each receiver channel's token is stored, never
-    its value; an unstored one is in ``missing`` as the deploy names it.
+    its value; an unstored one is in ``missing`` as the deploy names it, and
+    so is an unstored secret of an application's receiver. The plan reads key
+    names only, so it does not look at a stored token's prefix.
     """
     stack = declared_stack(inventory)
     servers = stack_requirements(inventory, stack)
     answered = requirement_states(servers, store)
     receivers = channel_receivers(inventory)
+    bridged = bool(receiver_credentials(inventory, stack))
     to_generate = [
         spec.name.value
         for spec in _secrets(servers)
@@ -213,6 +230,11 @@ def preview_logging_deploy(
         "certificate, sign the missing and due ones with the project CA, and "
         "copy them with the CA"
     )
+    if bridged:
+        effect += (
+            "; copy each secret the applications' receivers name to the "
+            "receivers bridge, replacing a file already there"
+        )
     return {
         "status": "plan",
         "action": "logging-deploy",
@@ -222,7 +244,8 @@ def preview_logging_deploy(
             {"channel": channel.value, "tokenStored": store.holds(spec.reference)}
             for channel, spec in receivers
         ],
-        "missing": missing_inputs(answered, receivers, store),
+        "missing": missing_inputs(answered, receivers, store)
+        + missing_receiver_secrets(inventory, store),
         "wouldRun": effect,
     }
 
@@ -245,17 +268,20 @@ def prepare_secrets(
     """Meet the secret requirements the controller can meet, before any server.
 
     Raises ``InputMissingError`` naming every input only a person can supply
-    that is not stored, a stack secret or a receiver channel's token: the
-    same list as the plan's ``missing``. Nothing is generated then, so a
-    refused run changes nothing.
+    that is not stored, a stack secret, a receiver channel's token or a
+    secret an application's receiver names: the same list as the plan's
+    ``missing``. Raises ``LoggingDeployError`` for a stored GitHub token that
+    is not fine-grained. Nothing is generated in either case, so a refused
+    run changes nothing.
     """
     stack = declared_stack(inventory)
     servers = stack_requirements(inventory, stack)
     missing = missing_inputs(
         requirement_states(servers, store), channel_receivers(inventory), store
-    )
+    ) + missing_receiver_secrets(inventory, store)
     if missing:
         raise InputMissingError(tuple(missing))
+    require_fine_grained_tokens(inventory, store)
     generated = tuple(
         store.generate(spec.reference)
         for spec in _secrets(servers)
@@ -358,6 +384,72 @@ def channel_token_files(
             group="prometheus",
         )
         for channel, spec in receivers
+    ]
+
+
+def missing_receiver_secrets(
+    inventory: PlatformInventory, store: SecretStore
+) -> list[dict[str, object]]:
+    """Name each secret of an application's receiver that is not in the store.
+
+    Named ``<secret> of <application>``, the two words of
+    ``cloudfall secrets input <secret> --owner <application>``.
+    """
+    stack = declared_stack(inventory)
+    return [
+        {"name": f"{credential.secret.value} of {credential.application.value}"}
+        for credential in receiver_credentials(inventory, stack)
+        if not store.holds(credential.reference(stack.environment))
+    ]
+
+
+def require_fine_grained_tokens(
+    inventory: PlatformInventory, store: SecretStore
+) -> None:
+    """Refuse a stored ``tokenSecret`` that is not a fine-grained GitHub token.
+
+    A classic token reaches every repository its owner can, and nothing
+    narrows it (S-030, The token). The error names the secret and its
+    application, never the value or any part of it.
+    """
+    stack = declared_stack(inventory)
+    for credential in receiver_credentials(inventory, stack):
+        if not credential.is_token:
+            continue
+        value = store.value(credential.reference(stack.environment))
+        if not value.startswith(FINE_GRAINED_TOKEN_PREFIX):
+            message = (
+                f"the stored {credential.secret.value} of application "
+                f"{credential.application.value} is not a fine-grained GitHub "
+                f"token: it does not start with {FINE_GRAINED_TOKEN_PREFIX}. "
+                "Store a fine-grained personal access token limited to the "
+                "declared repository, with Issues read and write as its only "
+                "repository permission"
+            )
+            raise LoggingDeployError(ERROR_TOKEN_NOT_FINE_GRAINED, message)
+
+
+def receiver_credential_files(
+    inventory: PlatformInventory, store: SecretStore
+) -> list[StagedFile]:
+    """Stage each secret the applications' receivers name for the bridge's unit.
+
+    The store is the source of truth, so a file already on the backend is
+    replaced, and the role restarts the unit when one changed.
+    """
+    stack = declared_stack(inventory)
+    return [
+        StagedFile(
+            stack.backend.server_id,
+            DeliveryRole.RECEIVERS,
+            f"application-receiver-{credential.name}",
+            credential.path.value,
+            store.value(credential.reference(stack.environment)),
+            "0640",
+            force=True,
+            group=BRIDGE_GROUP,
+        )
+        for credential in receiver_credentials(inventory, stack)
     ]
 
 
