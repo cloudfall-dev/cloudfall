@@ -35,10 +35,11 @@ from examples_project import copy_examples
 from host_down_project import (
     HOST_DOWN_DEFAULT,
     collect_h1_only,
+    host_down_block,
     host_down_project,
     without_host_down,
 )
-from receivers_project import inventory_of, receivers_project
+from receivers_project import inventory_of, receivers_project, replace_in
 
 ROLE = (
     Path(__file__).parents[2]
@@ -213,7 +214,9 @@ def test_s030_16_the_rule_file_has_cloudfall_host_down_over_the_collectors(
                 "alert": "cloudfall_host_down",
                 # One series per failed server, carrying ``server`` alone
                 "expr": _expression("h1|h2", 300),
-                "for": "0s",
+                # One evaluation of the stack's Prometheus: the examples
+                # collect, and so evaluate, every 60 seconds
+                "for": "60s",
                 # No ``application``: the alert is no application's
                 "labels": HOST_DOWN_LABELS,
                 "annotations": {
@@ -225,6 +228,39 @@ def test_s030_16_the_rule_file_has_cloudfall_host_down_over_the_collectors(
             }
         ],
     }
+
+
+@pytest.mark.parametrize(
+    ("interval", "after_seconds"), [(10, 60), (30, 300), (60, 120), (300, 600)]
+)
+def test_s030_16_the_rule_waits_one_evaluation_of_the_stacks_prometheus(
+    tmp_path: Path, interval: int, after_seconds: int
+) -> None:
+    """Prometheus away for longer than ``afterSeconds`` finds every server silent.
+
+    Its first evaluation after it starts may come before the collectors
+    sent what they held. The rule's ``for:`` is the interval the rendered
+    Prometheus configuration evaluates at, so one such evaluation fires
+    nothing, whatever interval the stack declares.
+    """
+    project = host_down_project(
+        tmp_path / "project", host_down=host_down_block(after_seconds)
+    )
+    replace_in(
+        project / "logging-stacks" / "operations.yaml",
+        "    collection:\n      intervalSeconds: 60\n",
+        f"    collection:\n      intervalSeconds: {interval}\n",
+    )
+
+    groups = _yaml(RULES, project)["groups"]
+    (rule,) = groups[1]["rules"]
+    prometheus = _yaml("prometheus.yaml.j2", project)
+
+    assert rule["for"] == f"{interval}s"
+    assert rule["for"] == prometheus["global"]["evaluation_interval"]
+    # Neither group sets an interval of its own, so both evaluate at that one
+    assert all("interval" not in group for group in groups)
+    assert rule["expr"] == _expression("h1|h2", after_seconds)
 
 
 def test_s030_16_a_server_out_of_the_collectors_is_in_neither_file(
@@ -504,32 +540,69 @@ def test_s030_16_the_checked_files_are_what_the_templates_render(
     assert rules == _render(RULES, _context(bridged))
 
 
-def test_s030_16_the_promtool_test_names_the_three_cases() -> None:
+def test_s030_16_the_promtool_test_names_its_cases() -> None:
     tests = yaml.safe_load(
         (GOLDEN / "host-down.promtool.yaml").read_text(encoding="utf-8")
     )
+    rules = yaml.safe_load(
+        (GOLDEN / "cloudfall-rules.yaml").read_text(encoding="utf-8")
+    )
 
     assert tests["rule_files"] == ["cloudfall-rules.yaml"]
+    # It evaluates as the stack's Prometheus does, and the rule waits that long
+    assert tests["evaluation_interval"] == "1m"
+    assert rules["groups"][1]["rules"][0]["for"] == "60s"
     assert [item["name"] for item in tests["tests"]] == [
         "a server that reported and went silent",
         "a server whose series ended with a stale marker",
+        "a gap in every server's reports shorter than afterSeconds and the wait",
+        "a gap in every server's reports longer than afterSeconds and the wait",
         "a server that never reported",
         "a server still reporting",
         "servers outside the stack's collectors",
     ]
-    fired = [
-        expected["exp_labels"]
-        for item in tests["tests"]
-        for check in item["alert_rule_test"]
-        for expected in check.get("exp_alerts", [])
-    ]
+    by_name = {item["name"]: item for item in tests["tests"]}
+    fired = {
+        name: [
+            expected["exp_labels"]
+            for check in item["alert_rule_test"]
+            for expected in check.get("exp_alerts", [])
+        ]
+        for name, item in by_name.items()
+    }
     # Wherever it fires, it carries exactly the rule's labels and the server
-    assert fired
-    assert all(labels == {**HOST_DOWN_LABELS, "server": "h2"} for labels in fired)
+    assert all(
+        labels == {**HOST_DOWN_LABELS, "server": labels["server"]}
+        and labels["server"] in {"h1", "h2"}
+        for expected in fired.values()
+        for labels in expected
+    )
+    assert [name for name, expected in fired.items() if expected] == [
+        "a server that reported and went silent",
+        "a server whose series ended with a stale marker",
+        "a gap in every server's reports longer than afterSeconds and the wait",
+    ]
+    # The shorter gap reaches the evaluation that finds both servers silent
+    # (two pending alerts) and fires at none
+    shorter = by_name[
+        "a gap in every server's reports shorter than afterSeconds and the wait"
+    ]
+    assert [check["eval_time"] for check in shorter["alert_rule_test"]] == [
+        "14m",
+        "15m",
+        "16m",
+        "17m",
+        "30m",
+    ]
+    pending, after = shorter["promql_expr_test"]
+    assert 'alertstate="pending"' in pending["expr"]
+    assert pending["eval_time"] == "15m"
+    assert [sample["value"] for sample in pending["exp_samples"]] == [2]
+    assert "exp_samples" not in after
 
 
 @requires_promtool
-def test_s030_16_promtool_passes_the_three_cases_on_the_rendered_rule(
+def test_s030_16_promtool_passes_its_cases_on_the_rendered_rule(
     host_down: Path, tmp_path: Path
 ) -> None:
     promtool = shutil.which("promtool")

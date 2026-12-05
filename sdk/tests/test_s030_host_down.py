@@ -346,7 +346,11 @@ def test_a_host_down_delay_under_two_collection_intervals_is_refused(
     after_seconds: int | None,
     smallest: int,
 ) -> None:
-    """A server still reporting would fire the host alert and be silenced."""
+    """The window would not hold two reports of a server that still reports.
+
+    Under one interval it is empty between two reports; under two, a late
+    or lost report empties it, and the rule's wait covers one evaluation.
+    """
     project = _delayed(tmp_path, interval=interval, after_seconds=after_seconds)
     stated = "120 (the default)" if after_seconds is None else str(after_seconds)
 
@@ -359,6 +363,7 @@ def test_a_host_down_delay_under_two_collection_intervals_is_refused(
     # It names both values and the smallest delay that passes
     assert f"afterSeconds is {stated}, under twice" in error["message"]
     assert f"intervalSeconds ({interval})" in error["message"]
+    assert "would not hold two reports of a server" in error["message"]
     assert f"set afterSeconds to {smallest} or more" in error["message"]
 
 

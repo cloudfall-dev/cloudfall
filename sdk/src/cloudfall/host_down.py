@@ -75,6 +75,11 @@ class HostDownRule:
         (Prometheus' staleness), and is in a range only while a sample is.
         A server outside ``servers``, or one that never reported, is in
         neither side.
+
+        The expression holds for every server at once when Prometheus was
+        away itself for longer than ``afterSeconds`` and evaluates before
+        the collectors sent what they held. The role's rule therefore waits
+        one evaluation more (its ``for:``) before it fires.
         """
         watched = (
             f"{HOST_METRIC}{{"

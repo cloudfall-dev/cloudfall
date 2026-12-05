@@ -5008,14 +5008,18 @@ _HOST_DOWN_INTERVALS = 2
 def _validate_logging_host_down_delay(
     spec: Mapping[str, object], source: SourceLocation
 ) -> None:
-    """Refuse a host alert that would fire for a server still reporting (S-030).
+    """Refuse a host alert whose window does not span two reports (S-030).
 
-    ``cloudfall_host_down`` fires for a collector server with no host metric
-    in the last ``afterSeconds``, and a collector sends one every
-    ``metrics.collection.intervalSeconds``. A delay under two intervals
-    leaves a healthy server with no sample in that window between two
-    reports, so its host alert would fire and silence its other alerts.
-    The delay is the declared one, or the default when none is declared.
+    ``cloudfall_host_down`` looks for a host metric of a collector server in
+    the last ``afterSeconds``, and a collector sends one every
+    ``metrics.collection.intervalSeconds``. A window under one interval is
+    empty between two reports of a healthy server, whose host alert would
+    then fire and silence its other alerts. A window of one to two
+    intervals holds a single report, so a report that comes late or is lost
+    empties it; the rule's wait of one evaluation covers one such
+    evaluation and no more. Two intervals keep a second report in the
+    window. The delay is the declared one, or the default when none is
+    declared.
     """
     if not _declares_alerting_block(spec, "hostDown"):
         return
@@ -5051,10 +5055,10 @@ def _validate_logging_host_down_delay(
             message=(
                 f"alerting.hostDown afterSeconds is {after_seconds}"
                 f"{' (the default)' if declared is None else ''}, under twice "
-                f"metrics.collection.intervalSeconds ({interval}): a server "
-                "that still reports would have no host metric in that window "
-                "and fire the host alert; set afterSeconds to "
-                f"{smallest} or more"
+                f"metrics.collection.intervalSeconds ({interval}): the host "
+                "alert's window would not hold two reports of a server that "
+                "still reports, so late or lost reports could fire it; set "
+                f"afterSeconds to {smallest} or more"
             ),
             source=source,
             field_path=field_path,
