@@ -41,6 +41,7 @@ from cloudfall.clickhouse import supported_series as clickhouse_series
 from cloudfall.clickhouse import supported_series_text as clickhouse_series_text
 from cloudfall.domain import (
     HOST_DOWN_RULE_ID,
+    OPERATOR_ROUTE_ID,
     AlertRuleSource,
     ConnectionAddress,
     DomainRoutePath,
@@ -660,6 +661,7 @@ class StateValidator:
         _validate_application_telemetries(documents, index)
         # After them too, so a stack's own faults are named first (S-030)
         _validate_application_receivers(documents, index)
+        _validate_reserved_application_ids(documents)
         _validate_reserved_alert_rule_ids(documents, index)
         _validate_logging_uniqueness(documents)
         _validate_service_uniqueness(documents)
@@ -1049,6 +1051,39 @@ def _declares_alerting_block(stack_spec: Mapping[str, object], block: str) -> bo
     """Return whether a ``LoggingStack`` declares ``alerting.<block>``."""
     alerting = stack_spec.get("alerting")
     return isinstance(alerting, dict) and alerting.get(block) is not None
+
+
+def _validate_reserved_application_ids(
+    documents: Sequence[ResourceDocument],
+) -> None:
+    """Refuse an ``Application`` with receivers that takes the operator's route.
+
+    S-030: Alertmanager posts an application's alerts to the bridge's
+    ``/v1/notify/<application>``, and ``/v1/notify/operator`` is the
+    operator's wake, so the bridge refuses to start with an application of
+    that id. An application without receivers has no route and may keep it.
+    """
+    for document in documents:
+        if (
+            document.key.kind is not ResourceKind.APPLICATION
+            or document.key.resource_id != OPERATOR_ROUTE_ID
+        ):
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        if spec.get("alerting") is None:
+            continue
+        issue = ValidationIssue(
+            code="application_receivers_id_reserved",
+            message=(
+                f"Application/{OPERATOR_ROUTE_ID} declares receivers, and its "
+                f"id is the name of the bridge's route for the operator's wake "
+                f"(/v1/notify/{OPERATOR_ROUTE_ID}); give the application "
+                "another id"
+            ),
+            source=document.source,
+            field_path=("metadata", "id"),
+        )
+        raise ConfigValidationError(issue)
 
 
 def _validate_reserved_alert_rule_ids(

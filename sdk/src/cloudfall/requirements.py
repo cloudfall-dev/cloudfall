@@ -19,6 +19,7 @@ from enum import StrEnum
 from ipaddress import ip_address
 from typing import TYPE_CHECKING
 
+from cloudfall.application_receivers import receiver_credentials
 from cloudfall.domain import (
     AbsolutePath,
     BlockDevicePath,
@@ -81,6 +82,8 @@ _REQUIREMENT_NAME_MAX_LENGTH = 127
 @dataclass(frozen=True, slots=True)
 class RequirementName:
     """The name of a requirement, unique per type on one server.
+
+    A secret's name is unique per owner: its owner names it.
 
     It is often derived from a resource id with a prefix (the SMTP password
     of receiver ``ops`` is ``smtp-password-ops``), so it allows more than the
@@ -385,10 +388,17 @@ class ServerRequirements:
     requirements: tuple[Requirement, ...]
 
     def __post_init__(self) -> None:
-        """Reject two requirements of one type and name on one server."""
-        seen: set[tuple[RequirementType, str]] = set()
+        """Reject two requirements of one type and name on one server.
+
+        A secret is named by the resource that owns it, and two applications
+        may each name a ``github-issues-token`` (S-030), so a secret's name
+        is unique per owner; every other type's is unique on the server.
+        """
+        seen: set[tuple[RequirementType, str, RequirementOwner | None]] = set()
         for requirement in self.requirements:
-            key = (requirement.spec.requirement_type, requirement.spec.name.value)
+            spec = requirement.spec
+            owner = requirement.owner if isinstance(spec, SecretRequirement) else None
+            key = (spec.requirement_type, spec.name.value, owner)
             if key in seen:
                 message = (
                     f"duplicate {key[0].value} requirement {key[1]!r} "
@@ -424,7 +434,10 @@ def requirements_of(inventory: PlatformInventory) -> tuple[ServerRequirements, .
             stack, servers, baseline
         ):
             by_server.setdefault(server_id.value, []).append(requirement)
-    for server_id, requirement in _alert_channel_requirements(inventory):
+    for server_id, requirement in (
+        *_alert_channel_requirements(inventory),
+        *_application_receiver_requirements(inventory),
+    ):
         held = by_server.setdefault(server_id.value, [])
         if requirement not in held:
             held.append(requirement)
@@ -966,6 +979,33 @@ def _alert_channel_requirements(
             if receiver.channel is not None:
                 place(stack.backend.server_id, receiver.channel)
     return placed
+
+
+def _application_receiver_requirements(
+    inventory: PlatformInventory,
+) -> list[tuple[ResourceId, Requirement]]:
+    """Place each receiver's secret on the backend of a stack with a bridge (S-030).
+
+    Each ``tokenSecret`` and ``signingSecret`` an application names is a
+    secret of the logging backend that only a person can supply, owned by the
+    application and kept in the stack's environment.
+    """
+    return [
+        (
+            stack.backend.server_id,
+            Requirement(
+                RequirementOwner(ResourceKind.APPLICATION, credential.application),
+                SecretRequirement(
+                    RequirementName(credential.secret.value),
+                    SecretSource.INPUT,
+                    credential.path,
+                    credential.reference(stack.environment),
+                ),
+            ),
+        )
+        for stack in inventory.logging_stacks
+        for credential in receiver_credentials(inventory, stack)
+    ]
 
 
 def _logging_stack_requirements(

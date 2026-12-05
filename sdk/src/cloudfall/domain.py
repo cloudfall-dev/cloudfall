@@ -1548,6 +1548,9 @@ _HOST_DOWN_AFTER_SECONDS_MAXIMUM = 3600
 _HOST_DOWN_AFTER_SECONDS_DEFAULT = 120
 HOST_DOWN_RULE_ID = ResourceId("host-down")
 """Id of the built-in host alert; no ``AlertRule`` beside it may take it (S-030)"""
+OPERATOR_ROUTE_ID = ResourceId("operator")
+"""The bridge's route of the operator's wake, ``/v1/notify/operator``; no
+application with receivers may take the id, whose route it would be (S-030)"""
 
 
 @dataclass(frozen=True, slots=True)
