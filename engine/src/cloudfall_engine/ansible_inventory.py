@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from cloudfall.inventory import (
         AlertRuleInventory,
         ApplicationInventory,
+        ApplicationLogSource,
         BaselineInventory,
         ComponentInventory,
         DomainInventory,
@@ -182,6 +183,7 @@ def _host_variables(inventory: PlatformInventory) -> dict[str, object]:
                 inventory.logging_stacks,
                 inventory.alert_rules,
             ),
+            **_host_telemetry(server, inventory),
             **_host_alert_channels(server, inventory),
             **(
                 {"cloudfall_alert_channel": channel.value}
@@ -460,6 +462,96 @@ def _host_firewall(
             ],
         }
     }
+
+
+TELEMETRY_VARIABLE = "cloudfall_logging_telemetry"
+"""Host variable with the application telemetry a collector reads (S-029)."""
+
+
+def _host_telemetry(
+    server: ServerInventory, inventory: PlatformInventory
+) -> dict[str, object]:
+    """Return what the collector on ``server`` collects of declared applications.
+
+    ``scrapes`` and ``journals`` hold each declared component deployed on the
+    server, ``files`` each ``json`` file source with an error class field that
+    the server collects. A server with none, or no collector, gets nothing,
+    so it renders as before S-029. A file source is the entry of that id in the
+    server's own stack, the one ``config.alloy.j2`` renders: a file id is unique
+    only within a stack, so another stack's entry of the same id never counts.
+    """
+    collector = next(
+        (
+            stack
+            for stack in inventory.logging_stacks
+            if server.resource_id in stack.collectors.server_ids
+        ),
+        None,
+    )
+    if collector is None:
+        return {}
+    components = {item.resource_id: item for item in inventory.components}
+    collected_files = {
+        source.resource_id: source
+        for source in collector.collectors.files
+        if server.resource_id in source.server_ids
+    }
+    scrapes: list[dict[str, object]] = []
+    journals: list[dict[str, object]] = []
+    files: list[dict[str, object]] = []
+    for application in sorted(
+        inventory.applications, key=lambda item: item.resource_id.value
+    ):
+        telemetry = application.telemetry
+        if telemetry is None:
+            continue
+        here = {
+            component_id
+            for component_id in telemetry.component_ids
+            if server.resource_id in components[component_id].server_ids
+        }
+        scrapes.extend(
+            {"application": application.resource_id.value, **endpoint.as_dict()}
+            for endpoint in telemetry.prometheus
+            if endpoint.component_id in here
+        )
+        journals.extend(
+            _telemetry_journal(application, components[source.component_id], source)
+            for source in telemetry.logs
+            if source.component_id in here
+        )
+        files.extend(
+            {
+                "id": source.file_id.value,
+                "errorClassField": source.error_class_field.value,
+            }
+            for source in telemetry.logs
+            if source.file_id is not None
+            and source.error_class_field is not None
+            and source.file_id in collected_files
+            and collected_files[source.file_id].application_id
+            == application.resource_id
+        )
+    if not (scrapes or journals or files):
+        return {}
+    return {
+        TELEMETRY_VARIABLE: {"scrapes": scrapes, "journals": journals, "files": files}
+    }
+
+
+def _telemetry_journal(
+    application: ApplicationInventory,
+    component: ComponentInventory,
+    source: ApplicationLogSource,
+) -> dict[str, object]:
+    journal: dict[str, object] = {
+        "application": application.resource_id.value,
+        "component": component.resource_id.value,
+        "unit": f"{component.service.name.value}.service",
+    }
+    if source.error_class_field is not None:
+        journal["errorClassField"] = source.error_class_field.value
+    return journal
 
 
 def _host_logging(

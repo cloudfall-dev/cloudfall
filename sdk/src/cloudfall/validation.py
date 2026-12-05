@@ -796,9 +796,43 @@ def _validate_application_telemetry(
             )
     collected = _collected_server_ids(index)
     for component_id, field_path in named.items():
+        _require_component_of_application(
+            document.key.resource_id, component_id, index, document.source, field_path
+        )
         _require_component_collected(
             component_id, collected, index, document.source, field_path
         )
+
+
+def _require_component_of_application(
+    application_id: ResourceId,
+    component_id: ResourceId,
+    index: Mapping[ResourceKey, ResourceDocument],
+    source: SourceLocation,
+    field_path: tuple[str | int, ...],
+) -> None:
+    """Refuse telemetry for a component whose ``spec.application`` is another.
+
+    Another application may list the component in its ``spec.components``, but
+    only the owner's telemetry is collected: a second declaration would render
+    a second scrape of the same endpoint, which Alloy refuses to start with.
+    """
+    component = _require_resource(
+        index, ResourceKind.COMPONENT, component_id, source, field_path
+    )
+    component_spec = _required_mapping(component.content, "spec", component.source)
+    owner_id = _resource_id_value(component_spec, "application", component.source)
+    if owner_id != application_id:
+        issue = ValidationIssue(
+            code="telemetry_component_not_in_application",
+            message=(
+                f"Component/{component_id} belongs to Application/{owner_id}, "
+                "so only that application declares its telemetry"
+            ),
+            source=source,
+            field_path=field_path,
+        )
+        raise ConfigValidationError(issue)
 
 
 def _telemetry_entries(

@@ -146,6 +146,26 @@ def test_s029_2_a_log_component_outside_the_application_is_refused(
     )
 
 
+def test_s029_2_a_component_of_another_application_is_refused(
+    tmp_path: Path,
+) -> None:
+    # billing lists crm's component too: its telemetry would make the collector
+    # render a second scrape of crm-backend, which Alloy refuses to start with
+    project = _project(tmp_path)
+    billing = APPLICATION.replace("id: crm\n", "id: billing\n").replace(
+        "linuxUser: crm\n", "linuxUser: billing\n"
+    )
+    metrics_only = TELEMETRY.split("    logs:\n", maxsplit=1)[0]
+    (project / "applications" / "billing.yaml").write_text(
+        billing + metrics_only, encoding="utf-8"
+    )
+
+    with pytest.raises(ConfigValidationError) as error:
+        validate_config(project, SCHEMAS)
+    assert error.value.issue.code == "telemetry_component_not_in_application"
+    assert "Application/crm" in error.value.issue.message
+
+
 @pytest.mark.parametrize(
     "telemetry",
     [
