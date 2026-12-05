@@ -3,8 +3,9 @@
 ``Bridge`` runs ``cloudfall-receivers.py`` as the unit will: its own
 process, a configuration file, a state directory and a credentials
 directory, with its stderr kept as the journal. ``GithubStandIn`` answers
-the three REST calls the program makes (list open issues by label, open an
-issue, comment on one) from a list of issues a test can read and change, and
+the four REST calls the program makes (list open issues by label, open an
+issue, comment on one, close one) from a list of issues a test can read and
+change, and
 ``WebhookStandIn`` records what a webhook receiver is sent. Each listens on
 a free loopback port, so the program reaches them where a deployed one
 reaches ``api.github.com`` and the product's automation.
@@ -198,6 +199,8 @@ class GithubStandIn(_StandIn):
         self.fail_with: int | None = None
         # Hold each list of issues this long, so two notifications overlap.
         self.list_delay = 0.0
+        # Answer a request to close an issue with this status, and leave it open.
+        self.fail_close_with: int | None = None
 
     def seed(
         self,
@@ -236,14 +239,26 @@ class GithubStandIn(_StandIn):
         segments = parts.path.strip("/").split("/")
         if segments[:1] != ["repos"] or segments[3:4] != ["issues"]:
             return Reply.of(404, {"message": "Not Found"})
-        repository = "/".join(segments[1:3])
-        if request.method == "GET" and len(segments) == 4:
-            time.sleep(self.list_delay)
-            return self._list(repository, urllib.parse.parse_qs(parts.query))
-        if request.method == "POST" and len(segments) == 4:
-            return self._open(repository, request.json())
-        if request.method == "POST" and segments[5:] == ["comments"]:
-            return self._comment(repository, int(segments[4]), request.json())
+        query = urllib.parse.parse_qs(parts.query)
+        return self._issues("/".join(segments[1:3]), segments[4:], query, request)
+
+    def _issues(
+        self,
+        repository: str,
+        named: list[str],
+        query: dict[str, list[str]],
+        request: Recorded,
+    ) -> Reply:
+        match (request.method, named):
+            case ("GET", []):
+                time.sleep(self.list_delay)
+                return self._list(repository, query)
+            case ("POST", []):
+                return self._open(repository, request.json())
+            case ("POST", [number, "comments"]):
+                return self._comment(repository, int(number), request.json())
+            case ("PATCH", [number]):
+                return self._update(repository, int(number), request.json())
         return Reply.of(404, {"message": "Not Found"})
 
     def _list(self, repository: str, query: dict[str, list[str]]) -> Reply:
@@ -281,6 +296,18 @@ class GithubStandIn(_StandIn):
                 if issue.repository == repository and issue.number == number:
                     issue.comments.append(sent["body"])
                     return Reply.of(201, {"id": len(issue.comments)})
+        return Reply.of(404, {"message": "Not Found"})
+
+    def _update(self, repository: str, number: int, sent: dict[str, Any]) -> Reply:
+        if self.fail_close_with is not None:
+            return Reply.of(self.fail_close_with, {"message": "the stand-in fails"})
+        if sent != {"state": "closed"}:
+            return Reply.of(422, {"message": "the stand-in only closes an issue"})
+        with self._lock:
+            for issue in self.issues:
+                if issue.repository == repository and issue.number == number:
+                    issue.state = "closed"
+                    return Reply.of(200, issue.listed())
         return Reply.of(404, {"message": "Not Found"})
 
 
@@ -426,6 +453,11 @@ class Bridge:
     def notify(self, application: str, *alerts: dict[str, Any]) -> Reply:
         """Post alerts as one Alertmanager notification for an application."""
         return self.post(f"/v1/notify/{application}", notification(*alerts))
+
+    def test(self, application: str, receiver: str | None = None) -> Reply:
+        """Ask for a test of an application's receivers, or of the one named."""
+        path = f"/v1/test/{application}"
+        return self.post(path if receiver is None else f"{path}/{receiver}", {})
 
     def post(self, path: str, payload: object) -> Reply:
         """Post a JSON document, or the bytes given."""

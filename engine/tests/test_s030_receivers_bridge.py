@@ -293,8 +293,14 @@ def test_s030_8_alert_that_fires_again_with_another_start_is_new(
 class _LabelDroppingGithub(GithubStandIn):
     """GitHub for an account without triage access: 201, and the label dropped."""
 
+    def __init__(self) -> None:
+        super().__init__()
+        # Until the account is given triage access
+        self.dropping = True
+
     def _open(self, repository: str, sent: dict[str, Any]) -> Reply:
-        return super()._open(repository, {**sent, "labels": []})
+        labels = [] if self.dropping else sent["labels"]
+        return super()._open(repository, {**sent, "labels": labels})
 
 
 def test_s030_8_issue_github_left_unlabelled_is_not_followed_by_another(
@@ -337,7 +343,12 @@ def test_s030_8_unlabelled_issue_stops_the_receiver_and_is_kept_as_written(
         assert webhook.requests[0].json()["issues"] == [{"number": 1, "url": ISSUE_URL}]
 
         assert bridge.get("/v1/status").json()["receivers"] == [
-            {"application": "crm", "id": "incidents", "ready": False},
+            {
+                "application": "crm",
+                "id": "incidents",
+                "ready": False,
+                "reason": "label-not-applied",
+            },
             {"application": "crm", "id": "wake", "ready": True},
         ]
         assert (
@@ -383,28 +394,87 @@ def test_s030_8_unlabelled_issue_stops_the_keys_left_in_its_notification(
         assert len(github.writes()) == 1
 
 
-def test_s030_8_restart_with_the_label_applied_goes_on_and_finds_no_duplicate(
+def test_s030_8_unlabelled_stop_outlives_a_restart_until_a_test_carries_the_label(
     start: Start,
 ) -> None:
+    stopped = {
+        "application": "crm",
+        "id": "incidents",
+        "ready": False,
+        "reason": "label-not-applied",
+    }
     with _LabelDroppingGithub() as github:
         bridge = start(config(github, issues_receiver()))
         first = alert("aa01", **DECLINED)
         assert bridge.notify("crm", first).status == 200
         [issue] = github.issues_of()
+        assert bridge.state()["receivers"]["crm/incidents"]["stopped"] == (
+            "label-not-applied"
+        )
 
-        # Someone labels the issue, and the unit restarts.
-        issue.labels = ["incident"]
+        # The unit restarts with a token that still cannot label: the stop is
+        # remembered, so no second unlabelled issue opens.
         bridge.stop()
         bridge.start()
+        assert bridge.get("/v1/status").json()["receivers"] == [stopped]
+        before = len(github.requests)
+        other = alert("bb02", error_class="CardExpired")
+        assert bridge.notify("crm", other).status == 503
+        assert len(github.requests) == before
+        assert len(github.issues_of()) == 1
 
-        assert bridge.get("/v1/status").json()["receivers"][0]["ready"] is True
+        # A test that still gets no label changes nothing but its own issue.
+        tested = bridge.test("crm").json()["receivers"]
+        assert tested == [
+            {
+                "id": "incidents",
+                "type": "githubIssue",
+                "ok": False,
+                "number": 2,
+                "url": "https://github.com/acme/crm/issues/2",
+                "labelApplied": False,
+                "closed": True,
+                "fault": "label-not-applied",
+            }
+        ]
+        assert bridge.get("/v1/status").json()["receivers"] == [stopped]
+        bridge.stop()
+        bridge.start()
+        assert bridge.get("/v1/status").json()["receivers"] == [stopped]
+
+        # The account gets triage access and someone labels the first issue:
+        # the test that carries the label is what lets the receiver go on.
+        github.dropping = False
+        issue.labels = ["incident"]
+        assert bridge.test("crm").json()["receivers"][0]["ok"] is True
+        assert bridge.get("/v1/status").json()["receivers"] == [
+            {"application": "crm", "id": "incidents", "ready": True}
+        ]
+        assert "stopped" not in bridge.state()["receivers"]["crm/incidents"]
+        assert bridge.journal()[-1] == (
+            "receiver-tested application=crm receiver=incidents"
+            " repository=acme/crm number=3 labelled=true closed=true"
+        )
+        assert (
+            "receiver-ready application=crm receiver=incidents repository=acme/crm"
+        ) in bridge.journal()
+
+        # It goes on where it stopped, and finds no duplicate.
         before = len(github.requests)
         assert bridge.notify("crm", first).status == 200
         assert len(github.requests) == before
         more = alert("aa02", **{**DECLINED, "server": "h2"})
         assert bridge.notify("crm", first, more).status == 200
-        assert len(github.issues_of()) == 1
+        assert [each.state for each in github.issues_of()] == [
+            "open",
+            "closed",
+            "closed",
+        ]
         assert len(issue.comments) == 1
+        # And stays ready across a restart.
+        bridge.stop()
+        bridge.start()
+        assert bridge.get("/v1/status").json()["receivers"][0]["ready"] is True
 
 
 def test_s030_8_label_github_answers_with_reaches_no_journal_line_or_answer(
@@ -860,7 +930,7 @@ def test_s030_13_github_401_marks_the_receiver_not_ready_on_status(
     github.fail_with = 401
     assert bridge.notify("crm", alert(**DECLINED)).status == 503
 
-    refused = [{**ready[0], "ready": False}, ready[1]]
+    refused = [{**ready[0], "ready": False, "reason": "github-refused"}, ready[1]]
     assert bridge.get("/v1/status").json()["receivers"] == refused
     assert _mentions(
         "\n".join(bridge.journal()),
@@ -932,7 +1002,7 @@ def test_s030_13_receiver_without_a_usable_credential_is_not_ready(
     bridge.start()
 
     assert bridge.get("/v1/status").json()["receivers"] == [
-        {"application": "crm", "id": "incidents", "ready": False}
+        {"application": "crm", "id": "incidents", "ready": False, "reason": reason}
     ]
     assert bridge.notify("crm", alert(**DECLINED)).status == 503
     assert github.requests == []
@@ -1042,6 +1112,81 @@ def test_s030_14_webhook_is_called_once_by_the_delivery_that_succeeds(
     [request] = webhook.requests
     assert request.json()["issues"] == [{"number": 1, "url": ISSUE_URL}]
     assert request.headers["x-cloudfall-signature"] == _signature(request.body)
+
+
+class _FailingOnceGithub(GithubStandIn):
+    """GitHub that answers one request to open an issue, the n-th, with 500."""
+
+    def __init__(self, failing: int) -> None:
+        super().__init__()
+        self._failing = failing
+        self._opens = 0
+
+    def _open(self, repository: str, sent: dict[str, Any]) -> Reply:
+        self._opens += 1
+        if self._opens == self._failing:
+            return Reply.of(500, {"message": "the stand-in fails once"})
+        return super()._open(repository, sent)
+
+
+def test_s030_14_webhook_names_the_issues_an_earlier_failed_delivery_wrote(
+    webhook: WebhookStandIn, start: Start
+) -> None:
+    with _FailingOnceGithub(2) as github:
+        bridge = start(config(github, issues_receiver(), webhook_receiver(webhook)))
+        both = (
+            alert("aa01", error_class="CardExpired"),
+            alert("bb02", error_class="PaymentDeclined"),
+        )
+
+        # One issue is written, the other fails: no wake, Alertmanager retries.
+        assert bridge.notify("crm", *both).status == 503
+        assert len(github.issues_of()) == 1
+        assert webhook.requests == []
+
+        # The retry writes only the issue that was left, and names both.
+        assert bridge.notify("crm", *both).status == 200
+        assert [each.title for each in github.issues_of()] == [
+            "[production] crm: error-class CardExpired",
+            "[production] crm: error-class PaymentDeclined",
+        ]
+        [request] = webhook.requests
+        named = [
+            {"number": number, "url": f"https://github.com/acme/crm/issues/{number}"}
+            for number in (1, 2)
+        ]
+        assert request.json()["issues"] == named
+        assert request.headers["x-cloudfall-signature"] == _signature(request.body)
+        # Each key's issue is kept in the state, beside its alerts.
+        keys = bridge.state()["receivers"]["crm/incidents"]["keys"]
+        assert sorted(each["issue"] for each in keys.values()) == [1, 2]
+
+        # A repeat that writes nothing still names them, also after a restart;
+        # an alert no receiver wrote about names none.
+        bridge.stop()
+        bridge.start()
+        before = len(github.requests)
+        assert bridge.notify("crm", both[0]).status == 200
+        assert len(github.requests) == before
+        assert webhook.requests[-1].json()["issues"] == named[:1]
+
+
+def test_s030_14_webhook_names_no_issue_for_an_alert_nobody_wrote_about(
+    github: GithubStandIn, webhook: WebhookStandIn, start: Start
+) -> None:
+    receiver = issues_receiver(issuesPerHour=1)
+    bridge = start(config(github, receiver, webhook_receiver(webhook)))
+    assert bridge.notify("crm", alert("aa01", error_class="CardExpired")).status == 200
+
+    # Held back on the limit: no issue, so the wake names none.
+    held = alert("bb02", error_class="PaymentDeclined")
+    assert bridge.notify("crm", held).status == 200
+
+    assert len(github.issues_of()) == 1
+    assert [each.json()["issues"] for each in webhook.requests] == [
+        [{"number": 1, "url": ISSUE_URL}],
+        [],
+    ]
 
 
 def test_s030_14_webhook_is_not_called_while_another_receiver_is_not_ready(
@@ -1166,6 +1311,510 @@ def test_s030_15_wait_holds_a_request_for_55_seconds_unless_told_otherwise() -> 
 
     assert defaults["--wait-seconds"] == "DEFAULT_WAIT_SECONDS"
     assert constants["DEFAULT_WAIT_SECONDS"] == 55.0
+
+
+# --- S-030-20 --------------------------------------------------------------
+
+TEST_TITLE = "Cloudfall receiver test: crm/incidents"
+TESTED_ISSUE = {
+    "id": "incidents",
+    "type": "githubIssue",
+    "ok": True,
+    "number": 1,
+    "url": ISSUE_URL,
+    "labelApplied": True,
+    "closed": True,
+}
+
+
+def test_s030_20_test_opens_one_labelled_issue_closes_it_and_calls_the_webhook(
+    github: GithubStandIn, webhook: WebhookStandIn, start: Start
+) -> None:
+    bridge = start(config(github, issues_receiver(), webhook_receiver(webhook)))
+
+    answer = bridge.test("crm")
+
+    assert answer.status == 200
+    assert answer.json() == {
+        "application": "crm",
+        "receivers": [
+            TESTED_ISSUE,
+            {"id": "wake", "type": "webhook", "ok": True, "status": 200},
+        ],
+    }
+    [issue] = github.issues_of()
+    assert issue.title == TEST_TITLE
+    assert issue.labels == ["incident"]
+    assert issue.state == "closed"
+    # A fixed body with no marker: no key's issue is ever taken for it.
+    assert issue.body == (
+        "This issue tests a Cloudfall alert receiver. `cloudfall alerts"
+        " test-receiver` opened it and closes it at once; no alert fired.\n"
+    )
+    assert "cloudfall:alert" not in issue.body
+    opened, closed = github.requests
+    assert (opened.method, opened.path) == ("POST", "/repos/acme/crm/issues")
+    assert (closed.method, closed.path) == ("PATCH", "/repos/acme/crm/issues/1")
+    assert closed.json() == {"state": "closed"}
+    # The webhook gets one signed call, built as a notification's, with no alert.
+    [request] = webhook.requests
+    assert (request.method, request.path) == ("POST", "/hooks/cloudfall")
+    assert request.headers["x-cloudfall-signature"] == _signature(request.body)
+    body = request.json()
+    sent_at = dt.datetime.strptime(body.pop("sentAt"), "%Y-%m-%dT%H:%M:%S%z")
+    assert abs(dt.datetime.now(tz=dt.UTC) - sent_at) < dt.timedelta(minutes=1)
+    assert body == {
+        "environment": "production",
+        "application": "crm",
+        "status": "test",
+        "issues": [],
+        "alerts": [],
+    }
+    tested, woken = bridge.journal()[-2:]
+    assert tested == (
+        "receiver-tested application=crm receiver=incidents repository=acme/crm"
+        " number=1 labelled=true closed=true"
+    )
+    assert woken == "webhook-tested application=crm receiver=wake status=200"
+
+
+def test_s030_20_test_issue_is_not_counted_and_writes_no_key(
+    github: GithubStandIn, start: Start
+) -> None:
+    bridge = start(config(github, issues_receiver(issuesPerHour=1)))
+
+    for _ in range(3):
+        assert bridge.test("crm").json()["receivers"][0]["ok"] is True
+
+    # Three test issues within the hour, and the limit of one is untouched.
+    assert bridge.state()["receivers"]["crm/incidents"] == {"opened": [], "keys": {}}
+    assert bridge.notify("crm", alert("aa01", error_class="CardExpired")).status == 200
+    assert [each.title for each in github.issues_of()][3:] == [
+        "[production] crm: error-class CardExpired"
+    ]
+    assert len(bridge.state()["receivers"]["crm/incidents"]["opened"]) == 1
+    # With the limit reached, a test still runs, and still counts for nothing.
+    held = alert("bb02", error_class="PaymentDeclined")
+    assert bridge.notify("crm", held).status == 200
+    assert bridge.test("crm").json()["receivers"][0]["ok"] is True
+    assert len(github.issues_of()) == 5
+    assert len(bridge.state()["receivers"]["crm/incidents"]["opened"]) == 1
+    # A closed test issue is not a key's issue: a firing never comments on one.
+    assert all(each.comments == [] for each in github.issues_of())
+
+
+def test_s030_20_test_of_one_receiver_leaves_the_others_alone(
+    github: GithubStandIn, webhook: WebhookStandIn, start: Start
+) -> None:
+    bridge = start(config(github, issues_receiver(), webhook_receiver(webhook)))
+
+    woken = bridge.test("crm", "wake")
+
+    assert woken.json() == {
+        "application": "crm",
+        "receivers": [{"id": "wake", "type": "webhook", "ok": True, "status": 200}],
+    }
+    assert github.requests == []
+    assert len(webhook.requests) == 1
+
+    assert bridge.test("crm", "incidents").json()["receivers"] == [TESTED_ISSUE]
+    assert len(webhook.requests) == 1
+
+
+def test_s030_20_unknown_application_or_receiver_is_404_and_calls_nothing(
+    github: GithubStandIn, webhook: WebhookStandIn, start: Start
+) -> None:
+    bridge = start(config(github, issues_receiver(), webhook_receiver(webhook)))
+
+    answers = [
+        bridge.test("billing"),
+        bridge.test("operator"),
+        bridge.test(SENTINEL),
+        bridge.test("crm", "unknown"),
+        bridge.test("crm", SENTINEL),
+        bridge.test("crm", ""),
+        bridge.test("crm", "incidents/more"),
+        bridge.test("crm/../crm"),
+    ]
+
+    assert [each.status for each in answers] == [404] * 8
+    assert github.requests == []
+    assert webhook.requests == []
+    for each in answers:
+        assert SENTINEL not in each.body.decode("utf-8")
+    assert bridge.journal()[-1].startswith("listening ")
+
+
+def test_s030_20_request_body_is_ignored_and_nothing_remote_is_repeated(
+    webhook: WebhookStandIn, start: Start
+) -> None:
+    token = f"github_pat_{SENTINEL}_token"
+    with _RelabellingGithub("incident", f"{SENTINEL}-label") as github:
+        configuration = config(github, issues_receiver(), webhook_receiver(webhook))
+        bridge = start(configuration, **{"crm.incidents-token": token})
+
+        answers = [
+            bridge.post("/v1/test/crm", {"title": SENTINEL, "receivers": [SENTINEL]}),
+            bridge.post("/v1/test/crm", f"{{{SENTINEL}".encode()),
+        ]
+
+        assert [each.status for each in answers] == [200, 200]
+        assert [each.json()["receivers"][0]["ok"] for each in answers] == [True, True]
+        # The URL is built from the declared repository, not GitHub's html_url.
+        assert answers[0].json()["receivers"][0]["url"] == ISSUE_URL
+        assert len(github.requests) == 4
+        for request in github.requests:
+            assert request.headers["authorization"] == f"Bearer {token}"
+            assert SENTINEL not in request.text.replace(f"Bearer {token}", "")
+        for text in (
+            *(each.body.decode("utf-8") for each in answers),
+            *(each.text for each in webhook.requests),
+            *bridge.journal(),
+            json.dumps(bridge.state()),
+            " ".join(bridge.argv),
+        ):
+            assert SENTINEL not in text
+            assert "stand-in.invalid" not in text
+
+
+def test_s030_20_github_error_is_reported_for_its_receiver_alone(
+    github: GithubStandIn, webhook: WebhookStandIn, start: Start
+) -> None:
+    bridge = start(config(github, issues_receiver(), webhook_receiver(webhook)))
+    github.fail_with = 500
+
+    answer = bridge.test("crm")
+
+    # The route ran, so it answers 200; the fault is the receiver's.
+    assert answer.status == 200
+    assert answer.json()["receivers"] == [
+        {
+            "id": "incidents",
+            "type": "githubIssue",
+            "ok": False,
+            "fault": "github-error",
+            "githubStatus": "500",
+        },
+        {"id": "wake", "type": "webhook", "ok": True, "status": 200},
+    ]
+    assert github.issues_of() == []
+    assert (
+        "github-error application=crm receiver=incidents repository=acme/crm"
+        " operation=open-issue status=500"
+    ) in bridge.journal()
+    # A 500 stops nothing.
+    assert bridge.get("/v1/status").json()["receivers"][0]["ready"] is True
+
+
+def test_s030_20_issue_that_cannot_be_closed_is_reported_with_what_was_opened(
+    github: GithubStandIn, start: Start
+) -> None:
+    bridge = start(config(github, issues_receiver()))
+    github.fail_close_with = 500
+
+    answer = bridge.test("crm")
+
+    assert answer.json()["receivers"] == [
+        {
+            **TESTED_ISSUE,
+            "ok": False,
+            "closed": False,
+            "githubStatus": "500",
+            "fault": "issue-not-closed",
+        }
+    ]
+    assert github.issues_of()[0].state == "open"
+    failed, tested = bridge.journal()[-2:]
+    assert failed == (
+        "github-error application=crm receiver=incidents repository=acme/crm"
+        " operation=close-issue status=500"
+    )
+    assert tested == (
+        "receiver-tested application=crm receiver=incidents repository=acme/crm"
+        " number=1 labelled=true closed=false"
+    )
+    # The label was applied, so the receiver is not stopped.
+    assert bridge.get("/v1/status").json()["receivers"][0]["ready"] is True
+
+
+class _NeverClosingGithub(GithubStandIn):
+    """GitHub that answers a request to close an issue 200, and leaves it open."""
+
+    def _update(self, repository: str, number: int, sent: dict[str, Any]) -> Reply:  # noqa: ARG002
+        [issue] = [each for each in self.issues_of(repository) if each.number == number]
+        return Reply.of(200, issue.listed())
+
+
+def test_s030_20_issue_github_answers_as_still_open_is_not_reported_closed(
+    start: Start,
+) -> None:
+    with _NeverClosingGithub() as github:
+        bridge = start(config(github, issues_receiver()))
+
+        [tested] = bridge.test("crm").json()["receivers"]
+
+        assert (tested["ok"], tested["closed"]) == (False, False)
+        assert tested["fault"] == "issue-not-closed"
+        assert "githubStatus" not in tested
+
+
+def test_s030_20_test_issue_without_the_label_fails_and_stops_the_receiver(
+    start: Start,
+) -> None:
+    with _LabelDroppingGithub() as github:
+        bridge = start(config(github, issues_receiver()))
+
+        answer = bridge.test("crm")
+
+        assert answer.json()["receivers"] == [
+            {
+                **TESTED_ISSUE,
+                "ok": False,
+                "labelApplied": False,
+                "fault": "label-not-applied",
+            }
+        ]
+        # A notification would open an issue the list by label never finds.
+        assert bridge.get("/v1/status").json()["receivers"][0]["reason"] == (
+            "label-not-applied"
+        )
+        before = len(github.requests)
+        assert bridge.notify("crm", alert(**DECLINED)).status == 503
+        assert len(github.requests) == before
+
+
+@pytest.mark.parametrize(
+    ("status", "tested"),
+    [
+        (204, {"ok": True, "status": 204}),
+        (500, {"ok": False, "status": 500, "fault": "webhook-not-2xx"}),
+        # A redirect is not followed: its own status is the answer.
+        (302, {"ok": False, "status": 302, "fault": "webhook-not-2xx"}),
+    ],
+)
+def test_s030_20_webhook_is_tried_once_and_its_status_reported(
+    github: GithubStandIn,
+    webhook: WebhookStandIn,
+    start: Start,
+    status: int,
+    tested: dict[str, Any],
+) -> None:
+    bridge = start(config(github, webhook_receiver(webhook)))
+    webhook.status = status
+
+    answer = bridge.test("crm")
+
+    assert answer.status == 200
+    assert answer.json()["receivers"] == [{"id": "wake", "type": "webhook", **tested}]
+    assert [each.path for each in webhook.requests] == ["/hooks/cloudfall"]
+    assert bridge.journal()[-1] == (
+        f"webhook-tested application=crm receiver=wake status={status}"
+    )
+
+
+def test_s030_20_webhook_that_does_not_answer_is_reported_by_a_fixed_word(
+    github: GithubStandIn, start: Start
+) -> None:
+    with WebhookStandIn() as gone:
+        configuration = config(github, webhook_receiver(gone))
+    # The stand-in has stopped: nothing listens where the receiver points.
+    bridge = start(configuration)
+
+    answer = bridge.test("crm")
+
+    assert answer.json()["receivers"] == [
+        {
+            "id": "wake",
+            "type": "webhook",
+            "ok": False,
+            "status": "no-answer",
+            "fault": "webhook-no-answer",
+        }
+    ]
+    assert bridge.journal()[-1] == (
+        "webhook-test-failed application=crm receiver=wake last=ConnectionRefusedError"
+    )
+
+
+def test_s030_20_receiver_without_a_credential_is_reported_and_makes_no_call(
+    github: GithubStandIn, webhook: WebhookStandIn, prepare: Start
+) -> None:
+    bridge = prepare(config(github, issues_receiver(), webhook_receiver(webhook)))
+    (bridge.credentials_dir / "crm.incidents-token").unlink()
+    (bridge.credentials_dir / "crm.wake-signing-key").write_text("", encoding="utf-8")
+    bridge.start()
+
+    answer = bridge.test("crm")
+
+    assert answer.json()["receivers"] == [
+        {
+            "id": "incidents",
+            "type": "githubIssue",
+            "ok": False,
+            "fault": "credential-missing",
+        },
+        {"id": "wake", "type": "webhook", "ok": False, "fault": "credential-empty"},
+    ]
+    assert github.requests == []
+    assert webhook.requests == []
+
+
+def test_s030_20_refused_token_is_not_used_again_by_a_test(
+    github: GithubStandIn, start: Start
+) -> None:
+    bridge = start(config(github, issues_receiver()))
+    refused = {
+        "id": "incidents",
+        "type": "githubIssue",
+        "ok": False,
+        "fault": "github-refused",
+    }
+
+    # A 401 to a test stops the receiver as a 401 to a notification does.
+    github.fail_with = 401
+    assert bridge.test("crm").json()["receivers"] == [
+        {**refused, "fault": "github-error", "githubStatus": "401"}
+    ]
+    assert bridge.get("/v1/status").json()["receivers"][0]["reason"] == "github-refused"
+
+    # Until the unit restarts, no call is made with that token, a test's included.
+    github.fail_with = None
+    before = len(github.requests)
+    assert bridge.test("crm").json()["receivers"] == [refused]
+    assert len(github.requests) == before
+    bridge.stop()
+    bridge.start()
+    assert bridge.test("crm").json()["receivers"][0]["ok"] is True
+
+
+class _SlowOpeningGithub(GithubStandIn):
+    """GitHub that takes its time to open an issue, and counts who waits on it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.opening = 0
+        self.most_opening = 0
+
+    def _open(self, repository: str, sent: dict[str, Any]) -> Reply:
+        with self._lock:
+            self.opening += 1
+            self.most_opening = max(self.most_opening, self.opening)
+        time.sleep(0.3)
+        try:
+            return super()._open(repository, sent)
+        finally:
+            with self._lock:
+                self.opening -= 1
+
+
+def test_s030_20_test_and_a_notification_open_one_issue_of_a_receiver_at_a_time(
+    start: Start,
+) -> None:
+    with _SlowOpeningGithub() as github:
+        bridge = start(config(github, issues_receiver()))
+        answers: list[Reply] = []
+        threads = [
+            threading.Thread(
+                target=lambda: answers.append(bridge.notify("crm", alert(**DECLINED)))
+            ),
+            threading.Thread(target=lambda: answers.append(bridge.test("crm"))),
+            threading.Thread(target=lambda: answers.append(bridge.test("crm"))),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert [each.status for each in answers] == [200, 200, 200]
+        assert len(github.issues_of()) == 3
+        # The receiver's own lock: the answer to one decides on the next.
+        assert github.most_opening == 1
+
+
+def test_s030_20_other_methods_on_the_test_route_are_refused(
+    github: GithubStandIn, start: Start
+) -> None:
+    bridge = start(config(github, issues_receiver()))
+
+    assert bridge.get("/v1/test/crm").status == 405
+    assert bridge.get("/v1/test/crm/incidents").status == 405
+    assert github.requests == []
+
+
+# --- The state file ----------------------------------------------------------
+
+
+def test_s030_state_file_from_before_the_stop_and_the_issue_still_loads(
+    github: GithubStandIn, start: Start
+) -> None:
+    bridge = start(config(github, issues_receiver()))
+    assert bridge.notify("crm", alert(**DECLINED)).status == 200
+    bridge.stop()
+    # The file as the program wrote it before it knew `issue` and `stopped`.
+    state = bridge.state()
+    [key] = state["receivers"]["crm/incidents"]["keys"].values()
+    assert key.pop("issue") == 1
+    assert set(state["receivers"]["crm/incidents"]) == {"opened", "keys"}
+    (bridge.state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    bridge.start()
+
+    assert bridge.get("/v1/status").json()["receivers"][0]["ready"] is True
+    before = len(github.requests)
+    assert bridge.notify("crm", alert(**DECLINED)).status == 200
+    assert len(github.requests) == before
+    assert bridge.state() == state
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        lambda receiver: receiver.update(stopped="github-refused"),
+        lambda receiver: receiver.update(stopped=True),
+        lambda receiver: receiver.update(reason="label-not-applied"),
+        lambda receiver: next(iter(receiver["keys"].values())).update(issue=0),
+        lambda receiver: next(iter(receiver["keys"].values())).update(issue=True),
+        lambda receiver: next(iter(receiver["keys"].values())).update(issue="1"),
+        lambda receiver: next(iter(receiver["keys"].values())).update(number=1),
+    ],
+)
+def test_s030_state_file_with_a_malformed_stop_or_issue_is_a_non_zero_exit(
+    github: GithubStandIn,
+    start: Start,
+    fault: Callable[[dict[str, Any]], object],
+) -> None:
+    bridge = start(config(github, issues_receiver()))
+    assert bridge.notify("crm", alert(**DECLINED)).status == 200
+    bridge.stop()
+    state = bridge.state()
+    fault(state["receivers"]["crm/incidents"])
+    (bridge.state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    done = bridge.run_to_exit()
+
+    assert done.returncode == 3
+    assert done.stderr == "cloudfall-receivers: state: state.json is malformed\n"
+
+
+def test_s030_stop_of_a_receiver_the_configuration_dropped_is_forgotten(
+    prepare: Start,
+) -> None:
+    with _LabelDroppingGithub() as github:
+        bridge = prepare(config(github, issues_receiver()))
+        bridge.start()
+        assert bridge.notify("crm", alert(**DECLINED)).status == 200
+        bridge.stop()
+        state = bridge.state()
+        assert state["receivers"]["crm/incidents"]["stopped"] == "label-not-applied"
+        # Another receiver's entry: the configuration no longer declares it.
+        state["receivers"]["crm/retired"] = state["receivers"]["crm/incidents"]
+        (bridge.state_dir / "state.json").write_text(
+            json.dumps(state), encoding="utf-8"
+        )
+
+        bridge.start()
+
+        assert list(bridge.state()["receivers"]) == ["crm/incidents"]
 
 
 # --- The program itself ----------------------------------------------------
@@ -1390,7 +2039,9 @@ def test_s030_other_paths_methods_and_large_bodies_are_refused(
     assert bridge.get("/v1/status?verbose=1").status == 404
     assert bridge.post("/v1/status", {}).status == 405
     assert bridge.post("/v1/wait?after=0", {}).status == 405
-    assert bridge.post("/v1/test/crm", {}).status == 404
+    assert bridge.get("/v1/test/crm").status == 405
+    assert bridge.post("/v1/test/crm?receiver=incidents", {}).status == 404
+    assert bridge.post("/v1/test", {}).status == 404
     assert bridge.get("/v1/wait").status == 400
     assert bridge.get("/v1/wait?after=0&after=1").status == 400
     assert call_with_method(bridge, "DELETE").status == 405
