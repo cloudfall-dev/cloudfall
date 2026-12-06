@@ -4,14 +4,16 @@
     that:
       - ansible_facts["distribution"] == "Debian"
       - ansible_facts["service_mgr"] == "systemd"
-      - ansible_facts["architecture"] == "x86_64"
+      - ansible_facts["architecture"] in cloudfall_deploy_uv_archives
       - cloudfall_deploy_component.service.manager == "systemd"
       - cloudfall_deploy_component.runtime.type == "python"
       - cloudfall_deploy_component.runtime.packageManager == "uv"
       - cloudfall_deploy_release | length > 0
       - cloudfall_deploy_artifact_sha256 | length == 64
     fail_msg: >-
-      The first deploy slice supports Debian x86_64 hosts and Python
+      The first deploy slice supports Debian hosts on {{
+        cloudfall_deploy_uv_archives | list | join(' or ')
+      }} (this host is {{ ansible_facts["architecture"] }}) and Python
       components managed by uv under systemd
 
 - name: Require a release count that keeps current and the release before it
@@ -156,14 +158,21 @@
     - >-
       cloudfall_deploy_uv_installed.rc != 0
       or cloudfall_deploy_uv_version not in cloudfall_deploy_uv_installed.stdout
+  # The first assert refused a host of any architecture without an archive.
+  vars:
+    cloudfall_deploy_uv_archive: >-
+      {{ cloudfall_deploy_uv_archives[ansible_facts["architecture"]] }}
   block:
     # One slow GitHub download must not fail the deploy: retry a few times,
     # then fail (#372).
     - name: Download the pinned uv archive
       ansible.builtin.get_url:
-        url: "{{ cloudfall_deploy_uv_url }}"
+        url: >-
+          {{ cloudfall_deploy_uv_release_url }}/{{
+            cloudfall_deploy_uv_archive.name
+          }}.tar.gz
         dest: /tmp/cloudfall-uv.tar.gz
-        checksum: "sha256:{{ cloudfall_deploy_uv_sha256 }}"
+        checksum: "sha256:{{ cloudfall_deploy_uv_archive.sha256 }}"
         mode: "0644"
       register: cloudfall_deploy_uv_download
       until: cloudfall_deploy_uv_download is succeeded
@@ -178,7 +187,7 @@
 
     - name: Install the uv binary
       ansible.builtin.copy:
-        src: /tmp/uv-x86_64-unknown-linux-gnu/uv
+        src: "/tmp/{{ cloudfall_deploy_uv_archive.name }}/uv"
         dest: /usr/local/bin/uv
         remote_src: true
         owner: root

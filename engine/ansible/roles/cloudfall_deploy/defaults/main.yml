@@ -20,9 +20,18 @@ cloudfall_deploy_unit_directory: /etc/systemd/system
 cloudfall_deploy_release_output_characters: 2000
 cloudfall_deploy_release_failure_characters: 500
 cloudfall_deploy_uv_version: "0.12.10"
-cloudfall_deploy_uv_sha256: >-
-  173d95a0c32d18c896c46ba6fafbf3cf9c14ab74b033f81b76c883ef492a976b
-cloudfall_deploy_uv_url: >-
+# uv's release archive and its SHA-256 for each host architecture a deploy
+# supports, keyed by ansible_facts["architecture"]; the checksums are the ones
+# uv publishes beside each archive of the pinned version. A host of any other
+# architecture is refused.
+cloudfall_deploy_uv_archives:
+  x86_64:
+    name: uv-x86_64-unknown-linux-gnu
+    sha256: 173d95a0c32d18c896c46ba6fafbf3cf9c14ab74b033f81b76c883ef492a976b
+  aarch64:
+    name: uv-aarch64-unknown-linux-gnu
+    sha256: 9ff6b9d4665edcdd3a88dcc73cd1eb641754deb927f14e8c62ebfde6bf4f5f5e
+cloudfall_deploy_uv_release_url: >-
   https://github.com/astral-sh/uv/releases/download/{{
     cloudfall_deploy_uv_version
-  }}/uv-x86_64-unknown-linux-gnu.tar.gz
+  }}
