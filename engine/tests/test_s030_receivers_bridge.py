@@ -24,6 +24,7 @@ import pytest
 from receivers_bridge import (
     PROGRAM,
     SIGNING_KEY,
+    TOKEN,
     Bridge,
     Configuration,
     GithubStandIn,
@@ -703,6 +704,83 @@ def test_s030_10_alerts_written_about_are_remembered_after_a_restart(
     assert len(github.requests) == before
 
 
+class _RefusingOpenGithub(GithubStandIn):
+    """GitHub that lists issues and fails every call that would open one."""
+
+    def _open(self, repository: str, sent: dict[str, Any]) -> Reply:  # noqa: ARG002
+        return Reply.of(500, {"message": "the stand-in fails"})
+
+
+def test_s030_10_a_failed_open_call_is_counted(start: Start) -> None:
+    """#708: the count is written before the call, and a failed call keeps it."""
+    with _RefusingOpenGithub() as github:
+        bridge = start(config(github, issues_receiver(issuesPerHour=1)))
+
+        assert bridge.notify("crm", alert(**DECLINED)).status == 503
+
+        assert github.issues_of() == []
+        assert len(bridge.state()["receivers"]["crm/incidents"]["opened"]) == 1
+        # So the hour's one issue is spent: the next key is held back
+        assert bridge.notify(
+            "crm", alert("bb02", error_class="CardExpired")
+        ).status == (200)
+        assert bridge.journal()[-1].startswith(
+            "issue-held-back application=crm receiver=incidents"
+        )
+        assert [each.method for each in github.writes()] == ["POST"]
+
+
+class _AnsweringLateGithub(GithubStandIn):
+    """GitHub that opens an issue, then holds its answer until it is released."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.opened = threading.Event()
+        self.release = threading.Event()
+
+    def _open(self, repository: str, sent: dict[str, Any]) -> Reply:
+        reply = super()._open(repository, sent)
+        self.opened.set()
+        self.release.wait(timeout=30)
+        return reply
+
+
+def test_s030_10_an_issue_github_opened_before_a_crash_is_counted(
+    start: Start,
+) -> None:
+    """#708: a process that dies after GitHub's 201 still counts the issue."""
+    with _AnsweringLateGithub() as github:
+        bridge = start(config(github, issues_receiver(issuesPerHour=1)))
+        failed: list[Exception] = []
+
+        def deliver() -> None:
+            try:
+                bridge.notify("crm", alert(**DECLINED))
+            except (http.client.HTTPException, OSError) as error:
+                failed.append(error)
+
+        delivery = threading.Thread(target=deliver)
+        delivery.start()
+        assert github.opened.wait(timeout=30)
+        # The issue is open on GitHub; the process dies before it hears so
+        bridge.stop()
+        github.release.set()
+        delivery.join()
+
+        assert len(failed) == 1
+        assert len(github.issues_of()) == 1
+        assert len(bridge.state()["receivers"]["crm/incidents"]["opened"]) == 1
+        # After the restart the hour's one issue is spent: none past the limit
+        bridge.start()
+        assert bridge.notify(
+            "crm", alert("bb02", error_class="CardExpired")
+        ).status == (200)
+        assert len(github.issues_of()) == 1
+        assert bridge.journal()[-1].startswith(
+            "issue-held-back application=crm receiver=incidents"
+        )
+
+
 # --- S-030-11 --------------------------------------------------------------
 
 
@@ -805,6 +883,37 @@ def test_s030_11_alert_of_a_rule_the_application_does_not_declare_is_dropped(
     assert webhook.requests == []
     assert bridge.journal()[-1] == "alerts-dropped application=crm count=2"
     assert SENTINEL not in "\n".join(bridge.journal())
+
+
+def test_s030_11_an_unreadable_alert_is_dropped_and_the_rest_handled(
+    github: GithubStandIn, webhook: WebhookStandIn, start: Start
+) -> None:
+    """#708: Alertmanager retries no 4xx, so one bad alert must not lose the rest."""
+    bridge = start(config(github, issues_receiver(), webhook_receiver(webhook)))
+    bad_status = alert("bb02", **DECLINED) | {"status": SENTINEL}
+    bad_time = alert("cc03", **DECLINED) | {"startsAt": SENTINEL}
+    bad_label = alert("dd04", **DECLINED)
+    bad_label["labels"]["server"] = [SENTINEL]
+
+    answer = bridge.notify("crm", bad_status, alert(**DECLINED), bad_time, bad_label)
+
+    assert answer.status == 200
+    [issue] = github.issues_of()
+    assert issue.body.count("- firing since") == 1
+    [wake] = webhook.requests
+    assert len(wake.json()["alerts"]) == 1
+    journal = bridge.journal()
+    for reason in ("label", "status", "time"):
+        assert f"alerts-unreadable application=crm reason={reason} count=1" in journal
+    assert SENTINEL not in "\n".join(journal)
+    assert SENTINEL not in "".join(each.text for each in github.requests)
+
+    # With no alert it can read, the notification is refused as before
+    before = len(github.requests)
+    assert bridge.notify("crm", bad_status, bad_time).status == 400
+    assert len(github.requests) == before
+    assert len(webhook.requests) == 1
+    assert bridge.journal()[-1] == "notify-rejected application=crm reason=status"
 
 
 def test_s030_11_error_answers_and_their_journal_lines_repeat_nothing(
@@ -1062,6 +1171,28 @@ def test_s030_14_webhook_gets_one_signed_post_with_the_issue_url(
     assert second.json()["status"] == "resolved"
     assert second.json()["issues"] == [{"number": 1, "url": ISSUE_URL}]
     assert second.json()["alerts"][0]["endsAt"] == "2026-12-05T09:00:00Z"
+
+
+def test_s030_14_signing_key_is_used_without_its_surrounding_whitespace(
+    github: GithubStandIn, webhook: WebhookStandIn, start: Start
+) -> None:
+    """#708: a credential is trimmed when it is read, as the guide says."""
+    bridge = start(
+        config(github, issues_receiver(), webhook_receiver(webhook)),
+        **{
+            "crm.incidents-token": f"  {TOKEN}\t",
+            "crm.wake-signing-key": f" \t{SIGNING_KEY} \r\n",
+        },
+    )
+
+    assert bridge.notify("crm", alert(**DECLINED)).status == 200
+
+    [wake] = webhook.requests
+    # Signed with the key's bytes alone, as the receiving side holds them
+    assert wake.headers["x-cloudfall-signature"] == _signature(wake.body)
+    assert github.requests
+    for request in github.requests:
+        assert request.headers["authorization"] == f"Bearer {TOKEN}"
 
 
 def test_s030_14_webhook_redirect_is_not_followed(
@@ -1530,6 +1661,26 @@ def test_s030_20_test_without_the_digest_is_400_and_nothing_remote_is_repeated(
             assert "stand-in.invalid" not in text
 
 
+def test_s030_20_test_body_naming_the_digest_twice_is_400(
+    github: GithubStandIn, start: Start
+) -> None:
+    """#708: a test body is held to unique members, as the state file is."""
+    bridge = start(config(github, issues_receiver()))
+    other = "0" * 64
+
+    bodies = [
+        f'{{"configSha256":"{bridge.digest}","configSha256":"{bridge.digest}"}}',
+        # Read by its last value, this one was the loaded digest
+        f'{{"configSha256":"{other}","configSha256":"{bridge.digest}"}}',
+    ]
+
+    refused = [bridge.post("/v1/test/crm", each.encode("utf-8")) for each in bodies]
+
+    assert [each.status for each in refused] == [400, 400]
+    assert github.requests == []
+    assert bridge.test("crm").status == 200
+
+
 def test_s030_20_github_error_is_reported_for_its_receiver_alone(
     github: GithubStandIn, webhook: WebhookStandIn, start: Start
 ) -> None:
@@ -1971,6 +2122,29 @@ def test_s030_program_is_python_3_11_and_standard_library_only() -> None:
     assert {"http", "ssl", "json"} <= imported
 
 
+def test_s030_a_configuration_the_bridge_refuses_is_not_restarted(
+    github: GithubStandIn, prepare: Start
+) -> None:
+    """#708: no restart every 5 seconds for an exit a restart cannot cure."""
+    configuration = config(github, issues_receiver())
+    configuration["environment"] = "Not An Id"
+    unit = (
+        (PROGRAM.parents[1] / "templates" / "cloudfall-receivers.service.j2")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+
+    done = prepare(configuration).run_to_exit()
+
+    assert done.returncode == 2
+    assert "configuration: environment: must be a resource id" in done.stderr
+    assert {"Restart=on-failure", "RestartSec=5"} <= set(unit)
+    # That exit alone: a state that cannot be saved or a port in use may pass
+    assert [line for line in unit if line.startswith("RestartPrevent")] == [
+        f"RestartPreventExitStatus={done.returncode}"
+    ]
+
+
 def _crm(configuration: dict[str, Any]) -> dict[str, Any]:
     application: dict[str, Any] = configuration["applications"]["crm"]
     return application
@@ -2163,12 +2337,13 @@ def test_s030_state_that_can_no_longer_be_saved_stops_the_program(
     bridge = start(config(github, issues_receiver()))
     shutil.rmtree(bridge.state_dir)
 
-    # The issue is open on GitHub, and the bridge could not keep that.
+    # The bridge could not count the issue, so it stops before opening it.
     with pytest.raises((http.client.HTTPException, OSError)):
         bridge.notify("crm", alert(**DECLINED))
 
     assert bridge.wait_for_exit() == 3
-    assert len(github.issues_of()) == 1
+    assert github.issues_of() == []
+    assert [each.method for each in github.requests] == ["GET"]
     assert bridge.journal()[-1] == "state-write-failed error=FileNotFoundError"
 
 
