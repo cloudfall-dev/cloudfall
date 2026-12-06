@@ -156,9 +156,9 @@ argument_specs:
       cloudfall_deploy_uv_version:
         type: str
         default: "0.12.10"
-      cloudfall_deploy_uv_sha256:
-        type: str
-      cloudfall_deploy_uv_url:
+      cloudfall_deploy_uv_archives:
+        type: dict
+      cloudfall_deploy_uv_release_url:
         type: str
   rollback:
     short_description: Roll one component back to an existing release

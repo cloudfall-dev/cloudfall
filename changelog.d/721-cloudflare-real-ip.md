@@ -1,0 +1,3 @@
+### Fixed
+
+- A Domain behind a proxied Cloudflare edge (`edge.provider: cloudflare` with `edge.mode: proxied`) logged a Cloudflare edge address as the client and sent it to the application as `X-Real-IP` and `X-Forwarded-For`. Its managed vhost now renders `real_ip_header CF-Connecting-IP;` and a `set_real_ip_from` per Cloudflare range in every `server` block, so the access log and the forwarded address are the visitor; the proxy still sends that single address and discards any client-supplied chain. The ranges are the new role variable `cloudfall_nginx_site_cloudflare_ranges`, defaulting to Cloudflare's published IPv4 and IPv6 lists, pinned, which an inventory can override when Cloudflare changes them. Every other Domain renders a byte-identical vhost (#721)

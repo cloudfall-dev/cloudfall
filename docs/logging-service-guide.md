@@ -665,6 +665,22 @@ labels are `server`, `environment`, `severity: critical`, `kind: cause`,
   server silent. It covers one evaluation and no more: if the gateway stays
   unreachable for longer while Prometheus runs, the host alert fires for
   every server
+- A restart of the backend's Prometheus while a server is down can show
+  the host alert as recovered and then firing again. Alertmanager holds an
+  alert as firing until four times the larger of one minute and the
+  collection interval after Prometheus last sent it, and a restarted
+  Prometheus starts the rule's wait again, so the alert fires one to two
+  collection intervals after the start. When the outage and that wait leave
+  a gap longer than the hold (at an interval of 60, an outage of more than
+  about one to two minutes), Alertmanager reads the host alert as resolved,
+  then as a new firing with a new `startsAt`. The stack's own receivers may
+  be told the recovery and the new firing, as for any alert that resolves
+  and fires again, and with a bridge the operator is woken by each. The host
+  alert reaches no application's receivers, but between the two nothing
+  silences the server's other alerts: one that Alertmanager holds as firing
+  then is told to its receivers, an application's issue and webhook
+  included. This is traced in the rendered configuration and Prometheus'
+  defaults, not seen in a run
 - A server that never reported is not watched, and neither is one taken out
   of `collectors.servers`
 - The alert resolves when the server reports again. It also resolves by
@@ -817,19 +833,14 @@ check.
 
 Taking a receiver or an application out of the declaration removes its
 credentials from the backend on the next deploy. Taking `alerting.bridge`
-out, which validates only once no application declares receivers, does
-less: Alertmanager stops routing to the bridge and the gateway stops serving
-the wait route, but nothing removes the bridge itself. Its unit keeps
-running and its tokens stay under `/etc/cloudfall/receivers` until you
-remove them by hand on the backend:
-
-```console
-systemctl disable --now cloudfall-receivers.service
-rm /etc/systemd/system/cloudfall-receivers.service
-systemctl daemon-reload
-rm -r /etc/cloudfall/receivers /var/lib/cloudfall-receivers
-rm /usr/local/lib/cloudfall/cloudfall-receivers.py
-```
+out, which validates only once no application declares receivers, removes
+the bridge itself on the next `logging deploy --yes`: Alertmanager stops
+routing to the bridge and the gateway stops serving the wait route, then the
+deploy stops and disables `cloudfall-receivers.service` and removes its unit,
+`/usr/local/lib/cloudfall/cloudfall-receivers.py`, every token and signing
+key under `/etc/cloudfall/receivers` and its state under
+`/var/lib/cloudfall-receivers`. On a backend that never had a bridge it
+changes nothing. The `cloudfall-receivers` user and group stay.
 
 Revoke the tokens on GitHub as well: removing a file from the backend does
 not end the token.
