@@ -58,10 +58,11 @@ PROGRAM = (
     / "cloudfall-receivers.py"
 )
 # The interpreter the program runs on: the tests' own, or the one named here,
-# which is how to run them on the oldest Python a backend has (3.11).
+# which is how to run them on the oldest Python a backend has (3.11); name its
+# version in CLOUDFALL_RECEIVERS_PYTHON_VERSION too, or the version test fails.
 PYTHON = os.environ.get("CLOUDFALL_RECEIVERS_PYTHON", sys.executable)
 # The version that interpreter reports, as ``3.11``: the tests' own, or the
-# one CI names beside it, so a run meant for 3.11 fails on any other Python.
+# one named beside it, so a run meant for 3.11 fails on any other Python.
 PYTHON_VERSION = os.environ.get(
     "CLOUDFALL_RECEIVERS_PYTHON_VERSION",
     f"{sys.version_info.major}.{sys.version_info.minor}",
