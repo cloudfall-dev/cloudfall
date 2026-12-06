@@ -149,6 +149,7 @@ from cloudfall.catalog import (
 from cloudfall.commands import (
     CLI_COMMANDS,
     KEY_PROPERTIES,
+    PLAIN_KEYS,
     snake_case,
     snake_case_keys,
 )
@@ -630,11 +631,16 @@ class Payload:
 _FIXED_SHAPES = {
     snake_case(key): fields for key, fields in KEY_PROPERTIES.items()
 }
+_PLAIN = frozenset(snake_case(key) for key in PLAIN_KEYS)
 
 
 def _key_schema(name: str, kind: str, *, optional: bool) -> dict[str, object]:
     """Return the schema of one data key, by its snake_case name."""
     schema: dict[str, object] = {"type": [kind, "null"] if optional else kind}
+    if name in _PLAIN:
+        # treaty masks a string under a credential's name unless --unmask;
+        # this key only reads as one, so its value is written as it is.
+        schema["x-high-entropy"] = False
     properties = _FIXED_SHAPES.get(name) if kind == "object" else None
     if properties is None and kind in {"array", "object"}:
         # The domain writes each array in the order it means: a ranking,

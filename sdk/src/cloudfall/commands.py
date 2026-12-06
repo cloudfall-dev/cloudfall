@@ -112,6 +112,14 @@ KEY_TYPES: dict[str, str] = {
 }
 """The JSON type of each output key, by name; a shape overrides one as ``name:type``."""
 
+PLAIN_KEYS: frozenset[str] = frozenset({"pass"})
+"""Output keys whose names read as a credential's but whose values are not secret.
+
+The CLI masks a string under a credential's name, such as ``pass``, unless
+``--unmask``. ``pass`` in ``operator run`` names the kind of pass the round
+made (``alerts``, ``drift``, ``autonomy``), so its schema declares it plain.
+"""
+
 KEY_PROPERTIES: dict[str, dict[str, str]] = {
     "releaseCommand": {
         "command": "array",
