@@ -657,6 +657,45 @@
 - name: Apply validated logging backend configuration
   ansible.builtin.meta: flush_handlers
 
+# S-030: a bridge taken out of the declaration leaves nothing on the backend,
+# no unit and no token (#701). This runs once Alertmanager has its
+# configuration, which renders no route to the bridge without one, so nothing
+# routes to the bridge it stops; on a host that never had one it changes nothing.
+- name: Remove a receivers bridge the stack no longer declares
+  when:
+    - >-
+      'alerting' not in cloudfall_logging_backend_stack
+      or 'bridge' not in cloudfall_logging_backend_stack.alerting
+  block:
+    - name: Find the unit of a receivers bridge no longer declared
+      ansible.builtin.stat:
+        path: /etc/systemd/system/cloudfall-receivers.service
+      register: cloudfall_logging_backend_receivers_unit
+
+    - name: Stop and disable the receivers bridge no longer declared
+      ansible.builtin.systemd_service:
+        name: cloudfall-receivers.service
+        state: stopped
+        enabled: false
+      when:
+        - cloudfall_logging_backend_receivers_unit.stat.exists
+
+    - name: Remove the receivers bridge's unit, program, credentials and state
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/cloudfall-receivers.service
+        - /usr/local/lib/cloudfall/cloudfall-receivers.py
+        - /etc/cloudfall/receivers
+        - /var/lib/cloudfall-receivers
+
+    - name: Reload systemd once the receivers bridge unit is removed
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when:
+        - cloudfall_logging_backend_receivers_unit.stat.exists
+
 - name: Enable logging backend services
   ansible.builtin.systemd_service:
     name: "{{ item }}"

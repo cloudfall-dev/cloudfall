@@ -812,19 +812,14 @@ check.
 
 Taking a receiver or an application out of the declaration removes its
 credentials from the backend on the next deploy. Taking `alerting.bridge`
-out, which validates only once no application declares receivers, does
-less: Alertmanager stops routing to the bridge and the gateway stops serving
-the wait route, but nothing removes the bridge itself. Its unit keeps
-running and its tokens stay under `/etc/cloudfall/receivers` until you
-remove them by hand on the backend:
-
-```console
-systemctl disable --now cloudfall-receivers.service
-rm /etc/systemd/system/cloudfall-receivers.service
-systemctl daemon-reload
-rm -r /etc/cloudfall/receivers /var/lib/cloudfall-receivers
-rm /usr/local/lib/cloudfall/cloudfall-receivers.py
-```
+out, which validates only once no application declares receivers, removes
+the bridge itself on the next `logging deploy --yes`: Alertmanager stops
+routing to the bridge and the gateway stops serving the wait route, then the
+deploy stops and disables `cloudfall-receivers.service` and removes its unit,
+`/usr/local/lib/cloudfall/cloudfall-receivers.py`, every token and signing
+key under `/etc/cloudfall/receivers` and its state under
+`/var/lib/cloudfall-receivers`. On a backend that never had a bridge it
+changes nothing. The `cloudfall-receivers` user and group stay.
 
 Revoke the tokens on GitHub as well: removing a file from the backend does
 not end the token.
