@@ -30,8 +30,10 @@ The v1 `LoggingStack` contract intentionally permits only:
   pipeline, or `none` on a host that has no legacy agents (`preserveLegacyAgents`
   is then rejected);
 - Loki, Prometheus, and Grafana bound to `127.0.0.1`;
-- a gateway that exposes only `/loki/api/v1/push` and `/api/v1/write` and
-  requires a validated client certificate;
+- a gateway that exposes only `/loki/api/v1/push`, `/api/v1/write`, the
+  read-only `GET /api/v1/alerts` and, for a stack that declares a receivers
+  bridge, `GET /api/v1/alerts/wait`, and requires a validated client
+  certificate;
 - TSDB schema v13 with bounded filesystem retention for logs, bounded
   Prometheus retention for metrics, and distinct backend listener ports; and
 - pinned Debian package versions from Grafana's stable APT repository, with
@@ -90,6 +92,7 @@ every file at those paths (S-011):
 | `/etc/cloudfall/logging/client-ca.crt` | `/etc/cloudfall/logging/ca.crt` | the project CA's certificate |
 | `/etc/cloudfall/logging/grafana-admin-password` | | generated into `secrets/` |
 | each receiver's `authPasswordFile` | | `cloudfall secrets input` |
+| `/etc/cloudfall/receivers/<application>/<secret>` | | `cloudfall secrets input`, for each secret an application's receivers name (see [Application receivers](#application-receivers)) |
 
 The project CA is one per environment, created on first use, its key
 sops-encrypted in `secrets/<environment>/pki/ca.env`. Each host makes its own
@@ -238,6 +241,577 @@ records:
 - **The audit**: the running units, pinned versions and listener bindings
   declared here are checked by `cloudfall audit` like any other service,
   so the stack that produces the evidence is itself evidence
+- **Application receivers**: an application's alerts open issues in its own
+  repository and call its webhook, pushed and not polled; see
+  [Application receivers](#application-receivers)
+
+## Application receivers
+
+The stack's own receivers (`alerting.receivers` of the `LoggingStack`) get
+every alert, and whoever runs Cloudfall declares them. An application can
+declare receivers of its own: a GitHub repository where each of its alerts
+opens one tracked issue, and a webhook that is called once the issue is
+written. Nothing polls. Alertmanager pushes each notification to a small
+program on the backend, the receivers bridge, and the bridge writes the issue
+and makes the call.
+
+Only the alerts of rules that name the application reach its receivers: an
+`AlertRule` whose `spec.application` is the application, which then also
+declares `measure` and `kind`. A rule about a host or a service has no
+application and goes to the stack's own receivers alone.
+
+The [`application-receivers`
+example](../config/examples/application-receivers) is a small project that
+declares everything this section describes: two servers, one application
+with both kinds of receiver, two alert rules, a bridge and a host alert.
+
+### Declare the receivers
+
+```yaml
+# applications/crm.yaml (excerpt)
+spec:
+  alerting:
+    receivers:
+      - id: incidents
+        match:
+          kind: [symptom, cause]
+        githubIssue:
+          repository: example/crm
+          label: incident
+          key: [error_class]
+          issuesPerHour: 5
+          tokenSecret: github-issues-token
+      - id: wake
+        match:
+          severity: [critical]
+        webhook:
+          url: https://automation.example.com/hooks/cloudfall
+          signingSecret: wake-signing-key
+```
+
+- `id` is unique within the application
+- `match` routes on three labels of the rule: `measure`, `kind` (`symptom`
+  or `cause`) and `severity` (`warning` or `critical`). Each given field lists
+  the values that match and every given field must match; an omitted field,
+  or no `match` at all, matches any value
+- A receiver has exactly one of `githubIssue` and `webhook`
+- `githubIssue.repository` is `<owner>/<name>` on github.com
+- `githubIssue.label` (1 to 50 characters, no comma) is the label every issue
+  gets, and the one the bridge lists open issues by
+- `githubIssue.key` (optional) lists labels that join the issue's key after
+  `environment`, `application` and `measure`: any of `error_class` and
+  `component`. Without it, one measure of the application is one issue. With
+  `error_class`, each error class of a log rule gets its own
+- `githubIssue.issuesPerHour` (1 to 60, default 5) is the most issues the
+  receiver opens in any 60 minutes
+- `webhook.url` is `https` only, at most 500 characters, ASCII, with a host
+  and no user, password, query or fragment
+- `tokenSecret` and `signingSecret` name a secret and never hold one
+
+Receivers work through a bridge, which the `LoggingStack` declares beside
+its Alertmanager:
+
+```yaml
+# logging-stacks/operations.yaml (excerpt)
+spec:
+  alerting:
+    alertmanager:
+      listenAddress: 127.0.0.1
+      port: 9093
+    receivers:
+      - id: operations-webhook
+        webhook:
+          url: https://hooks.example.internal/cloudfall
+    bridge:
+      listenAddress: 127.0.0.1
+      port: 9095
+    hostDown:
+      afterSeconds: 180
+```
+
+`bridge` takes `listenAddress: 127.0.0.1` and a `port` from 1024 up that no
+other listener of the stack declares. `hostDown` is described under [One
+alert for a failed host](#one-alert-for-a-failed-host); neither block needs
+the other. The stack's `environment` is the environment of every alert the
+bridge sends and of the secrets below, and the bridge knows the application's
+alert rules of that environment only.
+
+`config validate` refuses, with `CONFIG_INVALID` and these
+`error.context.code` values:
+
+| Code | Refused |
+| --- | --- |
+| `application_receivers_without_bridge` | an application declares receivers and no `LoggingStack` declares `alerting.bridge` |
+| `application_receiver_duplicated` | two receivers of one application with the same `id` |
+| `application_receivers_id_reserved` | an application with the id `operator` that declares receivers: the bridge keeps that name for the operator's route |
+| `application_receiver_url_invalid` | a webhook `url` the bridge would refuse when it starts |
+| `logging_bridge_port_taken` | `bridge.port` equals another port the stack declares |
+| `logging_host_down_after_too_short` | `hostDown.afterSeconds`, the default included, under twice `metrics.collection.intervalSeconds` |
+| `alert_rule_id_reserved` | an `AlertRule` with the id `host-down` in the environment of a stack that declares `hostDown` |
+
+### The token
+
+A `tokenSecret` holds a GitHub fine-grained personal access token. Make it
+with two settings that narrow it:
+
+- **Repository access**: only the one repository the receiver declares
+- **Repository permissions**: Issues, read and write, and nothing else
+
+Issues are then written as the account that owns the token. That account
+needs triage or push access to the repository. Without it GitHub still
+accepts the issue, answers as if all went well and drops the label; the
+bridge would never find that issue again by its label. The repository
+owner's own token works.
+
+GitHub gives no way to read a fine-grained token's permissions back, so
+Cloudfall does not claim to have checked them. It checks two things it can:
+
+- `logging deploy --yes` stops before any change, with `PRECONDITION` and
+  `github_token_not_fine_grained`, when a stored token does not start with
+  `github_pat_`. A classic token reaches every repository its owner can, and
+  nothing narrows it. The plan (no `--yes`) reads key names only and does
+  not look at the prefix
+- the bridge checks GitHub's answer to every issue it opens for the declared
+  label. When the label is missing it keeps that one issue, stops the
+  receiver with the reason `label-not-applied` and opens nothing further. The
+  stop is kept in the bridge's state, so it holds across restarts and
+  deploys, until `cloudfall alerts test-receiver` opens a test issue that
+  carries the label (see [Test a receiver](#test-a-receiver)). It belongs to
+  the `githubIssue` receiver it was written for: a `webhook` receiver later
+  declared under the same id is not held to it
+
+### Store the secrets and deploy
+
+Each `tokenSecret` and `signingSecret` is a secret requirement of the
+logging backend that only a person can supply, owned by the application.
+`requirements show` lists each as `needs-input` until it is stored:
+
+```console
+uv run cloudfall requirements show
+uv run cloudfall secrets input github-issues-token --owner crm
+uv run cloudfall secrets input wake-signing-key --owner crm
+uv run cloudfall logging deploy
+uv run cloudfall logging deploy --yes
+```
+
+`secrets input` asks for the value at a terminal with echo off and keeps it
+sops-encrypted in
+`secrets/<environment>/application-receivers/<application>.env`, under the
+secret's name upper-cased with `-` turned to `_` (`GITHUB_ISSUES_TOKEN`).
+
+It never replaces a stored secret: a second `secrets input` of the same one
+exits with `CONFLICT` and `secrets_key_exists`, and no command replaces one.
+To replace a token, edit the application's file as the [secrets
+guide](secrets-guide.md) edits any encrypted fragment, change that key's
+line, then deploy:
+
+```console
+sops secrets/production/application-receivers/crm.env
+uv run cloudfall logging deploy --yes
+```
+
+Removing the file and entering each of the application's secrets again
+does the same.
+
+The plan names a missing secret in `data.missing` as `<secret> of
+<application>`. With `--yes` and one missing, the deploy stops before any
+change, with `PRECONDITION` (exit 4) and `INPUT_REQUIRED` in
+`error.context.code`. Otherwise it stages each value in a
+`0600` file on the controller and copies it to
+`/etc/cloudfall/receivers/<application>/<secret>` on the backend (`0640`,
+`root` and the bridge's group). The store is the source of truth here: a
+file already on the backend is replaced, and the bridge restarts when one
+changed.
+
+No token and no signing key appears in a command's answer, a receipt, the
+rendered inventory, the bridge's configuration or a log line. The deploy's
+answer lists each delivered secret under `data.delivered` with its path and
+the SHA-256 of its value, never the value.
+
+The deploy ends only once the bridge reports every receiver ready, and
+otherwise fails naming the receivers that are not.
+
+### What the bridge is
+
+`cloudfall-receivers.service` on the logging backend runs
+`/usr/local/lib/cloudfall/cloudfall-receivers.py`: one Python program that
+uses the standard library alone, so it needs no package beyond the host's
+`python3` (3.11 or later, as Debian 12 has).
+
+| Path | Holds |
+| --- | --- |
+| `/etc/cloudfall/receivers/receivers.json` | its configuration: each application's receivers, components and alert rules (id, `measure`, `kind`, `severity`, `summary`), the stack's collector servers, and the name of each credential; no secret value |
+| `/etc/cloudfall/receivers/<application>/<secret>` | one token or signing key |
+| `/var/lib/cloudfall-receivers/state.json` | its state: when each receiver opened issues in the last hour, which alerts it has written about and to which issue, and a `label-not-applied` stop |
+
+The unit is sandboxed:
+
+- it runs as its own user and group, `cloudfall-receivers`, with no
+  capabilities and `NoNewPrivileges`
+- the file system is read-only to it (`ProtectSystem=strict`) except its
+  state directory, and it sees no home directory and no devices
+- it may open `AF_INET`, `AF_INET6` and `AF_UNIX` sockets only, and listens
+  on the bridge's loopback port only
+- each token and signing key reaches it through systemd `LoadCredential=`,
+  never through its command line or its configuration
+
+The backend needs outbound HTTPS to `api.github.com` and to each declared
+webhook host. The bridge uses no proxy and follows no redirect, so a token
+reaches GitHub's API host alone.
+
+With a bridge, Alertmanager's configuration keeps its top route and adds
+three kinds of child route, each going on to the next:
+
+- first, every alert to the stack's own receivers, grouped as before
+- one route per application that declares receivers, matching
+  `application="<id>"`, grouped by `environment`, `application`, `measure`
+  and every label a `key` of its receivers names, to the bridge's
+  `/v1/notify/<application>`
+- last, every alert on its own and without delay to `/v1/notify/operator`,
+  which only counts it: the operator's wake (see the [operator
+  guide](operator-guide.md#woken-by-an-alert)). Alertmanager looks at this
+  route's groups every 5 seconds (`group_interval`), so an alert that
+  resolves and fires again wakes the operator within seconds; a recovery and
+  a second firing inside one such look are one firing to it
+
+An application's group waits 30 seconds before its first notification
+(`group_wait`), is sent again at most every 5 minutes when it changed
+(`group_interval`) and every 4 hours when it did not (`repeat_interval`). One
+notification carries at most 50 alerts of a group.
+
+So expect an issue some time after the alert's `startsAt`. Alertmanager can
+hear of an alert up to one collection interval after its `startsAt`
+(`metrics.collection.intervalSeconds`, which is also how often rules are
+evaluated; keep it at 10 or more, since a smaller one breaks the collectors'
+metric scrape today); then come the 30 seconds of `group_wait` and GitHub's
+answer. The [proving run](proving-runs/2026-12-05-debian-containers-s030.md)
+saw 40 seconds at an interval of 10, a whole interval and the 30 seconds; at
+an interval of 60 it can be up to 90. `intervalSeconds` is required and has
+no default, so where an issue has to come within a minute of `startsAt`,
+choose a short interval.
+
+The bridge writes one line per event to its journal. A line holds ids,
+counts and statuses, and a line about an issue also names its key, which
+holds the checked `error_class` and `component` when the receiver's `key`
+names them. Nothing else from a notification is written:
+
+```console
+journalctl -u cloudfall-receivers
+```
+
+### What reaches an issue
+
+An agent may read the issue and act on it, so nothing a user or a third
+party wrote may reach one. From a notification the bridge reads only, per
+alert: its status, its start and end time, its `fingerprint` (the alert's
+identity when it is hex, kept in the bridge's state and written to no issue,
+comment or webhook body), and four labels, each checked before use:
+
+| Read from the alert | Accepted when | Otherwise |
+| --- | --- | --- |
+| `cloudfall_rule` | it is an alert rule of this application in `receivers.json` | the alert is dropped; one journal line gives the count |
+| `server` | it is a collector server of the stack | left out |
+| `component` | it is a component of the application | left out |
+| `error_class` | it is 1 to 100 letters, digits, `_`, `.`, `:` and `-` | replaced by `unreadable-` and the first 12 hex digits of its SHA-256 |
+
+Everything else comes from the declaration, by the rule's id: `environment`,
+`application`, `measure`, `kind`, `severity` and the rule's `summary`. Times
+are parsed and written again in UTC. No annotation, no other label, no log
+line and no URL from a notification is written anywhere: not to an issue, a
+comment, a webhook body or the journal.
+
+`error_class` is the one value that starts in the application's own output.
+Declaring `errorClassField` is the application's statement that the field
+holds a class and not a message; the pattern bounds what a wrong statement
+can leak.
+
+### One issue per key
+
+The key of an issue is `environment`, `application`, `measure` and the
+values of the receiver's `key` labels. The issue's title is
+`[<environment>] <application>: <measure>` with the key values after it, and
+its body carries the key as a marker line:
+
+```markdown
+<!-- cloudfall:alert environment=production application=crm measure=error-class error_class=PaymentDeclined -->
+```
+
+The bridge finds the open issue of a key by listing the repository's open
+issues with the declared label and matching the marker, so do not edit the
+marker or remove the label. It handles one notification at a time per
+repository and key, so two notifications never both open an issue.
+
+- **Firing, no open issue**: opens one with the declared label. Its body
+  holds the marker and, per rule, the rule's id and summary, its kind and
+  severity, and one line per firing alert with its start time, `server`,
+  `component` and `error_class`
+- **Firing, an open issue**: comments with the alerts that are new since the
+  bridge last wrote about that key. A repeat with the same alerts writes
+  nothing and makes no request. Alertmanager tells a group again at most
+  once per `group_interval`, 5 minutes on an application's route: an alert
+  that resolves and fires again before its recovery was told is not told
+  again, so no comment follows that second firing, and a firing soon after
+  a recovery was told can wait up to 5 minutes for its comment
+- **Resolved**: comments on the open issue that the alerts it wrote about
+  resolved, with their end times, and leaves it open. A recovery too is told
+  at the group's next look, so its comment can come up to 5 minutes after
+  it. Closing an issue is a person's or the product's own call. With no open
+  issue it writes nothing
+- **A closed issue** is not looked for: a key whose issue was closed gets a
+  new issue on its next new firing, and none while the same alerts keep
+  firing
+- **The limit**: when the receiver already opened `issuesPerHour` issues in
+  the last 60 minutes, the bridge opens none, writes one `issue-held-back`
+  journal line and tries again on the key's next notification, which
+  Alertmanager sends when the group changes, or after 4 hours when it does
+  not. Comments are not limited by it. The count survives a restart
+- **A GitHub error** is written to the journal with its status and the
+  repository, and the notification is answered `503`, so Alertmanager sends
+  it again. A `401` or `403` stops the receiver (`github-refused`) until the
+  unit restarts
+
+### The webhook
+
+After the application's `githubIssue` receivers ran, each matching `webhook`
+receiver gets one `POST` per notification (one per `measure`, `kind` and
+`severity` in it, which is one unless two rules share a measure). Its JSON
+body holds:
+
+- `environment`, `application`, `measure`, `kind`, `severity`
+- `status`: `firing` while any alert in it fires, else `resolved`
+- `issues`: the `number` and `url` of each issue the application's
+  `githubIssue` receivers wrote about those alerts
+- `alerts`: each with `rule`, `startsAt`, `endsAt` when resolved, and
+  `server`, `component` and `error_class` when it has them, all checked as
+  above
+- `sentAt`
+
+The header `X-Cloudfall-Signature` is `sha256=` and the hex HMAC-SHA256 of
+the body's bytes, keyed by the signing key. Verify it over the raw body
+before parsing it:
+
+```python
+expected = "sha256=" + hmac.new(signing_key, body, hashlib.sha256).hexdigest()
+if not hmac.compare_digest(expected, request.headers["X-Cloudfall-Signature"]):
+    raise PermissionError("bad signature")
+```
+
+A call that does not answer `2xx` within 10 seconds is retried three times,
+then written to the journal as `webhook-failed`. It never changes the answer
+to Alertmanager, so a slow automation cannot cause a second issue.
+
+A webhook is called only for a notification the bridge answered `200`, which
+means every matching `githubIssue` receiver of the application succeeded or
+held back on its limit. So while a `githubIssue` receiver of the application
+is stopped or GitHub fails, the webhooks stay silent for every notification
+that receiver matches; the delivery that succeeds later calls them once and
+names every issue written for its alerts. An application with `webhook`
+receivers alone has each webhook called for every notification the bridge
+could read and the webhook's `match` accepts, as long as its signing key
+was loaded.
+
+### One alert for a failed host
+
+Without `hostDown`, a server that fails sends one message per alert on it.
+With it, the stack sends one alert for the host and silences the rest:
+
+```yaml
+spec:
+  alerting:
+    hostDown:
+      afterSeconds: 180
+```
+
+The rule file gains one built-in rule, `cloudfall_host_down`. It reads
+`node_uname_info`, the host metric Alloy on every collector server sends,
+and fires for each collector server of the stack that reported in the last
+24 hours and not in the last `afterSeconds` (60 to 3600, default 120). The
+rule then waits one evaluation more (its `for` is
+`metrics.collection.intervalSeconds`), so the alert fires `afterSeconds`
+plus one to two collection intervals after the server's last report. Its
+labels are `server`, `environment`, `severity: critical`, `kind: cause`,
+`measure: host-down` and `cloudfall_rule: host-down`, and no `application`.
+
+- `afterSeconds` must be at least twice `metrics.collection.intervalSeconds`:
+  under that, the window would not hold two reports of a server that still
+  reports, so a late or lost report could fire the host alert and silence
+  the server's other alerts. `config validate` refuses it with
+  `logging_host_down_after_too_short` and names the smallest delay that
+  passes. The default of 120 is refused the same way for an interval above 60
+- The wait of one evaluation is for the backend's own outage: when
+  Prometheus was away for longer than `afterSeconds`, its first evaluation
+  may come before the collectors sent what they held, and would find every
+  server silent. It covers one evaluation and no more: if the gateway stays
+  unreachable for longer while Prometheus runs, the host alert fires for
+  every server
+- A server that never reported is not watched, and neither is one taken out
+  of `collectors.servers`
+- The alert resolves when the server reports again. It also resolves by
+  itself after 24 hours of silence: from then on nothing says the server is
+  down, and its other alerts are silenced no longer
+
+While `cloudfall_host_down` fires for a server, Alertmanager silences:
+
+- every other alert that carries that `server` label
+- every alert of an application whose components all run on that server and
+  on no other, whatever labels the alert carries
+
+An alert of an application that also runs on a second server, and names no
+server, still notifies. The silence holds for every receiver, the stack's
+own included: that is the one change `hostDown` makes to what they get.
+
+The host alert reaches the stack's own receivers and, with a bridge, the
+operator's wake. It has no `application`, so it opens no issue and calls no
+application's webhook.
+
+Alertmanager silences an alert only while the host alert already fires. A
+rule that fires on missing data should therefore wait longer (its `for`)
+than `afterSeconds` plus two collection intervals, or its alert goes out
+before the host alert exists to silence it.
+
+### Test a receiver
+
+A deploy that passed says each credential loaded. It does not say GitHub
+accepts the token or that the webhook answers. The verify step of a receiver
+is:
+
+```console
+uv run cloudfall alerts test-receiver crm
+uv run cloudfall alerts test-receiver crm --yes
+uv run cloudfall alerts test-receiver crm --receiver incidents --yes
+```
+
+Without `--yes` the command is the plan: each receiver with its repository,
+or its webhook URL's host (never the URL's path, which may be a secret of
+its own), and what `--yes` would write. With `--yes` the bridge tests each
+receiver, or the one `--receiver` names, with the credential it already
+holds:
+
+- each `githubIssue` receiver opens one issue titled `Cloudfall receiver
+  test: <application>/<receiver>` with the declared label and a fixed body,
+  checks GitHub's answer for the label and closes the issue at once. The
+  test issue does not count toward `issuesPerHour`. One that carries the
+  label ends a `label-not-applied` stop; one that does not starts one
+- each `webhook` receiver gets one signed `POST`, tried once, whose body
+  holds `environment`, `application`, `status: test`, empty `issues` and
+  `alerts`, and `sentAt`
+
+The bridge tests only the configuration the test was planned from. The
+command sends the digest of the bridge's configuration as the declaration
+gives it, the one the `alerting.bridge` audit check compares, and a bridge
+that loaded another configuration refuses the call before any request to
+GitHub or a webhook. The command then exits 4 with
+`receivers_bridge_not_deployed`: `error.context.declared` and
+`error.context.running` hold the two digests, and the message says that
+nothing was opened or called and names `cloudfall logging deploy`. So after
+changing anything that file holds (a receiver, an alert rule or a component
+of an application with receivers, the stack's collector servers), deploy
+first, then test. An application or a receiver that is declared and not yet
+deployed gets the same refusal.
+
+The answer lists each receiver under `data.receivers` with `ok`; an issue
+receiver adds the issue's `number` and `url`, `label_applied` and `closed`,
+and a webhook its `http_status`. When GitHub answers a call of the test `401`
+or `403`, the receiver's entry also carries `stopped: github-refused`,
+whatever its `fault`: the receiver is stopped until the bridge restarts, and
+the failure's message says so. A receiver that is not `ok` has a `fault`:
+
+| `fault` | Means |
+| --- | --- |
+| `credential-missing`, `credential-unreadable`, `credential-empty`, `credential-unusable` | the bridge has no usable credential for the receiver; nothing was called |
+| `github-refused` | GitHub answered the token `401` or `403` earlier; nothing was called. Store a token GitHub accepts and deploy, which restarts the bridge |
+| `github-error` | the call that opens the issue failed; `github_status` gives the status |
+| `label-not-applied` | the issue was opened without the declared label: give the token's account triage or push access, then test again |
+| `issue-not-closed` | the test issue was opened and labelled, and stays open: close it by hand |
+| `webhook-not-2xx`, `webhook-no-answer` | the webhook answered outside `2xx`, or not within 10 seconds |
+
+| Exit | When |
+| --- | --- |
+| 0 | the plan, or every receiver passed |
+| 90 `NOT_VERIFIED` | a receiver failed: `error.context.code` is `receiver_test_failed`, `error.context.failed` names the receivers, and the answer still lists what was opened |
+| 5 `NOT_FOUND` | no such application (`application_undeclared`), or it declares no such receiver (`application_receiver_undeclared`) |
+| 4 `PRECONDITION` | the application declares no receivers (`application_receivers_undeclared`), no stack declares a bridge (`receivers_bridge_undeclared`), or the bridge runs another configuration than the declaration gives (`receivers_bridge_not_deployed`) |
+| 87 `ENGINE_STEP_FAILED` | the playbook failed, or the bridge's answer could not be read; `error.context.issues` then holds every issue number and URL that answer carried, since the test may have left one open |
+
+`cloudfall alerts test <server>` stays what it was: the test of a server's
+own alert channel.
+
+### Inspect and audit
+
+`inspect` records, on a backend whose stack declares a bridge, whether
+`cloudfall-receivers.service` runs and what the bridge's loopback `GET
+/v1/status` reports: the SHA-256 of the configuration it loaded and, per
+receiver, whether it is ready and why not. `cloudfall audit` adds the check
+`alerting.bridge`:
+
+- **compliant**: the unit runs, the loaded configuration's digest equals the
+  one the declaration gives, and every receiver is ready
+- **drift**: the unit is stopped, the digest differs (a declaration changed
+  and was not deployed), or a receiver is not ready; the message names each
+  with its reason
+- **unknown**: the bridge was not read
+
+Compliant says each credential loaded, not that GitHub accepts a token: see
+[Things to know](#things-to-know). A stack without a bridge has no such
+check.
+
+### Things to know
+
+- **The first deploy with a bridge repeats firing alerts once.** It moves
+  the stack's own receivers under a new route, which Alertmanager treats as
+  new groups, so every alert that fires at that moment is sent to the
+  stack's own receivers once more
+- **Ready is not accepted.** The bridge reports a receiver ready when its
+  credential loaded, and a restart forgets `github-refused`. So after any
+  restart of the bridge a receiver reads ready, and `audit`'s
+  `alerting.bridge` reads compliant, even with a token GitHub refuses, until
+  the first delivery or an `alerts test-receiver`. Every deploy restarts a
+  bridge that reports a receiver not ready: the deploy then passes with a
+  token GitHub still refuses, and the next alert stops the receiver again.
+  `alerts test-receiver` is what shows GitHub accepts the token
+- **A receiver that is not ready fails the deploy.** One stopped for
+  `label-not-applied` stays stopped through the restart, so every `logging
+  deploy --yes` fails on the backend, before the collectors, until a test
+  issue carries the label. The failure names the command to run
+- **The backend is the trust boundary.** The bridge's routes ask for
+  nothing but loopback. A test issue counts toward no hourly limit, and
+  neither does a comment, so any process on the logging backend can have the
+  bridge open test issues, and through the notify route write comments,
+  without bound
+- **Docker.** In a Docker container that runs systemd (a disposable test
+  host), `LoadCredential=` works only once `/run` is a shared mount: run
+  `mount --make-rshared /run` in the container after `docker run` and before
+  the deploy. Without it the bridge starts without its credentials and `GET
+  /v1/status` reports `credential-missing` for each receiver. After a
+  restart of the container, share `/run` again and then restart
+  `cloudfall-receivers.service`
+- **Downgrade.** The bridge refuses a state file with members it does not
+  know and exits 3. After installing an older Cloudfall release than the one
+  that wrote the file, remove `/var/lib/cloudfall-receivers/state.json` and
+  restart the unit. The bridge then no longer knows what it wrote: it
+  comments once more on the open issue of each firing key, counts the hour
+  from zero and forgets a `label-not-applied` stop
+
+### Remove the bridge
+
+Taking a receiver or an application out of the declaration removes its
+credentials from the backend on the next deploy. Taking `alerting.bridge`
+out, which validates only once no application declares receivers, does
+less: Alertmanager stops routing to the bridge and the gateway stops serving
+the wait route, but nothing removes the bridge itself. Its unit keeps
+running and its tokens stay under `/etc/cloudfall/receivers` until you
+remove them by hand on the backend:
+
+```console
+systemctl disable --now cloudfall-receivers.service
+rm /etc/systemd/system/cloudfall-receivers.service
+systemctl daemon-reload
+rm -r /etc/cloudfall/receivers /var/lib/cloudfall-receivers
+rm /usr/local/lib/cloudfall/cloudfall-receivers.py
+```
+
+Revoke the tokens on GitHub as well: removing a file from the backend does
+not end the token.
 
 ## Application telemetry and log rules
 

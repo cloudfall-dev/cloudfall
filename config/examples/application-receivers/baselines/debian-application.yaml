@@ -1,0 +1,62 @@
+---
+apiVersion: cloudfall/v1
+kind: Baseline
+metadata:
+  id: debian-application
+  description: Baseline for dedicated Debian application servers
+spec:
+  os:
+    distribution: Debian
+    versions:
+      - "12"
+      - "13"
+    serviceManager: systemd
+  storage:
+    softwareRaid:
+      level: raid1
+      minimumActiveDevices: 2
+      minimumUsableBytes: 900000000000
+    mounts:
+      - path: /
+        filesystem: ext4
+        minimumBytes: 850000000000
+    # Volume groups the install made; workload volumes go in here (S-014)
+    pools:
+      - id: data
+        volumeGroup: vg_data
+        primary: /dev/nvme0n1p5
+        secondary: /dev/nvme1n1p5
+  packages:
+    required:
+      - name: acl
+      - name: ca-certificates
+      - name: curl
+      - name: git
+      - name: rsync
+      - name: unzip
+    forbidden:
+      - telnetd
+  services:
+    required:
+      - name: ssh.service
+        state: running
+        status: enabled
+      - name: apt-daily.timer
+        state: running
+        status: enabled
+  firewall:
+    policy: default-deny
+    allowedInbound:
+      - port: 80
+        protocol: tcp
+        description: http
+      - port: 443
+        protocol: tcp
+        description: https
+  configuration:
+    files:
+      - path: /etc/ssh/sshd_config
+        capture: hash
+        owner: root
+        group: root
+        mode: "0644"
