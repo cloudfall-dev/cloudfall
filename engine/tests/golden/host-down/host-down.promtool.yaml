@@ -1,0 +1,215 @@
+# S-030-16, for `promtool test rules`: when cloudfall_host_down fires. The rule
+# file beside it is what the example project renders with hostDown
+# {afterSeconds: 300} over the collector servers h1 and h2, held to the
+# template by test_s030_host_down_render.py. Prometheus evaluates it at the
+# stack's collection interval, 60 seconds in the examples, and the rule waits
+# that long too (for: 60s).
+#
+# The timed cases report every 15 seconds and end at 9m45s, between two
+# evaluations, so each evaluation named here reads the same on a Prometheus
+# whose ranges include their start (2.x) and on one whose ranges do not (3.x).
+rule_files:
+  - cloudfall-rules.yaml
+evaluation_interval: 1m
+
+tests:
+  # A server that reported and went silent fires after afterSeconds and one
+  # evaluation more, once, whatever number of series it sent, and for 24
+  # hours at most
+  - name: a server that reported and went silent
+    interval: 15s
+    input_series:
+      - series: 'node_uname_info{environment="production",server="h1",release="6.12.1"}'
+        values: '1x5900'
+      # h2 reports until 9m45s, on a new kernel from 5m15s on, and then stops
+      - series: 'node_uname_info{environment="production",server="h2",release="6.12.1"}'
+        values: '1x20'
+      - series: 'node_uname_info{environment="production",server="h2",release="6.12.2"}'
+        values: '_x21 1x18'
+    alert_rule_test:
+      - alertname: cloudfall_host_down
+        eval_time: 10m
+      # 255 seconds after the last report: it is still in the window
+      - alertname: cloudfall_host_down
+        eval_time: 14m
+      # 315 seconds after it, the first evaluation with no report in the
+      # window: the alert is pending and not sent
+      - alertname: cloudfall_host_down
+        eval_time: 15m
+      # One evaluation later: one alert, for h2 alone
+      - alertname: cloudfall_host_down
+        eval_time: 16m
+        exp_alerts:
+          - exp_labels:
+              server: h2
+              environment: production
+              severity: critical
+              kind: cause
+              measure: host-down
+              cloudfall_rule: host-down
+            exp_annotations:
+              summary: Server h2 sent no host metrics for 300 seconds
+      - alertname: cloudfall_host_down
+        eval_time: 24h9m
+        exp_alerts:
+          - exp_labels:
+              server: h2
+              environment: production
+              severity: critical
+              kind: cause
+              measure: host-down
+              cloudfall_rule: host-down
+            exp_annotations:
+              summary: Server h2 sent no host metrics for 300 seconds
+      # Its last report is older than 24 hours: it is no longer reported
+      - alertname: cloudfall_host_down
+        eval_time: 24h10m
+    promql_expr_test:
+      # What the 15m evaluation above held back
+      - expr: count by (server) (ALERTS{alertname="cloudfall_host_down",alertstate="pending"})
+        eval_time: 15m
+        exp_samples:
+          - labels: '{server="h2"}'
+            value: 1
+
+  # A stale marker, which a collector that shuts down cleanly sends, is no
+  # report: the server fires as one that just stopped
+  - name: a server whose series ended with a stale marker
+    interval: 15s
+    input_series:
+      - series: 'node_uname_info{environment="production",server="h2"}'
+        values: '1x39 stale'
+    alert_rule_test:
+      - alertname: cloudfall_host_down
+        eval_time: 14m
+      - alertname: cloudfall_host_down
+        eval_time: 15m
+      - alertname: cloudfall_host_down
+        eval_time: 16m
+        exp_alerts:
+          - exp_labels:
+              server: h2
+              environment: production
+              severity: critical
+              kind: cause
+              measure: host-down
+              cloudfall_rule: host-down
+            exp_annotations:
+              summary: Server h2 sent no host metrics for 300 seconds
+
+  # Every server's reports stop at once and come back 330 seconds later,
+  # under afterSeconds plus the rule's wait (360): what Prometheus sees when
+  # it was away itself and the collectors then send what they held, or when
+  # the gateway was. One evaluation finds no report of any server; the next
+  # finds them again, and nothing fires
+  - name: a gap in every server's reports shorter than afterSeconds and the wait
+    interval: 15s
+    input_series:
+      - series: 'node_uname_info{environment="production",server="h1"}'
+        values: '1x39 _x21 1x200'
+      - series: 'node_uname_info{environment="production",server="h2"}'
+        values: '1x39 _x21 1x200'
+    alert_rule_test:
+      - alertname: cloudfall_host_down
+        eval_time: 14m
+      - alertname: cloudfall_host_down
+        eval_time: 15m
+      - alertname: cloudfall_host_down
+        eval_time: 16m
+      - alertname: cloudfall_host_down
+        eval_time: 17m
+      - alertname: cloudfall_host_down
+        eval_time: 30m
+    promql_expr_test:
+      # The 15m evaluation did find both servers silent, and held them back
+      - expr: count(ALERTS{alertname="cloudfall_host_down",alertstate="pending"})
+        eval_time: 15m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: count(ALERTS{alertname="cloudfall_host_down"})
+        eval_time: 16m
+
+  # The same gap one evaluation longer, 390 seconds, does fire, for both
+  # servers: the wait covers one evaluation and no more
+  - name: a gap in every server's reports longer than afterSeconds and the wait
+    interval: 15s
+    input_series:
+      - series: 'node_uname_info{environment="production",server="h1"}'
+        values: '1x39 _x25 1x200'
+      - series: 'node_uname_info{environment="production",server="h2"}'
+        values: '1x39 _x25 1x200'
+    alert_rule_test:
+      - alertname: cloudfall_host_down
+        eval_time: 15m
+      - alertname: cloudfall_host_down
+        eval_time: 16m
+        exp_alerts:
+          - exp_labels:
+              server: h1
+              environment: production
+              severity: critical
+              kind: cause
+              measure: host-down
+              cloudfall_rule: host-down
+            exp_annotations:
+              summary: Server h1 sent no host metrics for 300 seconds
+          - exp_labels:
+              server: h2
+              environment: production
+              severity: critical
+              kind: cause
+              measure: host-down
+              cloudfall_rule: host-down
+            exp_annotations:
+              summary: Server h2 sent no host metrics for 300 seconds
+      # The reports are back: both resolve
+      - alertname: cloudfall_host_down
+        eval_time: 17m
+
+  # A collector server that never reported does not fire
+  - name: a server that never reported
+    interval: 1m
+    input_series:
+      - series: 'node_uname_info{environment="production",server="h1"}'
+        values: '1x120'
+    alert_rule_test:
+      - alertname: cloudfall_host_down
+        eval_time: 16m
+      - alertname: cloudfall_host_down
+        eval_time: 2h
+
+  # A server still reporting does not fire, at any point of a day
+  - name: a server still reporting
+    interval: 1m
+    input_series:
+      - series: 'node_uname_info{environment="production",server="h1"}'
+        values: '1x1500'
+      - series: 'node_uname_info{environment="production",server="h2"}'
+        values: '1x1500'
+    alert_rule_test:
+      - alertname: cloudfall_host_down
+        eval_time: 16m
+      - alertname: cloudfall_host_down
+        eval_time: 12h
+      - alertname: cloudfall_host_down
+        eval_time: 25h
+
+  # A server the stack does not collect, a server of another environment and
+  # a server whose id only starts like a collector's are not watched
+  - name: servers outside the stack's collectors
+    interval: 1m
+    input_series:
+      - series: 'node_uname_info{environment="production",server="h3"}'
+        values: '1x10'
+      - series: 'node_uname_info{environment="staging",server="h2"}'
+        values: '1x10'
+      - series: 'node_uname_info{environment="production",server="h10"}'
+        values: '1x10'
+    alert_rule_test:
+      - alertname: cloudfall_host_down
+        eval_time: 16m
+      - alertname: cloudfall_host_down
+        eval_time: 17m
+      - alertname: cloudfall_host_down
+        eval_time: 2h

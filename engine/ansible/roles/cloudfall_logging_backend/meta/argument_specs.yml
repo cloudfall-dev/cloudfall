@@ -257,6 +257,30 @@ argument_specs:
                 type: list
                 elements: str
                 required: true
+      cloudfall_logging_host_down:
+        description: >-
+          What the built-in host alert renders from (S-030), given only for a
+          stack that declares alerting.hostDown: the expression of
+          cloudfall_host_down over the stack's collector servers, and, for
+          each server that is the only one of some applications, the
+          Alertmanager matchers of that server's host alert and of those
+          applications' alerts
+        type: dict
+        options:
+          expr:
+            type: str
+            required: true
+          inhibitions:
+            type: list
+            elements: dict
+            required: true
+            options:
+              serverMatcher:
+                type: str
+                required: true
+              applicationsMatcher:
+                type: str
+                required: true
       cloudfall_alert_rules:
         type: list
         elements: dict

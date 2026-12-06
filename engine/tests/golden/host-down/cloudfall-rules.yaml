@@ -1,0 +1,44 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+groups:
+  - name: cloudfall
+    rules:
+      - alert: crm_request_errors
+        expr: "sum(rate(http_requests_total{application=\"crm\", code=~\"5..\"}[5m])) \u003e 0"
+        for: 5m
+        labels:
+          severity: critical
+          environment: production
+          cloudfall_rule: crm-request-errors
+          application: crm
+          measure: request-errors
+          kind: symptom
+        annotations:
+          summary: "The CRM API answers with server errors"
+      - alert: postgresql_down
+        expr: "pg_up{service=\"postgresql-main\"} == 0"
+        for: 1m
+        labels:
+          severity: critical
+          environment: production
+          cloudfall_rule: postgresql-down
+        annotations:
+          summary: "PostgreSQL postgresql-main is not answering its exporter"
+  # One series, by server, for each collector server that reported in the
+  # last 24 hours and not in the last afterSeconds. The rule waits one
+  # evaluation more (prometheus.yaml.j2 evaluates at the collection
+  # interval): when Prometheus itself was away for longer than afterSeconds,
+  # the first evaluation after its start may come before the collectors sent
+  # what they held, and would find every server silent
+  - name: cloudfall-host
+    rules:
+      - alert: cloudfall_host_down
+        expr: "group by (server) (present_over_time(node_uname_info{environment=\"production\",server=~\"h1|h2\"}[24h])) unless group by (server) (present_over_time(node_uname_info{environment=\"production\"}[300s]))"
+        for: 60s
+        labels:
+          severity: critical
+          environment: production
+          cloudfall_rule: host-down
+          measure: host-down
+          kind: cause
+        annotations:
+          summary: "Server {{ $labels.server }} sent no host metrics for 300 seconds"
