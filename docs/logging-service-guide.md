@@ -644,6 +644,22 @@ labels are `server`, `environment`, `severity: critical`, `kind: cause`,
   server silent. It covers one evaluation and no more: if the gateway stays
   unreachable for longer while Prometheus runs, the host alert fires for
   every server
+- A restart of the backend's Prometheus while a server is down can show
+  the host alert as recovered and then firing again. Alertmanager holds an
+  alert as firing until four times the larger of one minute and the
+  collection interval after Prometheus last sent it, and a restarted
+  Prometheus starts the rule's wait again, so the alert fires one to two
+  collection intervals after the start. When the outage and that wait leave
+  a gap longer than the hold (at an interval of 60, an outage of more than
+  about one to two minutes), Alertmanager reads the host alert as resolved,
+  then as a new firing with a new `startsAt`. The stack's own receivers may
+  be told the recovery and the new firing, as for any alert that resolves
+  and fires again, and with a bridge the operator is woken by each. The host
+  alert reaches no application's receivers, but between the two nothing
+  silences the server's other alerts: one that Alertmanager holds as firing
+  then is told to its receivers, an application's issue and webhook
+  included. This is traced in the rendered configuration and Prometheus'
+  defaults, not seen in a run
 - A server that never reported is not watched, and neither is one taken out
   of `collectors.servers`
 - The alert resolves when the server reports again. It also resolves by
