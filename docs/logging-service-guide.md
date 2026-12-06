@@ -482,8 +482,8 @@ notification carries at most 50 alerts of a group.
 So expect an issue some time after the alert's `startsAt`. Alertmanager can
 hear of an alert up to one collection interval after its `startsAt`
 (`metrics.collection.intervalSeconds`, which is also how often rules are
-evaluated; keep it at 10 or more, since a smaller one breaks the collectors'
-metric scrape today); then come the 30 seconds of `group_wait` and GitHub's
+evaluated; under 10 seconds each scrape's timeout is the interval itself);
+then come the 30 seconds of `group_wait` and GitHub's
 answer. The [proving run](proving-runs/2026-12-05-debian-containers-s030.md)
 saw 40 seconds at an interval of 10, a whole interval and the 30 seconds; at
 an interval of 60 it can be up to 90. `intervalSeconds` is required and has
