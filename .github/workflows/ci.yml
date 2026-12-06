@@ -46,8 +46,42 @@ jobs:
       - name: Type-check
         run: uv run mypy
 
+      # The Prometheus Debian 13 ships, as the backend's hosts run it, so the
+      # host alert's rule test (engine/tests/test_s030_host_down_render.py)
+      # runs here; CLOUDFALL_REQUIRE_PROMTOOL fails that test without it
+      - name: Install promtool
+        env:
+          PROMETHEUS_VERSION: "2.53.3"
+          PROMETHEUS_SHA256: ebe549477a699c464a0cef0d8d55c0cc9972a1b301fc910b5f260cfc3e08f6a3
+        run: |
+          release="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/${release}.tar.gz" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${release}.tar.gz"
+          echo "${PROMETHEUS_SHA256}  ${RUNNER_TEMP}/${release}.tar.gz" | sha256sum --check --strict
+          tar --extract --gzip --file "${RUNNER_TEMP}/${release}.tar.gz" \
+            --directory "${RUNNER_TEMP}" "${release}/promtool"
+          install -D --mode 0755 "${RUNNER_TEMP}/${release}/promtool" "${RUNNER_TEMP}/bin/promtool"
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/bin/promtool" --version
+
       - name: Test
+        env:
+          CLOUDFALL_REQUIRE_PROMTOOL: "1"
         run: uv run pytest
+
+      # The receivers bridge runs on the host's python3, "for Python 3.11 and
+      # later" (Debian 12's): its tests again, with the program on 3.11, and a
+      # test that fails unless the program's interpreter reports 3.11
+      - name: Receivers bridge on Python 3.11
+        env:
+          CLOUDFALL_RECEIVERS_PYTHON_VERSION: "3.11"
+        run: |
+          uv python install 3.11
+          CLOUDFALL_RECEIVERS_PYTHON="$(uv python find --no-project 3.11)"
+          export CLOUDFALL_RECEIVERS_PYTHON
+          "${CLOUDFALL_RECEIVERS_PYTHON}" --version
+          uv run pytest engine/tests/test_s030_receivers_bridge.py
 
       - name: Demo
         working-directory: demo

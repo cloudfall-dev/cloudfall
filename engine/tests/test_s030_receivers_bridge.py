@@ -15,6 +15,7 @@ import hmac
 import http.client
 import json
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -23,7 +24,10 @@ from typing import TYPE_CHECKING, Any, Protocol
 import pytest
 from receivers_bridge import (
     PROGRAM,
+    PYTHON,
+    PYTHON_VERSION,
     SIGNING_KEY,
+    START_SECONDS,
     Bridge,
     Configuration,
     GithubStandIn,
@@ -1969,6 +1973,20 @@ def test_s030_program_is_python_3_11_and_standard_library_only() -> None:
 
     assert imported <= sys.stdlib_module_names
     assert {"http", "ssl", "json"} <= imported
+
+
+def test_s030_program_runs_on_the_python_named() -> None:
+    # CI runs this file again with the bridge on 3.11, and names that version
+    completed = subprocess.run(  # noqa: S603 - the interpreter the bridge runs on
+        [PYTHON, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=START_SECONDS,
+    )
+
+    assert completed.stdout.strip() == PYTHON_VERSION
 
 
 def _crm(configuration: dict[str, Any]) -> dict[str, Any]:
