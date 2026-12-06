@@ -1,0 +1,16 @@
+---
+apiVersion: cloudfall/v1
+kind: AlertRule
+metadata:
+  id: crm-request-errors
+  description: Example metric rule; critical, so it also calls the wake webhook
+spec:
+  environment: production
+  # yamllint disable-line rule:line-length
+  expr: 'sum(rate(http_requests_total{application="crm",status=~"5.."}[5m])) / sum(rate(http_requests_total{application="crm"}[5m])) > 0.05'
+  for: 5m
+  severity: critical
+  summary: More than 5% of crm requests fail
+  application: crm
+  measure: request-errors
+  kind: symptom

@@ -1,0 +1,48 @@
+---
+apiVersion: cloudfall/v1
+kind: Application
+metadata:
+  id: crm
+  description: Example product whose alerts open issues in its own repository
+spec:
+  linuxUser: crm
+  approval: manual
+  components:
+    - crm-api
+  # What the two alert rules of this example read
+  telemetry:
+    metrics:
+      prometheus:
+        - component: crm-api
+          port: 9464
+          path: /metrics
+    logs:
+      - component: crm-api
+        format: json
+        errorClassField: error.fingerprint
+  # Where the application's alerts go. The two secrets are names, never
+  # values: a person stores each with
+  # `cloudfall secrets input <name> --owner crm`
+  alerting:
+    receivers:
+      # One issue per error class in the product's own repository
+      - id: incidents
+        match:
+          kind:
+            - symptom
+            - cause
+        githubIssue:
+          repository: example/crm
+          label: incident
+          key:
+            - error_class
+          issuesPerHour: 5
+          tokenSecret: github-issues-token
+      # One signed call for each critical alert, after its issue was written
+      - id: wake
+        match:
+          severity:
+            - critical
+        webhook:
+          url: https://automation.example.com/hooks/cloudfall
+          signingSecret: wake-signing-key

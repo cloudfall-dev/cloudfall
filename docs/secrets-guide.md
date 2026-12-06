@@ -167,6 +167,12 @@ the command line. Off a terminal without either it exits 4 with
 `INPUT_REQUIRED`. Neither overwrites a stored key, and their answers name the
 key and the value's SHA-256, never the value.
 
+The GitHub token and the signing key an application's alert receivers name
+are input secrets too, kept per application in
+`secrets/<environment>/application-receivers/<application>.env` and stored
+with `cloudfall secrets input <secret> --owner <application>` (see
+[Application receivers](logging-service-guide.md#application-receivers)).
+
 ## Drift detection
 
 Rendering writes an `EnvironmentReceipt` (component, content hash, key

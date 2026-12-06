@@ -1,0 +1,39 @@
+---
+apiVersion: cloudfall/v1
+kind: Component
+metadata:
+  id: crm-api
+  description: Example CRM HTTP API
+spec:
+  application: crm
+  repository:
+    url: https://github.com/example/crm-api.git
+  runtime:
+    type: python
+    version: "3.14"
+    packageManager: uv
+  deployment:
+    strategy: artifact-symlink
+    servers:
+      - h2
+    installRoot: /srv/apps/crm/api
+    retainUntilCleanup: true
+  service:
+    manager: systemd
+    name: crm-api
+    command:
+      - .venv/bin/uvicorn
+      - crm.asgi:application
+      - --host
+      - 127.0.0.1
+      - --port
+      - "8100"
+  healthCheck:
+    type: http
+    scheme: http
+    port: 8100
+    path: /health
+    expectedStatuses:
+      - 200
+    timeoutSeconds: 5
+    attempts: 5
