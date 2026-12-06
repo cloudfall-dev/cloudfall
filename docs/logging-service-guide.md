@@ -455,6 +455,10 @@ The unit is sandboxed:
 - each token and signing key reaches it through systemd `LoadCredential=`,
   never through its command line or its configuration
 
+systemd restarts the bridge 5 seconds after it fails, except when it refuses
+its configuration or command line (exit 2), which no restart cures: then the
+unit stays stopped, and `journalctl -u cloudfall-receivers` names the fault.
+
 The backend needs outbound HTTPS to `api.github.com` and to each declared
 webhook host. The bridge uses no proxy and follows no redirect, so a token
 reaches GitHub's API host alone.
@@ -514,6 +518,12 @@ comment or webhook body), and four labels, each checked before use:
 | `component` | it is a component of the application | left out |
 | `error_class` | it is 1 to 100 letters, digits, `_`, `.`, `:` and `-` | replaced by `unreadable-` and the first 12 hex digits of its SHA-256 |
 
+An alert the bridge cannot read at all (its status, a time or a label of the
+wrong form) is dropped too, with one `alerts-unreadable` journal line per
+reason giving the count, and the rest of its notification is handled.
+Alertmanager does not send a notification again after a `4xx`, so the bridge
+answers `400` only for a notification none of whose alerts it can read.
+
 Everything else comes from the declaration, by the rule's id: `environment`,
 `application`, `measure`, `kind`, `severity` and the rule's `summary`. Times
 are parsed and written again in UTC. No annotation, no other label, no log
@@ -564,7 +574,12 @@ repository and key, so two notifications never both open an issue.
   the last 60 minutes, the bridge opens none, writes one `issue-held-back`
   journal line and tries again on the key's next notification, which
   Alertmanager sends when the group changes, or after 4 hours when it does
-  not. Comments are not limited by it. The count survives a restart
+  not. Comments are not limited by it. The count survives a restart. An
+  issue is counted before the call that opens it, so a bridge that stops
+  right after GitHub opened one still counts it. A call GitHub answers with
+  an error opened nothing and is not counted; one that gets no answer, or
+  an answer the bridge cannot read, stays counted, so the hour may count an
+  issue that never opened
 - **A GitHub error** is written to the journal with its status and the
   repository, and the notification is answered `503`, so Alertmanager sends
   it again. A `401` or `403` stops the receiver (`github-refused`) until the
@@ -595,6 +610,12 @@ expected = "sha256=" + hmac.new(signing_key, body, hashlib.sha256).hexdigest()
 if not hmac.compare_digest(expected, request.headers["X-Cloudfall-Signature"]):
     raise PermissionError("bad signature")
 ```
+
+The bridge trims the spaces, tabs and line breaks around a token or a
+signing key when it reads one, so it signs with the key's bytes without
+them. Give the receiving side the key as trimmed: a key stored with a
+leading space or a trailing newline signs with other bytes than one that
+keeps them.
 
 A call that does not answer `2xx` within 10 seconds is retried three times,
 then written to the journal as `webhook-failed`. It never changes the answer
