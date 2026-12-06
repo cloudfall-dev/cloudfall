@@ -9,6 +9,7 @@ so a test can give two applications receivers.
 
 from __future__ import annotations
 
+import shutil
 from typing import TYPE_CHECKING
 
 from cloudfall.inventory import PlatformInventory
@@ -50,26 +51,15 @@ BRIDGE = f"""    bridge:
 HOST_DOWN = """    hostDown:
       afterSeconds: 300
 """
-LOG_RULE_EXPR = (
-    'sum by (error_class) (count_over_time({application="crm"}'
-    ' | error_class="PaymentDeclined" [5m])) > 0'
+# The log rule of the spec's example, as its example project declares it
+LOG_RULE = (
+    ROOT
+    / "config"
+    / "examples"
+    / "application-receivers"
+    / "alert-rules"
+    / "crm-payment-declined.yaml"
 )
-LOG_RULE = f"""---
-apiVersion: cloudfall/v1
-kind: AlertRule
-metadata:
-  id: crm-payment-declined
-spec:
-  environment: production
-  source: logs
-  expr: '{LOG_RULE_EXPR}'
-  for: 0m
-  severity: warning
-  summary: Payments are being declined
-  application: crm
-  measure: error-class
-  kind: cause
-"""
 
 
 def replace_in(path: Path, old: str, new: str) -> None:
@@ -100,9 +90,7 @@ def receivers_project(
         declare_receivers(project, "crm", receivers)
     if bridge:
         declare_in_alerting(project, BRIDGE)
-    (project / "alert-rules" / "crm-payment-declined.yaml").write_text(
-        LOG_RULE, encoding="utf-8"
-    )
+    shutil.copyfile(LOG_RULE, project / "alert-rules" / LOG_RULE.name)
     return project
 
 
