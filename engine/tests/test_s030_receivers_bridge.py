@@ -704,21 +704,31 @@ def test_s030_10_alerts_written_about_are_remembered_after_a_restart(
     assert len(github.requests) == before
 
 
-class _RefusingOpenGithub(GithubStandIn):
-    """GitHub that lists issues and fails every call that would open one."""
+class _FailingOpenGithub(GithubStandIn):
+    """GitHub that answers the first calls that would open an issue with ``replies``.
 
-    def _open(self, repository: str, sent: dict[str, Any]) -> Reply:  # noqa: ARG002
-        return Reply.of(500, {"message": "the stand-in fails"})
+    Once they are used up, it opens issues as GitHub does.
+    """
+
+    def __init__(self, *replies: Reply) -> None:
+        super().__init__()
+        self.replies = list(replies)
+
+    def _open(self, repository: str, sent: dict[str, Any]) -> Reply:
+        with self._lock:
+            reply = self.replies.pop(0) if self.replies else None
+        return super()._open(repository, sent) if reply is None else reply
 
 
-def test_s030_10_a_failed_open_call_is_counted(start: Start) -> None:
-    """#708: the count is written before the call, and a failed call keeps it."""
-    with _RefusingOpenGithub() as github:
+def test_s030_10_an_open_call_whose_answer_cannot_be_read_is_counted(
+    start: Start,
+) -> None:
+    """#708: GitHub may have opened the issue, so the count written before stays."""
+    with _FailingOpenGithub(Reply(201, b"{not json")) as github:
         bridge = start(config(github, issues_receiver(issuesPerHour=1)))
 
         assert bridge.notify("crm", alert(**DECLINED)).status == 503
 
-        assert github.issues_of() == []
         assert len(bridge.state()["receivers"]["crm/incidents"]["opened"]) == 1
         # So the hour's one issue is spent: the next key is held back
         assert bridge.notify(
@@ -728,6 +738,28 @@ def test_s030_10_a_failed_open_call_is_counted(start: Start) -> None:
             "issue-held-back application=crm receiver=incidents"
         )
         assert [each.method for each in github.writes()] == ["POST"]
+
+
+def test_s030_10_an_open_call_github_refused_is_not_counted(start: Start) -> None:
+    """#708: a status other than 201 opened nothing, so Alertmanager's retries go on.
+
+    Counted, five 500s would spend the hour of the default limit, and the
+    sixth retry would be held back with 200, ending the retries (S-030-13).
+    """
+    refused = Reply.of(500, {"message": "the stand-in fails"})
+    with _FailingOpenGithub(*[refused] * 5) as github:
+        bridge = start(config(github, issues_receiver()))
+
+        for _ in range(5):
+            assert bridge.notify("crm", alert(**DECLINED)).status == 503
+            assert bridge.state()["receivers"]["crm/incidents"]["opened"] == []
+
+        assert bridge.notify("crm", alert(**DECLINED)).status == 200
+
+        [issue] = github.issues_of()
+        assert issue.title == TITLE
+        assert len(bridge.state()["receivers"]["crm/incidents"]["opened"]) == 1
+        assert [each.method for each in github.writes()] == ["POST"] * 6
 
 
 class _AnsweringLateGithub(GithubStandIn):
