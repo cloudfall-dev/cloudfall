@@ -3,6 +3,22 @@
 # group or physical volume, too little free space, a volume of another type,
 # on other disks or with another filesystem, and a mount path that holds files
 # or is mounted from another device. These tasks only run what it decided.
+#
+# mkfs.ext4 and the resize2fs that lvextend --resizefs runs come from
+# e2fsprogs, which a minimal Debian image does not carry. It is installed
+# before the first lvcreate, so a run never leaves a volume without a
+# filesystem for lack of it (#707).
+- name: Install the ext4 tools before a volume is made or grown
+  ansible.builtin.apt:
+    name: e2fsprogs
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: >-
+    cloudfall_volumes_actions
+    | selectattr('action', 'in', ['create', 'grow'])
+    | list | length > 0
+
 - name: Create each missing volume on its declared physical volumes
   ansible.builtin.command:
     argv: >-

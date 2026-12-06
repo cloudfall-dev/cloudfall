@@ -8,6 +8,10 @@
 {% macro alloy_string(value) %}{{ value | replace('\\', '\\\\') | replace('"', '\\"') }}{% endmacro %}
 {# Each segment quoted, so JMESPath reads a segment such as 0 as a key #}
 {% macro json_path(field) %}\"{{ field.split('.') | join('\\".\\"') }}\"{% endmacro %}
+{# A scrape's timeout is the smaller of the interval and 10 seconds: Alloy
+   refuses a timeout longer than the interval, and its default is 10s, so the
+   line is written only under 10 seconds (#705) #}
+{% set scrape_seconds = cloudfall_logging_collector_stack.metrics.collection.intervalSeconds %}
 logging {
   level  = "info"
   format = "logfmt"
@@ -99,7 +103,10 @@ prometheus.exporter.unix "host" {
 prometheus.scrape "host" {
   targets         = prometheus.exporter.unix.host.targets
   forward_to      = [prometheus.remote_write.cloudfall.receiver]
-  scrape_interval = "{{ cloudfall_logging_collector_stack.metrics.collection.intervalSeconds }}s"
+  scrape_interval = "{{ scrape_seconds }}s"
+{% if scrape_seconds < 10 %}
+  scrape_timeout  = "{{ scrape_seconds }}s"
+{% endif %}
 }
 
 prometheus.remote_write "cloudfall" {
@@ -143,7 +150,10 @@ prometheus.scrape "{{ name }}" {
   metrics_path    = "{{ alloy_string(scrape.path) }}"
   job_name        = "{{ scrape.component }}"
   forward_to      = [prometheus.relabel.{{ name }}.receiver]
-  scrape_interval = "{{ cloudfall_logging_collector_stack.metrics.collection.intervalSeconds }}s"
+  scrape_interval = "{{ scrape_seconds }}s"
+{% if scrape_seconds < 10 %}
+  scrape_timeout  = "{{ scrape_seconds }}s"
+{% endif %}
 }
 {% endfor %}
 {% for service in cloudfall_services | default([]) %}
@@ -199,7 +209,10 @@ prometheus.relabel "{{ component }}" {
 prometheus.scrape "{{ component }}" {
   targets         = prometheus.exporter.{{ exporter }}.{{ component }}.targets
   forward_to      = [prometheus.relabel.{{ component }}.receiver]
-  scrape_interval = "{{ cloudfall_logging_collector_stack.metrics.collection.intervalSeconds }}s"
+  scrape_interval = "{{ scrape_seconds }}s"
+{% if scrape_seconds < 10 %}
+  scrape_timeout  = "{{ scrape_seconds }}s"
+{% endif %}
 }
 {% endif %}
 {% endfor %}

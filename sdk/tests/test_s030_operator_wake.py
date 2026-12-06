@@ -8,6 +8,7 @@ local stand-in for the gateway that asks for the same client certificate.
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import ipaddress
 import itertools
@@ -772,8 +773,6 @@ def _operator_run(
         *("--gateway-ca", str(material.ca)),
         *("--gateway-cert", str(material.certificate)),
         *("--gateway-key", str(material.key)),
-        # A field named `pass` is masked as if it held a password.
-        "--unmask",
         *flags,
     ]
 
@@ -880,3 +879,51 @@ def test_s030_19_operator_run_without_an_interval_never_asks_the_route(
     assert len(gateway.fetched) == 1
     assert gateway.asked == []
     assert _WARNING not in captured.out + captured.err
+
+
+# A credential-like value: base64 of 32 bytes, mixed case and digits.
+_SECRET_LOOKING_NAME = base64.b64encode(bytes(range(7, 7 * 33, 7))).decode()
+
+
+def test_operator_run_shows_the_pass_kind_unmasked_and_masks_the_rest(
+    tmp_path: Path,
+    material: _Material,
+    serve: _Serve,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # An alert no declared service matches is skipped under its name, which
+    # here looks like a credential.
+    skipped = {
+        "state": "firing",
+        "activeAt": "2026-12-06T00:00:00Z",
+        "labels": {
+            "alertname": _SECRET_LOOKING_NAME,
+            "cloudfall_rule": "ghost-rule",
+            "severity": "critical",
+            "environment": "production",
+            "server": "ghost-server",
+            "service": "ghost-service",
+        },
+    }
+    alerts = json.dumps({"status": "success", "data": {"alerts": [skipped]}})
+    gateway = serve(_Gateway(alerts=[alerts]))
+
+    exit_code = main(_operator_run(tmp_path, gateway, material))
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    lines = [json.loads(text) for text in captured.out.splitlines()]
+    (line,) = [line for line in lines if line.get("skipped")]
+    # `pass` is a credential's name to the masking, but holds the pass's kind.
+    assert line["pass"] == PassKind.ALERTS.value
+    # Masking stays on for every other field without --unmask.
+    (masked,) = line["skipped"]
+    assert masked["name"].startswith("[BASE64:")
+    assert _SECRET_LOOKING_NAME not in captured.out + captured.err
+    # The masking warning on stderr names what it masked, and not `pass`.
+    (masking,) = [
+        json.loads(text)
+        for text in captured.err.splitlines()
+        if "HIGH_ENTROPY_MASKED" in text
+    ]
+    assert masking["context"]["paths"] == ["data.skipped[0].name"]

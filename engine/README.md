@@ -396,7 +396,14 @@ or pass `--extra-vars cloudfall_nginx_site_http2=false` to
 `ansible-playbook`. The proxy discards any
 client-supplied forwarding chain and sends only the canonical
 `$remote_addr` as `X-Forwarded-For` and `X-Real-IP`, so upstream
-applications cannot be spoofed by forged headers. When TLS is required the
+applications cannot be spoofed by forged headers. Behind a proxied
+Cloudflare edge (`spec.edge.provider: cloudflare` with
+`spec.edge.mode: proxied`) the peer is a Cloudflare address, so every server
+block of that Domain takes the visitor from `CF-Connecting-IP`, trusted only
+from the ranges in `cloudfall_nginx_site_cloudflare_ranges`; `$remote_addr`,
+and so the forwarded address and the access log, is then the visitor. The
+role pins Cloudflare's published ranges as that variable's default; an
+inventory can override it when Cloudflare changes its ranges. When TLS is required the
 `certbot.timer` renewal unit is enabled, and every successful run writes a
 schema-valid deployment receipt on the controller; a failed run never emits
 a receipt.
