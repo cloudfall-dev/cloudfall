@@ -414,8 +414,9 @@ Removing the file and entering each of the application's secrets again
 does the same.
 
 The plan names a missing secret in `data.missing` as `<secret> of
-<application>`. With `--yes` and one missing, the deploy stops with exit 4
-and `INPUT_REQUIRED` before any change. Otherwise it stages each value in a
+<application>`. With `--yes` and one missing, the deploy stops before any
+change, with `PRECONDITION` (exit 4) and `INPUT_REQUIRED` in
+`error.context.code`. Otherwise it stages each value in a
 `0600` file on the controller and copies it to
 `/etc/cloudfall/receivers/<application>/<secret>` on the backend (`0640`,
 `root` and the bridge's group). The store is the source of truth here: a
@@ -478,18 +479,21 @@ An application's group waits 30 seconds before its first notification
 (`group_interval`) and every 4 hours when it did not (`repeat_interval`). One
 notification carries at most 50 alerts of a group.
 
-So expect an issue some time after the alert's `startsAt`: up to one
-collection interval (`metrics.collection.intervalSeconds`, which is also how
-often rules are evaluated; keep it at 10 or more, since a smaller one breaks
-the collectors' metric scrape today), plus the 30 seconds of `group_wait`,
-plus GitHub's answer. The [proving
-run](proving-runs/2026-12-05-debian-containers-s030.md) saw 40 seconds at an
-interval of 10; at an interval of 60 it can be up to 90. `intervalSeconds`
-is required and has no default, so an issue within a minute of `startsAt`
-takes a short interval.
+So expect an issue some time after the alert's `startsAt`. Alertmanager can
+hear of an alert up to one collection interval after its `startsAt`
+(`metrics.collection.intervalSeconds`, which is also how often rules are
+evaluated; keep it at 10 or more, since a smaller one breaks the collectors'
+metric scrape today); then come the 30 seconds of `group_wait` and GitHub's
+answer. The [proving run](proving-runs/2026-12-05-debian-containers-s030.md)
+saw 40 seconds at an interval of 10, a whole interval and the 30 seconds; at
+an interval of 60 it can be up to 90. `intervalSeconds` is required and has
+no default, so where an issue has to come within a minute of `startsAt`,
+choose a short interval.
 
-The bridge writes one line per event to its journal, with ids, counts and
-statuses only:
+The bridge writes one line per event to its journal. A line holds ids,
+counts and statuses, and a line about an issue also names its key, which
+holds the checked `error_class` and `component` when the receiver's `key`
+names them. Nothing else from a notification is written:
 
 ```console
 journalctl -u cloudfall-receivers
@@ -499,8 +503,9 @@ journalctl -u cloudfall-receivers
 
 An agent may read the issue and act on it, so nothing a user or a third
 party wrote may reach one. From a notification the bridge reads only, per
-alert: its status, its start and end time, and four labels, each checked
-before use:
+alert: its status, its start and end time, its `fingerprint` (the alert's
+identity when it is hex, kept in the bridge's state and written to no issue,
+comment or webhook body), and four labels, each checked before use:
 
 | Read from the alert | Accepted when | Otherwise |
 | --- | --- | --- |
@@ -601,7 +606,9 @@ held back on its limit. So while a `githubIssue` receiver of the application
 is stopped or GitHub fails, the webhooks stay silent for every notification
 that receiver matches; the delivery that succeeds later calls them once and
 names every issue written for its alerts. An application with `webhook`
-receivers alone is always called.
+receivers alone has each webhook called for every notification the bridge
+could read and the webhook's `match` accepts, as long as its signing key
+was loaded.
 
 ### One alert for a failed host
 
