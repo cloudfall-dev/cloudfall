@@ -348,7 +348,7 @@ root, as `restart` and `rollback` already do. The check must be safe to run
 at any time against the live service.
 
 The first slice supports Python components managed by uv on
-x86_64 Debian hosts.
+x86_64 and aarch64 Debian hosts.
 
 ## Public domain routes
 
