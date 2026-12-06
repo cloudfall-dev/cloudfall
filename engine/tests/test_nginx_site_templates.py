@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from pathlib import Path
 from typing import cast
 
@@ -62,7 +63,87 @@ def _render(
         cloudfall_nginx_site_tls_active=tls_active,
         cloudfall_nginx_site_version=nginx_version,
         cloudfall_nginx_site_http2=http2,
+        cloudfall_nginx_site_cloudflare_ranges=CLOUDFLARE_RANGES,
     )
+
+
+CLOUDFLARE_RANGES = ["173.245.48.0/20", "2400:cb00::/32"]
+
+
+def _role_defaults() -> dict[str, object]:
+    defaults = (TEMPLATES.parent / "defaults" / "main.yml").read_text("utf-8")
+    return cast("dict[str, object]", yaml.safe_load(defaults))
+
+
+def _edge_domain(edge: dict[str, str]) -> dict[str, object]:
+    return _domain() | {"edge": edge}
+
+
+def test_every_default_cloudflare_range_is_a_strict_cidr() -> None:
+    """A host bit set or a typo would make Nginx refuse, or trust, too much."""
+    ranges = _role_defaults()["cloudfall_nginx_site_cloudflare_ranges"]
+
+    assert isinstance(ranges, list)
+    networks = [ipaddress.ip_network(cidr, strict=True) for cidr in ranges]
+    assert {network.version for network in networks} == {4, 6}
+    assert len(set(networks)) == len(networks)
+
+
+def test_the_cloudflare_ranges_are_declared_in_the_argument_spec() -> None:
+    specs = yaml.safe_load(
+        (TEMPLATES.parent / "meta" / "argument_specs.yml").read_text("utf-8")
+    )
+    option = specs["argument_specs"]["main"]["options"][
+        "cloudfall_nginx_site_cloudflare_ranges"
+    ]
+
+    assert option["type"] == "list"
+    assert option["elements"] == "str"
+
+
+@pytest.mark.parametrize("tls_active", [True, False])
+def test_a_proxied_cloudflare_domain_trusts_cf_connecting_ip_in_every_block(
+    *, tls_active: bool
+) -> None:
+    """Otherwise the access log and the upstream see a Cloudflare edge (#721)."""
+    rendered = _render(
+        tls_active=tls_active,
+        domain=_edge_domain({"provider": "cloudflare", "mode": "proxied"}),
+    )
+    blocks = rendered.split("\nserver {\n")[1:]
+    real_ip = (
+        "    real_ip_header CF-Connecting-IP;\n"
+        "    set_real_ip_from 173.245.48.0/20;\n"
+        "    set_real_ip_from 2400:cb00::/32;\n"
+        "\n"
+    )
+
+    assert len(blocks) == (2 if tls_active else 1)
+    for block in blocks:
+        assert real_ip in block
+    assert rendered.count("real_ip_header") == len(blocks)
+    assert "proxy_set_header X-Real-IP $remote_addr;" in rendered
+    assert "proxy_set_header X-Forwarded-For $remote_addr;" in rendered
+    assert "proxy_add_x_forwarded_for" not in rendered
+
+
+@pytest.mark.parametrize(
+    "edge",
+    [
+        {"provider": "cloudflare", "mode": "dns-only"},
+        {"provider": "other", "mode": "proxied"},
+        {"provider": "cloudflare"},
+        {},
+    ],
+)
+@pytest.mark.parametrize("tls_active", [True, False])
+def test_a_domain_not_proxied_by_cloudflare_renders_no_real_ip(
+    *, tls_active: bool, edge: dict[str, str]
+) -> None:
+    rendered = _render(tls_active=tls_active, domain=_edge_domain(edge))
+
+    assert "real_ip" not in rendered
+    assert rendered == _render(tls_active=tls_active)
 
 
 def test_site_discards_client_forwarding_headers() -> None:
