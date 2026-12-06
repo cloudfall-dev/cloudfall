@@ -499,13 +499,19 @@ criterion:
   `alerting.alertmanager`. Holds
 - S-030-3: `test_s030_3_*` in `sdk/tests/test_s030_receivers_deploy.py` read each secret
   from `requirements show` as `needs-input` on the backend, owned by the application, and
-  `met` once `secrets input` stored it; `logging deploy --yes` with one missing exits 4
-  with `PRECONDITION` and `error.context.code` `INPUT_REQUIRED`, and with a stored token
-  that does not start with `github_pat_` it exits 4 with `PRECONDITION` and
-  `github_token_not_fine_grained`; after both the project's files are as before and no
-  playbook ran. Both refusals belong to `--yes`: the plan, without it, exits 0, names a
-  missing secret in `data.missing` and does not read the token. Holds, for
-  `logging deploy --yes`
+  `met` once `secrets input` stored it.
+  `test_s030_3_a_missing_secret_stops_the_deploy_before_anything_changes` runs
+  `logging deploy --yes` with one missing: exit 4, `PRECONDITION`, `error.context.code`
+  `INPUT_REQUIRED` and the names the plan gave in `data.missing`.
+  `test_s030_3_a_token_that_is_not_fine_grained_stops_the_deploy` stores a token that
+  does not start with `github_pat_`: the plan exits 0 with nothing missing, and `--yes`
+  is refused with `PRECONDITION` and `github_token_not_fine_grained`. After both
+  refusals the project's files are as before and no playbook ran. The second test does
+  not assert the exit code: it is 4 in the code, where the command raises
+  `Exit.PRECONDITION`. Both refusals belong to `--yes`: the plan, without it, exits 0
+  and names a missing secret in `data.missing`. That the plan does not read the token
+  is true in the code (`preview_logging_deploy` asks the store for key names only) and
+  asserted by no test. Holds, for `logging deploy --yes`
 - S-030-4: `test_s006_12_examples_render_byte_identical` in
   `engine/tests/test_examples_render_unchanged.py` compares the examples' Alertmanager
   configuration, rule file and gateway configuration with golden copies; those of the
@@ -531,8 +537,9 @@ criterion:
   find neither in any `ansible-playbook` argv, rendered inventory, `receivers.json`,
   answer or file the project keeps outside its secrets, for `requirements show`,
   `logging deploy` and `alerts test-receiver`, each as a plan and with `--yes`. The
-  proving run searched both hosts and the project for the real token and both signing
-  keys and found each in its credential file alone. Holds
+  proving run searched both hosts, the project and its evidence for the real token and
+  both signing keys, before `alerts test-receiver --yes` and again after it, and found
+  each in its credential file alone. Holds
 - S-030-7: `test_s030_7_*` in `engine/tests/test_s030_receivers_bridge.py` open one issue
   with the declared label, the marker and the title for a first firing, and one for two
   notifications of the same key sent at the same moment. Holds
@@ -575,9 +582,12 @@ criterion:
   the alerts of both applications placed only there and an alert carrying
   `server=apphost` stayed suppressed; the packet capture shows no request to
   `/v1/notify/shop` or `/v1/notify/blog` and none of them at the stack's webhook, which
-  got the host alert once.
+  got the host alert once. The record quotes the capture's requests of that part and
+  what the stack's webhook kept, and
   `test_s030_17_the_record_shows_a_failed_host_silencing_its_alerts` in
-  `engine/tests/test_s030_proving_run.py` holds the record to that. Holds
+  `engine/tests/test_s030_proving_run.py` reads them: no request to an application's
+  route, and one firing `cloudfall_host_down` at `/stack`. The test holds the record,
+  and the record holds the hosts. Holds
 - S-030-18: `test_s030_18_*` in `sdk/tests/test_s030_operator_wake.py` start the next
   round when the sequence moves, run one every `--interval` without a movement, and
   start exactly one more round for a movement during a round;
@@ -634,8 +644,17 @@ Where the build departs from the Behaviour's words, or adds to them:
 - **The webhook** is called only for a notification the bridge answers `200`, once per
   `measure`, `kind` and `severity` in it, and its `issues` also name the issue an earlier
   delivery wrote for alerts that still fire
-- **Resolved**: the comment names only the alerts the bridge wrote about, and more than
-  50 pages of open issues with the label is treated as a GitHub error
+- **What the bridge reads**: beside an alert's status, its times and the four labels,
+  it reads the alert's `fingerprint`, as the alert's identity when it is hex
+  (`_identity` in `cloudfall-receivers.py`), where the Behaviour says it reads "only"
+  those. The identity is kept in the bridge's state and written to no issue, comment
+  or webhook body
+- **Answers to a notification**: beside `200` and `503`, the bridge answers `400` when
+  an alert in the notification cannot be read (`notify-rejected` in the journal) and
+  `404` for an application its configuration does not hold. Alertmanager does not
+  retry a `400`, so such a notification is lost whole
+- **Resolved**: the comment names only the alerts the bridge wrote about, and 50 full
+  pages of open issues with the label are treated as a GitHub error
 - **Alertmanager**: an application's webhook sends at most 50 alerts a notification
   (`max_alerts`), and the operator's route has `group_interval: 5s`, where the Behaviour
   gives it no interval of its own
