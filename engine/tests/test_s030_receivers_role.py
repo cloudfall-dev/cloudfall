@@ -69,6 +69,11 @@ RESTART = "Restart the receivers bridge"
 DELIVER = "Deliver the credentials Cloudfall staged for the receivers bridge"
 REMOVE = "Remove credentials no receiver declares"
 REQUIRE = "Require what the controller rendered for the receivers bridge"
+APPLY = "Apply validated logging backend configuration"
+UNDECLARED = "Remove a receivers bridge the stack no longer declares"
+UNIT_FOUND = "cloudfall_logging_backend_receivers_unit"
+UNIT_FILE = "/etc/systemd/system/cloudfall-receivers.service"
+PROGRAM_FILE = "/usr/local/lib/cloudfall/cloudfall-receivers.py"
 SERVICES = [
     "loki.service",
     "prometheus.service",
@@ -236,7 +241,8 @@ def test_s030_4_without_a_bridge_the_role_installs_none(
     assert not _holds(main[READINESS]["when"], without)
     assert _evaluate(main[ENABLE]["loop"], without) == SERVICES
     assert _evaluate(reader["paths"], without) == []
-    # Every task that names the bridge is one of those four, so none runs
+    # Every task that names the bridge is one of those five, so none installs
+    # it: the one that runs removes a bridge a past deploy installed (#701)
     naming = [
         name
         for name, task in main.items()
@@ -244,7 +250,9 @@ def test_s030_4_without_a_bridge_the_role_installs_none(
             r"cloudfall[-_a-z]*receivers|receivers\.yml|bridge", json.dumps(task)
         )
     ]
-    assert naming == [PREFLIGHT, INCLUDE, ENABLE, READINESS]
+    assert naming == [PREFLIGHT, INCLUDE, UNDECLARED, ENABLE, READINESS]
+    assert _holds(main[UNDECLARED]["when"], without)
+    assert not _holds(main[UNDECLARED]["when"], with_bridge)
 
     # The same conditions do install it for a stack that declares one
     assert _holds(main[INCLUDE]["when"], with_bridge)
@@ -281,6 +289,65 @@ def test_s030_4_a_stack_without_alerting_has_no_wait_route(plain: Path) -> None:
     assert "/api/v1/alerts/wait" not in gateway
     assert not _holds(_tasks("main.yml")[INCLUDE]["when"], context)
     assert _evaluate(_tasks("main.yml")[ENABLE]["loop"], context) == SERVICES[:-1]
+    # A bridge a past deploy installed is removed here too (#701)
+    assert _holds(_tasks("main.yml")[UNDECLARED]["when"], context)
+
+
+def test_a_bridge_taken_out_of_the_declaration_is_removed_from_the_backend(
+    plain: Path, bridged: Path
+) -> None:
+    """#701: the deploy that no longer declares a bridge removes what one left."""
+    main = _tasks("main.yml")
+    names = list(main)
+    undeclared = main[UNDECLARED]
+    find, stop, remove, reload = undeclared["block"]
+    installed = {
+        task[module]["dest"]
+        for task in _tasks("receivers.yml").values()
+        for module in ("ansible.builtin.copy", "ansible.builtin.template")
+        if module in task
+    }
+    (state,) = [
+        line.removeprefix("StateDirectory=")
+        for line in _unit(_context(bridged))
+        if line.startswith("StateDirectory=")
+    ]
+
+    # Only for a stack without a bridge: never while one is declared
+    assert _holds(undeclared["when"], _context(plain))
+    assert not _holds(undeclared["when"], _context(bridged))
+    # Once Alertmanager runs its configuration without the bridge's routes,
+    # so nothing routes to a bridge that is stopped
+    assert names.index(ALERTMANAGER_CONFIGURATION) < names.index(APPLY)
+    assert names.index(APPLY) < names.index(UNDECLARED) < names.index(ENABLE)
+    # The unit is stopped and disabled only where it is installed, so a host
+    # that never had a bridge has nothing to stop
+    assert find["ansible.builtin.stat"] == {"path": UNIT_FILE}
+    assert find["register"] == UNIT_FOUND
+    assert stop["ansible.builtin.systemd_service"] == {
+        "name": "cloudfall-receivers.service",
+        "state": "stopped",
+        "enabled": False,
+    }
+    assert _holds(stop["when"], {UNIT_FOUND: {"stat": {"exists": True}}})
+    assert not _holds(stop["when"], {UNIT_FOUND: {"stat": {"exists": False}}})
+    # The unit, the program, every token and signing key, and the state: what
+    # the bridge's own tasks install, and the unit's state directory
+    assert {UNIT_FILE, PROGRAM_FILE} <= installed
+    assert remove["loop"] == [
+        UNIT_FILE,
+        PROGRAM_FILE,
+        CONFIG_FILE.rpartition("/")[0],
+        f"/var/lib/{state}",
+    ]
+    assert remove["ansible.builtin.file"] == {"path": "{{ item }}", "state": "absent"}
+    # systemd forgets the unit once its file is gone, and only on a host that
+    # had one, so a second deploy changes nothing
+    assert reload["ansible.builtin.systemd_service"] == {"daemon_reload": True}
+    assert _holds(reload["when"], {UNIT_FOUND: {"stat": {"exists": True}}})
+    assert not _holds(reload["when"], {UNIT_FOUND: {"stat": {"exists": False}}})
+    # Nothing restarts what is being removed
+    assert not [task for task in undeclared["block"] if "notify" in task]
 
 
 # --- S-030-5 ---------------------------------------------------------------
