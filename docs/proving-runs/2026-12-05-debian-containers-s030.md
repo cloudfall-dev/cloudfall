@@ -54,9 +54,11 @@ alerting:
         signingSecret: wake-signing-key
 ```
 
-The token was a fine-grained personal access token of the repository's owner, limited
-to that repository with Issues read and write, typed by the owner at
-`cloudfall secrets input github-issues-token --owner shop`. The webhooks' URLs named a
+The token was a fine-grained personal access token of the repository's owner (a
+deploy refuses any other kind), which the owner was asked to limit to that repository
+with Issues read and write and typed at
+`cloudfall secrets input github-issues-token --owner shop`; the run could not read
+its permissions back. The webhooks' URLs named a
 small HTTPS server on `backend` that kept every request with its signature header; the
 stack's own webhook was a second such server over plain HTTP on the loopback.
 
@@ -115,7 +117,8 @@ GitHub's.
   `POST /v1/notify/operator` with that alert at 22:57:14.668Z, `POST /stack` with it at
   22:57:44.673Z, and their recoveries after the host returned (23:01:14.826Z and
   23:02:44.656Z). `shop-silent`, `blog-silent` and `apphost-load-silent` fired on their
-  own at 22:58:25.833Z and stayed `suppressed`, each `inhibitedBy` the host alert. Four
+  own at 22:58:25.833Z and stayed `suppressed`, each `inhibitedBy` the host alert
+  (`8962877d8e05f55a`, the fingerprint of that alert's label set). Four
   alerts were also put into Alertmanager by hand at 22:57:53Z: one of `shop`, one of
   `blog` and one with `server=apphost` stayed suppressed, and a control with
   `server=backend` reached the operator's route and the stack's webhook. There was no
@@ -139,7 +142,7 @@ GitHub's.
   both signing keys in every evidence file, the rendered inventory, the project's
   record and, on both hosts, the whole journal, `/var/log` (the packet captures and the
   webhooks' logs included), `/etc`, the bridge's state and its program found the token
-  in one place, the bridge's credential file under `/etc/cloudfall/receivers/shop/`, and
+  in one place, a credential file of the bridge on `backend`, and
   each signing key in one credential file of the bridge and nowhere else. The search
   read the token from the project's store through a pipe and never printed it
 
@@ -154,9 +157,10 @@ GitHub's.
   already notified every `group_interval` (5 minutes), so the second firing reached the
   bridge 4 minutes after its `startsAt`, and each recovery up to 5 minutes after it
   happened. A firing that starts before the recovery of the one before was told is not
-  told at all: the alert never left the group. Seen in the rehearsal and unchanged here
+  told at all: the alert never left the group. That case was seen in the rehearsal, on the parts
+  before they merged; this run did not repeat it
 - **The operator's route is not delayed that way**: its `group_interval` is 5 seconds,
-  so the control alert's recovery reached the bridge one second after it was resolved
+  so the control alert's recovery reached the bridge within two seconds of being resolved
 - **A stopped receiver stays stopped by design**: a receiver GitHub refuses stays not
   ready until the bridge restarts, and `logging deploy --yes` restarts a bridge that is
   not ready. Ready just after a restart means the credential was loaded, not that GitHub
