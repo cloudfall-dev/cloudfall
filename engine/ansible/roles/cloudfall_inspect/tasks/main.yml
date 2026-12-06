@@ -720,6 +720,13 @@
     - cloudfall_inspect_logging_backend | length > 0
     - cloudfall_inspect_log_rules | length > 0
 
+# A stack without a bridge records nothing here (S-030)
+- name: Collect receivers bridge evidence
+  ansible.builtin.include_tasks: receivers_bridge.yml
+  when:
+    - cloudfall_inspect_logging_backend | length > 0
+    - cloudfall_inspect_logging_backend.alerting.bridge is defined
+
 - name: Collect certificate evidence
   ansible.builtin.include_tasks: certificates.yml
   when: cloudfall_inspect_certificates | length > 0

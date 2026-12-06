@@ -813,6 +813,114 @@ def test_a_receiver_without_its_credential_holds_the_deploy(
     assert not _holds(wait["until"], context)
     message = _evaluate(refuse["ansible.builtin.fail"]["msg"], context)
     assert "not ready (application/receiver): crm/incidents." in message
+    # A credential is not what a test issue mends: no command is named
+    assert "test-receiver" not in message
+
+
+def _not_ready(**reasons: str) -> dict[str, Any]:
+    """Return a status answer whose receivers are not ready, each for a reason."""
+    receivers = [
+        {
+            "application": name.partition("__")[0],
+            "id": name.partition("__")[2],
+            "ready": False,
+            "reason": reason,
+        }
+        for name, reason in reasons.items()
+    ]
+    status = {"configSha256": "0" * 64, "receivers": receivers}
+    return {"status": 200, "content": json.dumps(status)}
+
+
+@pytest.mark.parametrize(
+    ("answer", "commands"),
+    [
+        (
+            _not_ready(crm__incidents="label-not-applied"),
+            "run `cloudfall alerts test-receiver crm`: a test issue",
+        ),
+        # One command an application, however many of its receivers stopped
+        (
+            _not_ready(
+                crm__incidents="label-not-applied",
+                crm__second="label-not-applied",
+                billing__incidents="label-not-applied",
+                billing__wake="credential-missing",
+            ),
+            (
+                "run `cloudfall alerts test-receiver crm`,"
+                " `cloudfall alerts test-receiver billing`: a test issue"
+            ),
+        ),
+        # Another reason is not what a test issue mends
+        (_not_ready(crm__incidents="github-refused"), None),
+        (_not_ready(crm__incidents="credential-empty"), None),
+        (
+            _not_ready(
+                crm__incidents="github-refused", billing__incidents="label-not-applied"
+            ),
+            "run `cloudfall alerts test-receiver billing`: a test issue",
+        ),
+        # A bridge from before the reason was reported, and one that is silent
+        (_answered(incidents=False), None),
+        ({"status": -1, "msg": "Connection refused"}, None),
+    ],
+)
+def test_an_unlabelled_stop_fails_the_deploy_naming_the_test_command(
+    bridged: Path, answer: dict[str, Any], commands: str | None
+) -> None:
+    wait, refuse = _readiness()
+    context = {**_context(bridged), ANSWER: answer}
+
+    message = _evaluate(refuse["ansible.builtin.fail"]["msg"], context)
+
+    assert not _holds(wait["until"], context)
+    assert message.count("test-receiver") == (commands or "").count("test-receiver")
+    if commands is not None:
+        assert commands in message
+        assert "a restart does not end that stop" in message
+    assert message.endswith(
+        ". Read `journalctl -u cloudfall-receivers` on the backend for the reason"
+    )
+    # One line, of ids and words: no secret, no path and nothing unrendered
+    assert "\n" not in message
+    assert "  " not in message
+    assert "/etc/cloudfall" not in message
+    assert "{" not in message
+
+
+def test_a_receiver_stopped_without_its_label_holds_the_deploy_past_a_restart(
+    bridged: Path, tmp_path: Path, started: list[Bridge]
+) -> None:
+    # What the program itself answers after a restart, with the stop it kept
+    wait, refuse = _readiness()
+    _, restart = _first_read_and_restart()
+    context = _context(bridged)
+    bridge, _ = _start(tmp_path / "bridge", context, started)
+    bridge.stop()
+    stopped = {"opened": [], "keys": {}, "stopped": "label-not-applied"}
+    (bridge.state_dir / "state.json").write_text(
+        json.dumps({"version": 1, "receivers": {"crm/incidents": stopped}}),
+        encoding="utf-8",
+    )
+    bridge.start()
+    status = bridge.get("/v1/status")
+    answer = {"status": status.status, "content": status.body.decode("utf-8")}
+
+    assert status.json()["receivers"][0] == {
+        "application": "crm",
+        "id": "incidents",
+        "ready": False,
+        "reason": "label-not-applied",
+    }
+    # The deploy restarts it once, waits, and fails naming the command
+    assert _holds(restart["when"], {**context, FIRST_ANSWER: answer})
+    assert not _holds(wait["until"], {**context, ANSWER: answer})
+    message = _evaluate(
+        refuse["ansible.builtin.fail"]["msg"], {**context, ANSWER: answer}
+    )
+    assert "not ready (application/receiver): crm/incidents." in message
+    assert "run `cloudfall alerts test-receiver crm`: a test issue" in message
 
 
 # --- A bridge that is not ready is restarted once ---------------------------

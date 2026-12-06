@@ -1213,6 +1213,73 @@
             },
             "lokiRulesJson": {
               "$ref": "#/$defs/nullableString"
+            },
+            "bridge": {
+              "description": "The application receivers bridge; read only on a backend whose stack declares one (S-030)",
+              "type": "object",
+              "properties": {
+                "unitActive": {
+                  "description": "Whether cloudfall-receivers.service is running",
+                  "type": "boolean"
+                },
+                "statusAvailable": {
+                  "description": "Whether the bridge's loopback GET /v1/status answered",
+                  "type": "boolean"
+                },
+                "configSha256": {
+                  "description": "The SHA-256 of the configuration the bridge loaded; null when its status was not read",
+                  "anyOf": [
+                    {
+                      "$ref": "common.schema.json#/$defs/sha256"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "receivers": {
+                  "description": "Each receiver the bridge reports, in its order; empty when its status was not read",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "application": {
+                        "$ref": "common.schema.json#/$defs/resourceId"
+                      },
+                      "id": {
+                        "$ref": "common.schema.json#/$defs/resourceId"
+                      },
+                      "ready": {
+                        "type": "boolean"
+                      },
+                      "reason": {
+                        "description": "Why the receiver is not ready, in the bridge's own words",
+                        "enum": [
+                          "credential-missing",
+                          "credential-unreadable",
+                          "credential-empty",
+                          "credential-unusable",
+                          "github-refused",
+                          "label-not-applied"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "application",
+                      "id",
+                      "ready"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "unitActive",
+                "statusAvailable",
+                "configSha256",
+                "receivers"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [

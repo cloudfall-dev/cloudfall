@@ -624,6 +624,34 @@ CLI_COMMANDS: tuple[CommandContract, ...] = (
     ),
     CommandContract(
         "cloudfall",
+        "alerts test-receiver",
+        CommandEffect.SERVERS,
+        "test an application's alert receivers through the receivers bridge: "
+        "one test issue opened and closed, one signed webhook call",
+        gate=_YES,
+        output=(
+            _shape(
+                "status",
+                "action",
+                "application",
+                "server",
+                "receivers:array",
+                "wouldRun",
+                "instruction",
+                when="without `--yes`: the plan, nothing runs",
+            ),
+            _shape(
+                "status",
+                "action",
+                "application",
+                "server",
+                "receivers:array",
+                when="with `--yes`",
+            ),
+        ),
+    ),
+    CommandContract(
+        "cloudfall",
         "baseline converge",
         CommandEffect.SERVERS,
         "converge every server to its baseline, with each host's alert channel",
