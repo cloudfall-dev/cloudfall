@@ -575,9 +575,11 @@ repository and key, so two notifications never both open an issue.
   journal line and tries again on the key's next notification, which
   Alertmanager sends when the group changes, or after 4 hours when it does
   not. Comments are not limited by it. The count survives a restart. An
-  issue is counted before the call that opens it and stays counted when that
-  call fails, so a bridge that stops right after GitHub opened one still
-  counts it; the hour may count an issue that never opened
+  issue is counted before the call that opens it, so a bridge that stops
+  right after GitHub opened one still counts it. A call GitHub answers with
+  an error opened nothing and is not counted; one that gets no answer, or
+  an answer the bridge cannot read, stays counted, so the hour may count an
+  issue that never opened
 - **A GitHub error** is written to the journal with its status and the
   repository, and the notification is answered `503`, so Alertmanager sends
   it again. A `401` or `403` stops the receiver (`github-refused`) until the

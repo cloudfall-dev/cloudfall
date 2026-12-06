@@ -190,8 +190,10 @@ State: ``<state-dir>/state.json``, replaced atomically after each change::
 
 ``opened`` holds when the receiver opened each issue in the last 60 minutes,
 which is what ``issuesPerHour`` counts. Each is written before the call that
-opens the issue and kept when that call fails, so a process that dies after
-GitHub opened it still counts it; ``firing`` holds the alerts the
+opens the issue, so a process that dies after GitHub opened it still counts
+it. It is taken off again when GitHub answers that call with a status other
+than ``201``, which opened nothing, and kept when no answer came or a
+``201`` could not be read; ``firing`` holds the alerts the
 receiver has written about and that have not resolved since, and ``issue``
 the number of the issue it last wrote them to. ``stopped`` is there only
 while the receiver is stopped for ``label-not-applied``. ``issue`` and
@@ -361,6 +363,15 @@ class GithubError(Exception):
     def refused(self) -> bool:
         """Whether GitHub refused the token (``401`` or ``403``)."""
         return self.status in {str(_HTTP_UNAUTHORIZED), str(_HTTP_FORBIDDEN)}
+
+    @property
+    def answered(self) -> bool:
+        """Whether GitHub answered with a status other than the one asked for.
+
+        Not so for a call that got no answer, or whose answer had the status
+        asked for and a body that could not be read.
+        """
+        return self.status.isdigit()
 
 
 class ReceiverStoppedError(Exception):
@@ -1345,11 +1356,21 @@ class State:
             state.stopped = stopped
             self._save_or_exit()
 
-    def count_opening(self, receiver: str) -> None:
-        """Count an issue the receiver is about to open, and save it."""
+    def count_opening(self, receiver: str) -> dt.datetime:
+        """Count an issue the receiver is about to open, save it; return when."""
+        moment = _now()
         with self._lock:
-            self._receivers[receiver].opened.append(_now())
+            self._receivers[receiver].opened.append(moment)
             self._save_or_exit()
+        return moment
+
+    def uncount_opening(self, receiver: str, moment: dt.datetime) -> None:
+        """Take back the count of an issue GitHub did not open, and save it."""
+        with self._lock:
+            opened = self._receivers[receiver].opened
+            if moment in opened:
+                opened.remove(moment)
+                self._save_or_exit()
 
     def record(
         self,
@@ -1676,11 +1697,19 @@ class GithubIssues:
                     "issue-held-back", **receiver.fields, limit=limit, key=key.text
                 )
                 return None
-            # Counted before the call, and kept when it fails: a process that
-            # dies after GitHub's 201 has still counted the issue, so no hour
-            # opens one past the limit. It may count one that never opened.
-            self._state.count_opening(receiver.name)
-            number, labelled = call.open(key.title, issue_body(key, firing))
+            # Counted before the call: a process that dies after GitHub's 201
+            # has still counted the issue, so no hour opens one past the
+            # limit. A call GitHub answered with another status opened
+            # nothing and is taken off again, so Alertmanager's retries are
+            # not held back; one with no answer, or an unreadable 201, may
+            # have opened the issue and stays counted.
+            counted = self._state.count_opening(receiver.name)
+            try:
+                number, labelled = call.open(key.title, issue_body(key, firing))
+            except GithubError as fault:
+                if fault.answered:
+                    self._state.uncount_opening(receiver.name, counted)
+                raise
             self._state.record(receiver.name, key, fired=firing, number=number)
             self._journal.write(
                 "issue-opened", **receiver.fields, number=number, key=key.text
