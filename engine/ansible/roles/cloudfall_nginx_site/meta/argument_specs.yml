@@ -116,3 +116,9 @@ argument_specs:
       cloudfall_nginx_site_worker_user:
         type: str
         default: www-data
+      cloudfall_nginx_site_cloudflare_ranges:
+        type: list
+        elements: str
+        description:
+          - The CIDR ranges a Domain with a proxied Cloudflare edge trusts CF-Connecting-IP from
+          - Defaults to Cloudflare's published IPv4 and IPv6 ranges, pinned in the role's defaults

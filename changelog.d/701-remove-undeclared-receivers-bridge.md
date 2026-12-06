@@ -1,0 +1,3 @@
+### Fixed
+
+- `cloudfall logging deploy --yes` for a `LoggingStack` that no longer declares `alerting.bridge` now removes the receivers bridge a past deploy installed: once Alertmanager has its configuration without the bridge's routes, it stops and disables `cloudfall-receivers.service` and removes its unit, its program, every token and signing key under `/etc/cloudfall/receivers` and its state under `/var/lib/cloudfall-receivers`, then reloads systemd; on a backend that never had a bridge it changes nothing. Before, the unit kept running and the credentials stayed on the host until removed by hand (#701)

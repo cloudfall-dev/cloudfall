@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
+from typing import cast
 
+import pytest
 import yaml
 from cloudfall.inventory import PlatformInventory
 from cloudfall.validation import validate_config
@@ -301,3 +304,72 @@ def test_collector_template_skips_postgres_exporter_without_metrics() -> None:
 
     assert "prometheus.exporter.postgres" not in rendered
     assert "prometheus.exporter.redis" not in rendered
+
+
+# Alloy's prometheus.scrape timeout when the block sets none
+ALLOY_DEFAULT_SCRAPE_TIMEOUT = "10s"
+
+
+def _scrape_blocks(rendered: str) -> list[str]:
+    """Return every top-level ``prometheus.scrape`` block of an Alloy config."""
+    blocks = []
+    start = rendered.find("\nprometheus.scrape ")
+    while start != -1:
+        end = rendered.index("\n}\n", start)
+        blocks.append(rendered[start + 1 : end + 2])
+        start = rendered.find("\nprometheus.scrape ", end)
+    return blocks
+
+
+def _setting(block: str, name: str) -> str | None:
+    for line in block.splitlines():
+        key, _, value = line.strip().partition(" = ")
+        if key.strip() == name:
+            return value.strip().strip('"')
+    return None
+
+
+@pytest.mark.parametrize(
+    ("interval", "timeout"),
+    [(5, "5s"), (9, "9s"), (10, "10s"), (60, "10s")],
+)
+def test_collector_scrape_timeout_never_exceeds_the_interval(
+    interval: int, timeout: str
+) -> None:
+    """Alloy refuses a scrape whose timeout is longer than its interval (#705)."""
+    stack = copy.deepcopy(_logging_stack())
+    metrics = cast("dict[str, dict[str, object]]", stack["metrics"])
+    metrics["collection"]["intervalSeconds"] = interval
+    telemetry = {
+        "scrapes": [
+            {
+                "application": "crm",
+                "component": "crm-backend",
+                "port": 9464,
+                "path": "/metrics",
+            }
+        ],
+        "journals": [],
+        "files": [],
+    }
+    rendered = _render(
+        COLLECTOR_TEMPLATES,
+        "config.alloy.j2",
+        cloudfall_logging_collector_stack=stack,
+        cloudfall_server_id="h1",
+        cloudfall_services=_services(),
+        cloudfall_logging_collector_metrics_role="alloy",
+        cloudfall_logging_telemetry=telemetry,
+    )
+
+    blocks = _scrape_blocks(rendered)
+    assert [block.splitlines()[0] for block in blocks] == [
+        'prometheus.scrape "host" {',
+        'prometheus.scrape "component__crm_backend" {',
+        'prometheus.scrape "postgresql_main" {',
+        'prometheus.scrape "redis_cache" {',
+    ]
+    for block in blocks:
+        assert _setting(block, "scrape_interval") == f"{interval}s"
+        effective = _setting(block, "scrape_timeout") or ALLOY_DEFAULT_SCRAPE_TIMEOUT
+        assert effective == timeout, block
