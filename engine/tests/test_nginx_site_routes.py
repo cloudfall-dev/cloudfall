@@ -131,6 +131,20 @@ def _body_limited_domain(tmp_path: Path) -> dict[str, object]:
     return _host_domain(project)
 
 
+def _edge_domain(tmp_path: Path, mode: str) -> dict[str, object]:
+    """Render the example Domain behind Cloudflare in ``mode`` (#721)."""
+    project = tmp_path / f"project-edge-{mode}"
+    copy_examples(project)
+    path = project / "domains" / "crm-site.yaml"
+    text = path.read_text(encoding="utf-8")
+    edge = "  edge:\n    provider: cloudflare\n    mode: dns-only\n"
+    assert edge in text
+    path.write_text(
+        text.replace(edge, edge.replace("dns-only", mode)), encoding="utf-8"
+    )
+    return _host_domain(project)
+
+
 def _host_domain(project: Path) -> dict[str, object]:
     """Return the one Domain the engine inventory hands proxy server h2."""
     inventory = render_ansible_inventory(
@@ -419,6 +433,64 @@ def test_a_declared_body_limit_reaches_every_server_block(
     servers = _servers(vhost)
     assert len(servers) == (2 if tls == "tls" else 1)
     assert all("    client_max_body_size 55m;\n" in s for s in servers)
+
+
+@pytest.fixture(scope="module")
+def cloudflare_rendered(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
+    """Render the example Domain behind Cloudflare with the default ranges."""
+    tmp_path = tmp_path_factory.mktemp("nginx-site-cloudflare")
+    ranges = {
+        "cloudfall_nginx_site_cloudflare_ranges": _role_default(
+            "cloudfall_nginx_site_cloudflare_ranges"
+        )
+    }
+    return _render_all(
+        tmp_path,
+        {
+            "cloudflare-proxied": _edge_domain(tmp_path, "proxied"),
+            "cloudflare-dns-only": _edge_domain(tmp_path, "dns-only"),
+        },
+        {"cloudflare-proxied": ranges, "cloudflare-dns-only": ranges},
+    )
+
+
+@pytest.mark.parametrize("nginx_version", NGINX_VERSIONS)
+@pytest.mark.parametrize("tls", ["tls", "http"])
+def test_a_proxied_cloudflare_domain_takes_the_visitor_from_cf_connecting_ip(
+    cloudflare_rendered: dict[str, str], tls: str, nginx_version: str
+) -> None:
+    """Every server block trusts CF-Connecting-IP from Cloudflare's ranges (#721).
+
+    The forwarding headers stay the single ``$remote_addr``, which is now the
+    visitor.
+    """
+    name = f"{tls}-{nginx_version}.conf"
+    vhost = cloudflare_rendered[f"cloudflare-proxied/{name}"]
+
+    assert vhost == (GOLDEN / f"cloudflare-proxied-{name}").read_text(
+        encoding="utf-8"
+    )
+    servers = _servers(vhost)
+    assert len(servers) == (2 if tls == "tls" else 1)
+    for server in servers:
+        assert "    real_ip_header CF-Connecting-IP;\n" in server
+        assert "    set_real_ip_from 173.245.48.0/20;\n" in server
+        assert "    set_real_ip_from 2400:cb00::/32;\n" in server
+    assert "proxy_set_header X-Forwarded-For $remote_addr;" in vhost
+    assert "proxy_add_x_forwarded_for" not in vhost
+
+
+@pytest.mark.parametrize("nginx_version", NGINX_VERSIONS)
+@pytest.mark.parametrize("tls", ["tls", "http"])
+def test_a_dns_only_cloudflare_domain_renders_as_before(
+    cloudflare_rendered: dict[str, str], tls: str, nginx_version: str
+) -> None:
+    """Cloudflare only resolves the name, so the peer is the visitor (#721)."""
+    name = f"{tls}-{nginx_version}.conf"
+    vhost = cloudflare_rendered[f"cloudflare-dns-only/{name}"]
+
+    assert vhost == (GOLDEN / name).read_text(encoding="utf-8")
+    assert "real_ip" not in vhost
 
 
 # proves: S-003-2
