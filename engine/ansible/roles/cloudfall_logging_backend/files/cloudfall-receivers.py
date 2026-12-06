@@ -25,7 +25,8 @@ doubles for each later one); both exist so a test need not wait.
 Exit codes: ``2`` for a bad argument, a malformed configuration or no
 credentials directory; ``3`` for a state directory that cannot be read or
 written, or a state file that is malformed; ``4`` when the address cannot be
-bound. Each writes one line to stderr naming the fault. A running program
+bound. Each writes one line to stderr naming the fault; the unit restarts
+the program on any of them but ``2``, which no restart cures. A running program
 whose state can no longer be saved stops with ``3`` too, rather than forget
 what it wrote. The program needs no root, writes nothing outside
 ``--state-dir``, and opens only ``AF_INET``, ``AF_INET6`` and ``AF_UNIX``
@@ -72,10 +73,13 @@ answer and no journal line repeats anything a client sent):
   ``server`` and ``component`` (left out unless declared) and ``error_class``
   (replaced by ``unreadable-<12 hex of its SHA-256>`` unless it matches
   ``[A-Za-z0-9_.:-]{1,100}``). Everything else about an alert comes from the
-  configuration by the rule's id. It answers ``200`` once every matching
+  configuration by the rule's id. An alert it cannot read (a wrong shape,
+  status, time or label) is dropped and counted too, and the rest of the
+  notification is handled. It answers ``200`` once every matching
   ``githubIssue`` receiver succeeded or held back on its limit, ``503``
-  otherwise (Alertmanager retries), ``400`` for a payload it cannot read and
-  ``404`` for an application the configuration does not list.
+  otherwise (Alertmanager retries), ``400`` for a payload that is not a list
+  of alerts or none of whose alerts it can read, and ``404`` for an
+  application the configuration does not list.
 - ``POST /v1/notify/operator``: counts one notification; the body is not
   read for anything.
 - ``GET /v1/wait?after=<n>`` (``n`` from ``-1`` up): answers
@@ -103,9 +107,10 @@ answer and no journal line repeats anything a client sent):
   id>``: test every receiver of the application, or the one named; the
   verify step of a receiver. The body is ``{"configSha256": "<64 hex>"}``,
   the digest of the configuration the caller planned the test from. Any
-  other body is ``400``, and a digest that is not the one ``GET /v1/status``
-  reports is ``409`` with ``{"error": "Conflict", "configSha256": "<the
-  loaded configuration's>"}``: the caller planned from another configuration
+  other body, one that names the member twice included, is ``400``, and a
+  digest that is not the one ``GET /v1/status`` reports is ``409`` with
+  ``{"error": "Conflict", "configSha256": "<the loaded configuration's>"}``:
+  the caller planned from another configuration
   than the one loaded, so nothing is tested and no request goes to GitHub
   or to a webhook. The digest is checked before the names are looked up. A
   github-issue receiver opens one issue titled ``Cloudfall receiver test:
@@ -184,7 +189,11 @@ State: ``<state-dir>/state.json``, replaced atomically after each change::
       "stopped": "label-not-applied"}}}
 
 ``opened`` holds when the receiver opened each issue in the last 60 minutes,
-which is what ``issuesPerHour`` counts; ``firing`` holds the alerts the
+which is what ``issuesPerHour`` counts. Each is written before the call that
+opens the issue, so a process that dies after GitHub opened it still counts
+it. It is taken off again when GitHub answers that call with a status other
+than ``201``, which opened nothing, and kept when no answer came or a
+``201`` could not be read; ``firing`` holds the alerts the
 receiver has written about and that have not resolved since, and ``issue``
 the number of the issue it last wrote them to. ``stopped`` is there only
 while the receiver is stopped for ``label-not-applied``. ``issue`` and
@@ -354,6 +363,15 @@ class GithubError(Exception):
     def refused(self) -> bool:
         """Whether GitHub refused the token (``401`` or ``403``)."""
         return self.status in {str(_HTTP_UNAUTHORIZED), str(_HTTP_FORBIDDEN)}
+
+    @property
+    def answered(self) -> bool:
+        """Whether GitHub answered with a status other than the one asked for.
+
+        Not so for a call that got no answer, or whose answer had the status
+        asked for and a body that could not be read.
+        """
+        return self.status.isdigit()
 
 
 class ReceiverStoppedError(Exception):
@@ -920,10 +938,28 @@ def _malformed(reason: str) -> NoReturn:
     raise MalformedError(reason)
 
 
-def read_alerts(
-    config: Config, application: Application, payload: object
-) -> tuple[list[Alert], int]:
-    """Read a notification's alerts; return them and how many were dropped."""
+@dataclasses.dataclass(frozen=True)
+class Alerts:
+    """A notification's alerts, and those left out of it.
+
+    ``dropped`` counts the alerts of a rule the application does not
+    declare; ``unreadable`` holds the fixed word for each alert that could
+    not be read.
+    """
+
+    alerts: list[Alert]
+    dropped: int
+    unreadable: list[str]
+
+
+def read_alerts(config: Config, application: Application, payload: object) -> Alerts:
+    """Read a notification's alerts, leaving out each one it cannot read.
+
+    Alertmanager does not send a notification again on a ``4xx``, so one
+    alert that cannot be read does not lose the others: it is dropped and
+    counted. Only a payload that is not a list of alerts, or one none of
+    whose alerts can be read, is refused.
+    """
     if not isinstance(payload, dict):
         _malformed("payload")
     listed = payload.get("alerts")
@@ -931,13 +967,20 @@ def read_alerts(
         _malformed("alerts")
     alerts: dict[str, Alert] = {}
     dropped = 0
+    unreadable: list[str] = []
     for each in listed:
-        alert = _read_alert(config, application, each)
+        try:
+            alert = _read_alert(config, application, each)
+        except MalformedError as error:
+            unreadable.append(error.reason)
+            continue
         if alert is None:
             dropped += 1
         else:
             alerts[alert.id] = alert
-    return list(alerts.values()), dropped
+    if unreadable and len(unreadable) == len(listed):
+        _malformed(unreadable[0])
+    return Alerts(alerts=list(alerts.values()), dropped=dropped, unreadable=unreadable)
 
 
 def _label(labels: Mapping[str, object], name: str) -> str | None:
@@ -1313,14 +1356,29 @@ class State:
             state.stopped = stopped
             self._save_or_exit()
 
-    def record(  # noqa: PLR0913 - what one write to GitHub leaves to remember.
+    def count_opening(self, receiver: str) -> dt.datetime:
+        """Count an issue the receiver is about to open, save it; return when."""
+        moment = _now()
+        with self._lock:
+            self._receivers[receiver].opened.append(moment)
+            self._save_or_exit()
+        return moment
+
+    def uncount_opening(self, receiver: str, moment: dt.datetime) -> None:
+        """Take back the count of an issue GitHub did not open, and save it."""
+        with self._lock:
+            opened = self._receivers[receiver].opened
+            if moment in opened:
+                opened.remove(moment)
+                self._save_or_exit()
+
+    def record(
         self,
         receiver: str,
         key: IssueKey,
         *,
         fired: Iterable[Alert] = (),
         resolved: Iterable[Alert] = (),
-        opened: bool = False,
         number: int | None = None,
     ) -> None:
         """Keep what the receiver just wrote about a key, and save it.
@@ -1336,8 +1394,6 @@ class State:
                 firing.pop(alert.id, None)
             if number is not None:
                 state.issues[key.text] = number
-            if opened:
-                state.opened.append(_now())
             self._save_or_exit()
 
     def _save_or_exit(self) -> None:
@@ -1641,10 +1697,20 @@ class GithubIssues:
                     "issue-held-back", **receiver.fields, limit=limit, key=key.text
                 )
                 return None
-            number, labelled = call.open(key.title, issue_body(key, firing))
-            self._state.record(
-                receiver.name, key, fired=firing, opened=True, number=number
-            )
+            # Counted before the call: a process that dies after GitHub's 201
+            # has still counted the issue, so no hour opens one past the
+            # limit. A call GitHub answered with another status opened
+            # nothing and is taken off again, so Alertmanager's retries are
+            # not held back; one with no answer, or an unreadable 201, may
+            # have opened the issue and stays counted.
+            counted = self._state.count_opening(receiver.name)
+            try:
+                number, labelled = call.open(key.title, issue_body(key, firing))
+            except GithubError as fault:
+                if fault.answered:
+                    self._state.uncount_opening(receiver.name, counted)
+                raise
+            self._state.record(receiver.name, key, fired=firing, number=number)
             self._journal.write(
                 "issue-opened", **receiver.fields, number=number, key=key.text
             )
@@ -2010,15 +2076,23 @@ class Bridge:
     def notify(self, application: Application, payload: object) -> int:
         """Handle one notification; return the status to answer with."""
         try:
-            alerts, dropped = read_alerts(self.config, application, payload)
+            read = read_alerts(self.config, application, payload)
         except MalformedError as error:
             self.journal.write(
                 "notify-rejected", application=application.id, reason=error.reason
             )
             return _HTTP_BAD_REQUEST
-        if dropped:
+        alerts = read.alerts
+        if read.dropped:
             self.journal.write(
-                "alerts-dropped", application=application.id, count=dropped
+                "alerts-dropped", application=application.id, count=read.dropped
+            )
+        for reason in sorted(set(read.unreadable)):
+            self.journal.write(
+                "alerts-unreadable",
+                application=application.id,
+                reason=reason,
+                count=read.unreadable.count(reason),
             )
         matched = [
             (each, [alert for alert in alerts if each.match.accepts(alert.rule)])
@@ -2377,7 +2451,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 def _planned_digest(body: bytes) -> str | None:
     """Read the digest a test's caller planned from; ``None`` for any other body."""
     try:
-        sent = cast("object", json.loads(body))
+        # Unique members, as the configuration and the state file are held to
+        sent = cast("object", json.loads(body, object_pairs_hook=_unique_members))
     except (ValueError, RecursionError):
         return None
     if not isinstance(sent, dict) or set(sent) != {"configSha256"}:

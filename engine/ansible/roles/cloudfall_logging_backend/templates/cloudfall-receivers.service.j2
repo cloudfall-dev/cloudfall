@@ -17,6 +17,9 @@ Group=cloudfall-receivers
 ExecStart=/usr/bin/python3 /usr/local/lib/cloudfall/cloudfall-receivers.py --config /etc/cloudfall/receivers/receivers.json --listen {{ bridge.listenAddress }}:{{ bridge.port }} --state-dir /var/lib/cloudfall-receivers{{ credentials_dir }}
 Restart=on-failure
 RestartSec=5
+# Exit 2 is a bad argument, a configuration it refuses or no credentials
+# directory, which no restart cures: the unit stays stopped
+RestartPreventExitStatus=2
 # The one directory the bridge writes: what it opened and wrote about
 StateDirectory=cloudfall-receivers
 StateDirectoryMode=0750
