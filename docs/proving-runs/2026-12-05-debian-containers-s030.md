@@ -79,6 +79,10 @@ The stack was built from nothing with the public entry points, every one exit 0:
 `cloudfall-engine playbook run services`, `cloudfall requirements show`,
 `cloudfall logging deploy` and `--yes`, `cloudfall deploy shop-web --yes` and
 `blog-web`, `cloudfall health` for both, then `cloudfall observe` and `cloudfall audit`.
+The two releases deployed (`20261205T184913Z-4dfb930` of `shop-web` and
+`20261205T184915Z-4dfb930` of `blog-web`) were not built in this run: the rehearsal
+built them with `cloudfall-engine artifact build`, before the hosts were rebuilt, and
+`artifact build` is not among this run's commands.
 
 Every request Alertmanager made to the bridge (`127.0.0.1:9095`) and to the stack's
 webhook (`127.0.0.1:9099`) was recorded by a packet capture on the backend's loopback,
@@ -123,7 +127,30 @@ GitHub's.
   `blog` and one with `server=apphost` stayed suppressed, and a control with
   `server=backend` reached the operator's route and the stack's webhook. There was no
   `POST /v1/notify/shop` and none to `/v1/notify/blog`, no line in the bridge's journal,
-  no call to the applications' webhooks, no new issue and no new comment
+  no call to the applications' webhooks, no new issue and no new comment. Every request
+  the capture holds to the bridge (`:9095`) and to the stack's webhook (`:9099`) from
+  the kill to the end of the part, the `GET /v1/wait` of the run's own watcher left
+  out (the two `GET /v1/status` are the run's):
+
+  ```text
+  22:57:14.668Z :9095 POST /v1/notify/operator notification=firing alerts=[cloudfall_host_down{server=apphost}]
+  22:57:44.673Z :9099 POST /stack notification=firing alerts=[cloudfall_host_down{server=apphost}]
+  22:57:53.776Z :9095 POST /v1/notify/operator notification=firing alerts=[prove650_control{server=backend}]
+  22:58:23.776Z :9099 POST /stack notification=firing alerts=[prove650_control{server=backend}]
+  23:00:27.256Z :9095 GET /v1/status notification=- alerts=[]
+  23:00:28.848Z :9095 POST /v1/notify/operator notification=resolved alerts=[prove650_control{server=backend}]
+  23:01:14.826Z :9095 POST /v1/notify/operator notification=resolved alerts=[cloudfall_host_down{server=apphost}]
+  23:02:44.656Z :9099 POST /stack notification=resolved alerts=[cloudfall_host_down{server=apphost}]
+  23:03:21.317Z :9095 GET /v1/status notification=- alerts=[]
+  ```
+
+  What the stack's webhook kept of that time, one line per request:
+
+  ```text
+  {"time":"2026-12-05T22:57:44.674+00:00","path":"/stack","signature":null,"status":"firing","alerts":[{"alertname":"cloudfall_host_down","rule":"host-down","server":"apphost"}],"issues":null}
+  {"time":"2026-12-05T22:58:23.777+00:00","path":"/stack","signature":null,"status":"firing","alerts":[{"alertname":"prove650_control","rule":"prove650-control","server":"backend"}],"issues":null}
+  {"time":"2026-12-05T23:02:44.657+00:00","path":"/stack","signature":null,"status":"resolved","alerts":[{"alertname":"cloudfall_host_down","rule":"host-down","server":"apphost"}],"issues":null}
+  ```
 - **A pushed alert wakes the operator**: `cloudfall operator run --interval 300`
   started at 23:03:43.812Z and printed its first round (`effect: noop`) at
   23:03:44.904Z, so its next poll was due at 23:08:44Z. Redis was stopped on `backend`
@@ -141,10 +168,14 @@ GitHub's.
 - **No secret value outside the credential files**: a search for the token and for
   both signing keys in every evidence file, the rendered inventory, the project's
   record and, on both hosts, the whole journal, `/var/log` (the packet captures and the
-  webhooks' logs included), `/etc`, the bridge's state and its program found the token
-  in one place, a credential file of the bridge on `backend`, and
-  each signing key in one credential file of the bridge and nowhere else. The search
-  read the token from the project's store through a pipe and never printed it
+  webhooks' logs included), `/etc`, the bridge's state and its program ran twice. The
+  first, at 23:05:57Z, came before the last `observe` and `audit` and before the
+  receivers' test above. The second, at 00:23:45Z on 2026-12-06, came after them, so it
+  covers every evidence file of the run and both hosts' journals and the webhooks' logs
+  after `alerts test-receiver --yes`. Both found the token in one place, a credential
+  file of the bridge on `backend`, and each signing key in one credential file of the
+  bridge and nowhere else. The search read the token from the project's store through a
+  pipe and never printed it
 
 ## Findings
 
@@ -152,7 +183,12 @@ GitHub's.
   seconds) after Alertmanager first hears of the alert, and `startsAt` can lie up to one
   evaluation interval before that. With `metrics.collection.intervalSeconds: 10` the
   issue came 40 seconds after `startsAt`; with an interval of 60 it can come up to 90
-  seconds after
+  seconds after. In this run `startsAt` lay one whole interval before Alertmanager's
+  first notification of the alert every time, never a part of one (22:39:45.833Z and
+  22:39:55.832Z, 22:46:25.833Z and 22:46:35.801Z, 22:57:04.742Z and 22:57:14.668Z,
+  23:04:35.833Z and 23:04:45.731Z, each second time a `POST /v1/notify/operator`, whose
+  route does not wait). The record's reviewer reads that as these hosts' clock and not
+  the rule or the interval; no second host has shown it either way
 - **A second firing can be told minutes later**: Alertmanager looks at a group it
   already notified every `group_interval` (5 minutes), so the second firing reached the
   bridge 4 minutes after its `startsAt`, and each recovery up to 5 minutes after it
@@ -193,5 +229,5 @@ GitHub's.
 - **The issue's repository is private**, so the link above opens for its owner and the
   people the owner lets in. The times and titles quoted here are GitHub's own answers
   (`gh issue view` and `gh issue list`) taken during the run
-- **The token** is to be revoked by its owner after the run; the hosts, their volumes
-  and the project were removed
+- **The token** is to be revoked by its owner, and the hosts, their volumes and the
+  project are removed once this record has landed
