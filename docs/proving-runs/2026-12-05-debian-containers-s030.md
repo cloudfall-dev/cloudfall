@@ -4,7 +4,7 @@
 | --- | --- |
 | **Date** | 2026-12-05 |
 | **Scope** | S-030-22: an application's symptom alert opens one issue in the repository it declares, a second firing joins that issue, a host failure gives one alert instead of one per application, and a pushed alert wakes the operator before its polling interval ends |
-| **Code** | `main` at b803436 with the four parts of spec 030 that were then open merged in (#691, #689, #692 and #693). Its files under `engine/ansible`, `engine/src`, `sdk/src` and `config/schemas` have the same git tree ids as `main` at FINAL_MAIN, where all four have landed |
+| **Code** | `main` at b803436 with the four parts of spec 030 that were then open merged in (#691, #689, #692 and #693). Its files under `engine/ansible`, `engine/src`, `sdk/src` and `config/schemas` have the same git tree ids as `main` at 258883f, where all four have landed |
 | **Hosts** | Two privileged Debian 13 (trixie) systemd containers on one Docker network, `aarch64`: `backend` (the stack's backend, a collector, Redis `redis-cache`) and `apphost` (a collector and both applications) |
 | **Issue** | [romamo/cloudfall-receivers-test#2](https://github.com/romamo/cloudfall-receivers-test/issues/2), in a private repository: only its owner and the people the owner lets in can open it |
 | **Verdict** | All four parts met. One change in the product's code, for the hosts' architecture, and what was done by hand are in Caveats |
