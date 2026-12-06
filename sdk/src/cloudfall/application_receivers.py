@@ -43,7 +43,6 @@ RECEIVERS_DIRECTORY = "/etc/cloudfall/receivers"
 """Where the backend keeps ``receivers.json`` and each application's credentials."""
 BRIDGE_GROUP = "cloudfall-receivers"
 """The unit's own user and group; the group reads the credential files."""
-GITHUB_API = "https://api.github.com"
 FINE_GRAINED_TOKEN_PREFIX = "github_pat_"  # noqa: S105 - a prefix, not a token
 """How a GitHub fine-grained personal access token starts; a classic one does not."""
 ROUTE_GROUP_LABELS = ("environment", "application", "measure")
@@ -173,13 +172,14 @@ def receivers_config(
     """Build the bridge's configuration, ``receivers.json``, as a plain dict.
 
     The one place it is built: the role writes this dict, and ``config_sha256``
-    of it is what the running bridge reports. It names each credential and
-    holds no secret value. A stack without a bridge serves no application,
-    so its configuration lists none.
+    of it is what the running bridge reports and what a test of a receiver
+    is held to. It holds what the project declares and nothing else: where
+    GitHub's API is called is the program's own default. It names each
+    credential and holds no secret value. A stack without a bridge serves no
+    application, so its configuration lists none.
     """
     return {
         "environment": stack.environment.value,
-        "githubApi": GITHUB_API,
         "servers": [server.value for server in stack.collectors.server_ids],
         "applications": {
             application.resource_id.value: {

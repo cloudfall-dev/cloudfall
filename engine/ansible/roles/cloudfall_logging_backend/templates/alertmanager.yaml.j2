@@ -31,11 +31,14 @@ route:
       repeat_interval: 4h
       continue: true
 {% endfor %}
-    # The operator's wake: every alert its own group, sent at once
+    # The operator's wake: every alert its own group, sent at once. A group
+    # outlives its alert's recovery, and an alert that fires again meanwhile
+    # is told only at the group's next look, so this route looks often
     - receiver: cloudfall-operator
       group_by:
         - "..."
       group_wait: 0s
+      group_interval: 5s
       continue: true
 {% endif %}
 
@@ -83,4 +86,28 @@ receivers:
     webhook_configs:
       - url: {{ (bridge_url ~ '/v1/notify/operator') | tojson }}
         send_resolved: true
+{% endif %}
+{% if alerting.hostDown is defined %}
+
+# S-030: one alert for a failed host. While the host alert of a server fires,
+# every other alert that carries that server is silenced. The host alert is
+# no target of any rule here, so it never silences itself
+inhibit_rules:
+  - source_matchers:
+      - 'alertname="cloudfall_host_down"'
+      - 'cloudfall_rule="host-down"'
+    target_matchers:
+      - 'cloudfall_rule!="host-down"'
+    equal:
+      - server
+{% for inhibition in cloudfall_logging_host_down.inhibitions %}
+  # ... and so is every alert of the applications that run on this server
+  # only, whatever labels it carries
+  - source_matchers:
+      - 'alertname="cloudfall_host_down"'
+      - 'cloudfall_rule="host-down"'
+      - {{ inhibition.serverMatcher | tojson }}
+    target_matchers:
+      - {{ inhibition.applicationsMatcher | tojson }}
+{% endfor %}
 {% endif %}

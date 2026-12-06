@@ -9,12 +9,16 @@ Command line::
 
     cloudfall-receivers.py --config <path> --listen <host:port>
         --state-dir <dir> [--credentials-dir <dir>]
+        [--github-api https://api.github.com]
         [--wait-seconds 55] [--webhook-backoff-seconds 1]
 
 ``--listen`` takes a loopback IP literal (``127.0.0.1:9095``, ``[::1]:9095``)
 and nothing else; port ``0`` binds a free port. ``--credentials-dir`` defaults
-to ``$CREDENTIALS_DIRECTORY`` (systemd ``LoadCredential=``). ``--wait-seconds``
-is how long ``GET /v1/wait`` holds a request, and
+to ``$CREDENTIALS_DIRECTORY`` (systemd ``LoadCredential=``). ``--github-api``
+is where GitHub's REST API is called, ``https://api.github.com`` unless it is
+given; the unit never gives it. It is no part of the configuration, so the
+configuration and its digest hold what the project declares and nothing
+else. ``--wait-seconds`` is how long ``GET /v1/wait`` holds a request, and
 ``--webhook-backoff-seconds`` the pause before a webhook's first retry (it
 doubles for each later one); both exist so a test need not wait.
 
@@ -30,7 +34,6 @@ sockets (D-10).
 Configuration (JSON, no secret value in it, unknown keys refused)::
 
     {"environment": "production",
-     "githubApi": "https://api.github.com",
      "servers": ["h1", "h2"],
      "applications": {"crm": {
        "components": ["crm-api", "crm-worker"],
@@ -51,11 +54,11 @@ optional, and an omitted one matches any value. ``key`` is optional and lists
 any of ``error_class`` and ``component``. ``issuesPerHour`` (1 to 60) is
 always given. ``tokenCredential`` and ``signingCredential`` name a file in the
 credentials directory; its content, with surrounding whitespace stripped, is
-the token or the HMAC key. ``githubApi`` and a webhook's ``url`` are ``https``;
-``http`` is taken for a loopback IP literal only, which is how a test points
-the program at a stand-in. No application may be called ``operator``: that
-name is the operator's route below. Calls out use no proxy and follow no
-redirect, so a token reaches the declared API host alone.
+the token or the HMAC key. ``--github-api`` and a webhook's ``url`` are
+``https``; ``http`` is taken for a loopback IP literal only, which is how a
+test points the program at a stand-in. No application may be called
+``operator``: that name is the operator's route below. Calls out use no proxy
+and follow no redirect, so a token reaches the API's host alone.
 
 Routes (anything else is ``404``, a wrong method ``405``, a body over 1 MiB
 ``413``, which Alertmanager's ``max_alerts`` keeps a notification under; no
@@ -85,11 +88,50 @@ answer and no journal line repeats anything a client sent):
   "...", "id": "...", "ready": true}]}``, applications by id and receivers in
   declared order. ``configSha256`` is the SHA-256 of
   ``json.dumps(config, sort_keys=True, separators=(",", ":"))`` (Python's
-  default ASCII escaping) of the loaded file. A receiver is not ready when
-  its credential is missing, unreadable, empty or not usable as a header
-  value, once GitHub answered its token ``401`` or ``403``, or once GitHub
-  opened its issue without the declared label. It stays so until a restart,
-  writes nothing meanwhile, and its notifications are answered ``503``.
+  default ASCII escaping) of the loaded file. A receiver that is not ready
+  also has a ``reason``, one of ``NOT_READY_REASONS``: its credential is
+  missing, unreadable, empty or not usable as a header value
+  (``credential-missing``, ``credential-unreadable``, ``credential-empty``,
+  ``credential-unusable``), GitHub answered its token ``401`` or ``403``
+  (``github-refused``), or GitHub opened its issue without the declared
+  label (``label-not-applied``). A ready receiver has no ``reason``. One
+  that is not ready writes nothing, and its notifications are answered
+  ``503``. A restart reads the credentials again and forgets
+  ``github-refused``; it does not forget ``label-not-applied``, which only
+  a test that passes ends (below).
+- ``POST /v1/test/<application>`` and ``POST /v1/test/<application>/<receiver
+  id>``: test every receiver of the application, or the one named; the
+  verify step of a receiver. The body is ``{"configSha256": "<64 hex>"}``,
+  the digest of the configuration the caller planned the test from. Any
+  other body is ``400``, and a digest that is not the one ``GET /v1/status``
+  reports is ``409`` with ``{"error": "Conflict", "configSha256": "<the
+  loaded configuration's>"}``: the caller planned from another configuration
+  than the one loaded, so nothing is tested and no request goes to GitHub
+  or to a webhook. The digest is checked before the names are looked up. A
+  github-issue receiver opens one issue titled ``Cloudfall receiver test:
+  <application>/<receiver id>`` with the declared label and a fixed body (no
+  marker, so it is never taken for a key's issue), checks GitHub's answer
+  for the label and closes the issue at once. A webhook receiver gets one
+  signed ``POST``, tried once, whose body holds ``environment``,
+  ``application``, ``status`` (``test``), empty ``issues`` and ``alerts``,
+  and ``sentAt``; it has no ``measure``, ``kind`` or ``severity``, since no
+  rule fired. The answer is ``200`` with ``{"application": "...",
+  "receivers": [...]}``, one entry per receiver in declared order, each with
+  ``id``, ``type`` (``githubIssue`` or ``webhook``) and ``ok``. An issue
+  receiver that opened its issue adds ``number``, ``url``, ``labelApplied``
+  and ``closed``; a webhook that was called adds ``status``, the HTTP status
+  or ``no-answer``. An entry that is not ``ok`` has a ``fault``: the
+  ``reason`` of a receiver that is not ready (which makes no call, but for
+  ``label-not-applied``), ``github-error`` (no issue was opened),
+  ``label-not-applied``, ``issue-not-closed``, ``webhook-not-2xx`` or
+  ``webhook-no-answer``; with ``githubStatus``, GitHub's status or the
+  error's class name, when a call to GitHub failed, and with ``stopped``
+  (``github-refused``) when that status is ``401`` or ``403``: the call
+  stopped the receiver until the next start, whatever the ``fault`` is. A
+  test issue is not counted toward ``issuesPerHour`` and writes no key into
+  the state. One that carries the label ends a ``label-not-applied`` stop,
+  and one that does not starts one. An unknown application or receiver is
+  ``404``.
 
 The github-issue receiver keys an issue by ``environment``, ``application``,
 ``measure`` and the receiver's ``key`` labels, and writes the key into the
@@ -109,7 +151,10 @@ token whose account may not label issues. The list by label would never find
 that issue, so the receiver checks the answer to each new issue for the
 declared label (by name, whatever the case) and, when it is missing, keeps
 the issue as written and counted, writes
-``receiver-not-ready ... reason=label-not-applied`` and stops as above.
+``receiver-not-ready ... reason=label-not-applied`` and stops as above. The
+stop is kept in the state file, so a restart with a token that still cannot
+label opens no further unlabelled issue: the receiver goes on only once a
+test through ``POST /v1/test/...`` opened an issue that carries the label.
 
 The webhook receiver gets one ``POST`` per notification and per ``measure``,
 ``kind`` and ``severity`` in it (one, unless two rules share a measure), after
@@ -119,8 +164,11 @@ succeeds, does. An application with webhook receivers alone is always
 answered ``200`` and always called. Its JSON body holds
 ``environment``, ``application``, ``measure``, ``kind``, ``severity``,
 ``status`` (``firing`` while any alert in it fires, else ``resolved``),
-``issues`` (``number`` and ``url`` of each issue this notification opened or
-commented on for those alerts), ``alerts`` (each ``rule``, ``startsAt``,
+``issues`` (``number`` and ``url`` of each issue the application's
+github-issue receivers wrote about those alerts: the ones this delivery
+opened or commented on, and the one recorded for each key whose alerts an
+earlier delivery wrote about and that still fire), ``alerts`` (each ``rule``,
+``startsAt``,
 ``endsAt`` when resolved, and ``server``, ``component`` and ``error_class``
 when it has them) and ``sentAt``. ``X-Cloudfall-Signature`` is ``sha256=`` and
 the hex HMAC-SHA256 of the body's bytes under the signing key. An answer
@@ -132,11 +180,16 @@ State: ``<state-dir>/state.json``, replaced atomically after each change::
     {"version": 1, "receivers": {"<application>/<receiver id>": {
       "opened": ["2026-12-05T10:00:00Z"],
       "keys": {"environment=... application=... measure=...": {
-        "firing": {"<alert identity>": "<startsAt>"}}}}}}
+        "firing": {"<alert identity>": "<startsAt>"}, "issue": 12}},
+      "stopped": "label-not-applied"}}}
 
 ``opened`` holds when the receiver opened each issue in the last 60 minutes,
 which is what ``issuesPerHour`` counts; ``firing`` holds the alerts the
-receiver has written about and that have not resolved since.
+receiver has written about and that have not resolved since, and ``issue``
+the number of the issue it last wrote them to. ``stopped`` is there only
+while the receiver is stopped for ``label-not-applied``. ``issue`` and
+``stopped`` are optional, so a file written before the program knew them
+still loads.
 
 Journal: one line per event on stderr, ``<event> key=value ...``. Values are
 ids from the configuration, counts, statuses and checked label values; never
@@ -187,6 +240,7 @@ WEBHOOK_TRIES = 4
 REQUEST_TIMEOUT_SECONDS = 30.0
 DEFAULT_WAIT_SECONDS = 55.0
 DEFAULT_WEBHOOK_BACKOFF_SECONDS = 1.0
+DEFAULT_GITHUB_API = "https://api.github.com"
 STATE_FILE = "state.json"
 STATE_VERSION = 1
 
@@ -207,6 +261,7 @@ _HEADER_VALUE = re.compile(r"[\x21-\x7e]{1,1024}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _AFTER = re.compile(r"-1|0|[1-9][0-9]{0,17}")
 _LENGTH = re.compile(r"[0-9]{1,12}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _TIME = re.compile(
     r"(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?"
     r"(?:([Zz])|([+-])(\d{2}):(\d{2}))"
@@ -223,14 +278,40 @@ _HTTP_UNAUTHORIZED = 401
 _HTTP_FORBIDDEN = 403
 _HTTP_NOT_FOUND = 404
 _HTTP_METHOD_NOT_ALLOWED = 405
+_HTTP_CONFLICT = 409
 _HTTP_LENGTH_REQUIRED = 411
 _HTTP_TOO_LARGE = 413
 _HTTP_NOT_IMPLEMENTED = 501
 _HTTP_UNAVAILABLE = 503
 _LAST_PORT = 65535
 UNREADABLE_ANSWER = "unreadable-answer"
+CREDENTIAL_MISSING = "credential-missing"
+CREDENTIAL_UNREADABLE = "credential-unreadable"
+CREDENTIAL_EMPTY = "credential-empty"
+CREDENTIAL_UNUSABLE = "credential-unusable"
 GITHUB_REFUSED = "github-refused"
 LABEL_NOT_APPLIED = "label-not-applied"
+# Every ``reason`` of a receiver that is not ready, on ``GET /v1/status`` and
+# in the journal.
+NOT_READY_REASONS = (
+    CREDENTIAL_MISSING,
+    CREDENTIAL_UNREADABLE,
+    CREDENTIAL_EMPTY,
+    CREDENTIAL_UNUSABLE,
+    GITHUB_REFUSED,
+    LABEL_NOT_APPLIED,
+)
+GITHUB_ERROR = "github-error"
+ISSUE_NOT_CLOSED = "issue-not-closed"
+WEBHOOK_NOT_2XX = "webhook-not-2xx"
+WEBHOOK_NO_ANSWER = "webhook-no-answer"
+NO_ANSWER = "no-answer"
+# The body of a test issue: fixed, with no marker of a key and nothing from
+# the request that asked for the test.
+TEST_ISSUE_BODY = (
+    "This issue tests a Cloudfall alert receiver. `cloudfall alerts"
+    " test-receiver` opened it and closes it at once; no alert fired.\n"
+)
 
 
 class StartError(Exception):
@@ -353,25 +434,33 @@ class Url:
     @classmethod
     def parse(cls, value: object, path: str) -> Url:
         """Read a URL from the configuration, refusing what is not plain."""
+        found = cls.read(value)
+        if isinstance(found, str):
+            _config_fault(path, found)
+        return found
+
+    @classmethod
+    def read(cls, value: object) -> Url | str:  # noqa: PLR0911 - one per fault.
+        """Read a URL; for one that is not plain, say what it must be instead."""
         if not isinstance(value, str) or not 1 <= len(value) <= MAX_URL_LENGTH:
-            _config_fault(path, f"must be a URL of at most {MAX_URL_LENGTH} characters")
+            return f"must be a URL of at most {MAX_URL_LENGTH} characters"
         if _CONTROL.search(value) or " " in value or not value.isascii():
-            _config_fault(path, "must be an ASCII URL with no space or control")
+            return "must be an ASCII URL with no space or control"
         try:
             parts = urllib.parse.urlsplit(value)
             port = parts.port
         except ValueError:
-            _config_fault(path, "must be a URL")
+            return "must be a URL"
         host = parts.hostname
         if not host or parts.username is not None or parts.password is not None:
-            _config_fault(path, "must name a host and no user")
+            return "must name a host and no user"
         if parts.query or parts.fragment:
-            _config_fault(path, "must have no query and no fragment")
+            return "must have no query and no fragment"
         if parts.scheme == "http":
             if not _is_loopback(host):
-                _config_fault(path, "must be https (http is for a loopback address)")
+                return "must be https (http is for a loopback address)"
         elif parts.scheme != "https":
-            _config_fault(path, "must be https")
+            return "must be https"
         secure = parts.scheme == "https"
         return cls(
             secure=secure,
@@ -640,7 +729,11 @@ class Application:
 
 @dataclasses.dataclass(frozen=True)
 class Config:
-    """The loaded configuration and the digest ``/v1/status`` reports."""
+    """The loaded configuration and the digest ``/v1/status`` reports.
+
+    ``github_api`` is the one member that is no part of the file, and so of
+    the digest: the command line names it.
+    """
 
     environment: str
     github_api: Url
@@ -649,7 +742,7 @@ class Config:
     sha256: str
 
     @classmethod
-    def load(cls, path: Path) -> Config:
+    def load(cls, path: Path, github_api: Url) -> Config:
         """Read and check the configuration file; any fault stops the start."""
         try:
             text = path.read_text(encoding="utf-8")
@@ -664,7 +757,7 @@ class Config:
         members = _members(
             loaded,
             "configuration",
-            required=("environment", "githubApi", "servers", "applications"),
+            required=("environment", "servers", "applications"),
         )
         applications = members["applications"]
         if not isinstance(applications, dict):
@@ -678,7 +771,7 @@ class Config:
         ).hexdigest()
         return cls(
             environment=_resource_id(members["environment"], "environment"),
-            github_api=Url.parse(members["githubApi"], "githubApi"),
+            github_api=github_api,
             servers=frozenset(_resource_ids(members["servers"], "servers")),
             applications={
                 _resource_id(name, "applications"): Application.parse(
@@ -1042,10 +1135,14 @@ class Outbound:
 class _ReceiverState:
     opened: list[dt.datetime] = dataclasses.field(default_factory=list)
     keys: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
+    # The issue each key's alerts were last written to, by the key's text.
+    issues: dict[str, int] = dataclasses.field(default_factory=dict)
+    # Stopped for ``label-not-applied``, until a test issue carries the label.
+    stopped: bool = False
 
 
 class State:
-    """What each receiver wrote about, and when it opened issues; on disk."""
+    """What each receiver wrote about, when it opened issues, a stop; on disk."""
 
     def __init__(
         self, directory: Path, receivers: Iterable[str], journal: Journal
@@ -1083,11 +1180,21 @@ class State:
         ):
             raise fault
         for name, stored in loaded["receivers"].items():
-            if not isinstance(stored, dict) or set(stored) != {"opened", "keys"}:
+            # ``stopped`` is newer than the file's first form, and optional.
+            if (
+                not isinstance(stored, dict)
+                or not {"opened", "keys"}
+                <= set(stored)
+                <= {"opened", "keys", "stopped"}
+                or stored.get("stopped", LABEL_NOT_APPLIED) != LABEL_NOT_APPLIED
+            ):
                 raise fault
+            keys, issues = self._keys(stored["keys"], fault)
             state = _ReceiverState(
                 opened=self._opened(stored["opened"], fault),
-                keys=self._keys(stored["keys"], fault),
+                keys=keys,
+                issues=issues,
+                stopped="stopped" in stored,
             )
             # A receiver the configuration no longer declares is forgotten.
             if name in self._receivers:
@@ -1106,12 +1213,18 @@ class State:
         return opened
 
     @staticmethod
-    def _keys(stored: object, fault: StartError) -> dict[str, dict[str, str]]:
+    def _keys(
+        stored: object, fault: StartError
+    ) -> tuple[dict[str, dict[str, str]], dict[str, int]]:
         if not isinstance(stored, dict):
             raise fault
         keys: dict[str, dict[str, str]] = {}
+        issues: dict[str, int] = {}
         for key, entry in stored.items():
-            if not isinstance(entry, dict) or set(entry) != {"firing"}:
+            # ``issue`` is newer than the file's first form, and optional.
+            if not isinstance(entry, dict) or not (
+                {"firing"} <= set(entry) <= {"firing", "issue"}
+            ):
                 raise fault
             firing = entry["firing"]
             if not isinstance(firing, dict) or not all(
@@ -1120,7 +1233,12 @@ class State:
             ):
                 raise fault
             keys[key] = dict(firing)
-        return keys
+            if "issue" in entry:
+                number = entry["issue"]
+                if type(number) is not int or number < 1:
+                    raise fault
+                issues[key] = number
+        return keys, issues
 
     def _save(self) -> None:
         """Replace the state file atomically; the caller holds the lock."""
@@ -1130,13 +1248,20 @@ class State:
             state = self._receivers[name]
             state.opened = [each for each in state.opened if each > horizon]
             state.keys = {key: firing for key, firing in state.keys.items() if firing}
+            state.issues = {
+                key: number for key, number in state.issues.items() if key in state.keys
+            }
+            keys: dict[str, dict[str, object]] = {}
+            for key in sorted(state.keys):
+                keys[key] = {"firing": dict(sorted(state.keys[key].items()))}
+                if key in state.issues:
+                    keys[key]["issue"] = state.issues[key]
             receivers[name] = {
                 "opened": [utc_text(each) for each in state.opened],
-                "keys": {
-                    key: {"firing": dict(sorted(state.keys[key].items()))}
-                    for key in sorted(state.keys)
-                },
+                "keys": keys,
             }
+            if state.stopped:
+                receivers[name]["stopped"] = LABEL_NOT_APPLIED
         text = json.dumps({"version": STATE_VERSION, "receivers": receivers}, indent=1)
         scratch = self._path.with_name(STATE_FILE + ".new")
         scratch.touch(mode=0o600, exist_ok=True)
@@ -1162,7 +1287,33 @@ class State:
         with self._lock:
             return sum(1 for each in self._receivers[receiver].opened if each > horizon)
 
-    def record(
+    def issue_of(self, receiver: str, key: IssueKey, alerts: set[str]) -> int | None:
+        """Name the issue recorded for a key, if the receiver wrote any of ``alerts``.
+
+        ``alerts`` are identities; the key's issue counts only while one of
+        them is among the alerts the receiver wrote about and that still fire.
+        """
+        with self._lock:
+            state = self._receivers[receiver]
+            if alerts.isdisjoint(state.keys.get(key.text, {})):
+                return None
+            return state.issues.get(key.text)
+
+    def stopped(self, receiver: str) -> bool:
+        """Whether the receiver is stopped for an issue left without its label."""
+        with self._lock:
+            return self._receivers[receiver].stopped
+
+    def stop(self, receiver: str, *, stopped: bool) -> None:
+        """Keep, or end, a receiver's stop for ``label-not-applied``, and save it."""
+        with self._lock:
+            state = self._receivers[receiver]
+            if state.stopped is stopped:
+                return
+            state.stopped = stopped
+            self._save_or_exit()
+
+    def record(  # noqa: PLR0913 - what one write to GitHub leaves to remember.
         self,
         receiver: str,
         key: IssueKey,
@@ -1170,12 +1321,11 @@ class State:
         fired: Iterable[Alert] = (),
         resolved: Iterable[Alert] = (),
         opened: bool = False,
+        number: int | None = None,
     ) -> None:
         """Keep what the receiver just wrote about a key, and save it.
 
-        A state that cannot be saved stops the program: after a restart it
-        would write about the same alerts again and forget the hour's count,
-        so it does not run on without it.
+        ``number`` is the issue it wrote to.
         """
         with self._lock:
             state = self._receivers[receiver]
@@ -1184,13 +1334,24 @@ class State:
                 firing[alert.id] = alert.starts_at
             for alert in resolved:
                 firing.pop(alert.id, None)
+            if number is not None:
+                state.issues[key.text] = number
             if opened:
                 state.opened.append(_now())
-            try:
-                self._save()
-            except OSError as error:
-                self._journal.write("state-write-failed", error=type(error).__name__)
-                os._exit(EXIT_STATE)
+            self._save_or_exit()
+
+    def _save_or_exit(self) -> None:
+        """Save the state; the caller holds the lock.
+
+        A state that cannot be saved stops the program: after a restart it
+        would write about the same alerts again, forget the hour's count and
+        forget a stop, so it does not run on without it.
+        """
+        try:
+            self._save()
+        except OSError as error:
+            self._journal.write("state-write-failed", error=type(error).__name__)
+            os._exit(EXIT_STATE)
 
 
 class KeyLocks:
@@ -1223,20 +1384,30 @@ class KeyLocks:
 # --- The github-issue receiver ---------------------------------------------
 
 
+def issue_url(repository: str, number: int) -> str:
+    """Build an issue's address from the declared repository, never GitHub's answer."""
+    return f"https://github.com/{repository}/issues/{number}"
+
+
+def test_issue_title(receiver: Receiver) -> str:
+    """Title a receiver's test issue: ids from the configuration alone."""
+    return f"Cloudfall receiver test: {receiver.name}"
+
+
 @dataclasses.dataclass(frozen=True)
 class Written:
-    """An issue a notification opened or commented on, and for which alerts."""
+    """An issue a delivery opened or commented on, by whom and for which alerts."""
 
+    receiver: str
     number: int
-    url: str
     alerts: frozenset[str]
 
     @classmethod
-    def of(cls, repository: str, number: int, alerts: Iterable[Alert]) -> Written:
-        """Name an issue of a repository on github.com."""
+    def of(cls, receiver: Receiver, number: int, alerts: Iterable[Alert]) -> Written:
+        """Name an issue a receiver wrote to."""
         return cls(
+            receiver=receiver.name,
             number=number,
-            url=f"https://github.com/{repository}/issues/{number}",
             alerts=frozenset(each.id for each in alerts),
         )
 
@@ -1258,8 +1429,15 @@ class GithubCall:
             "X-GitHub-Api-Version": "2022-11-28",
         }
 
-    def _call(self, operation: str, target: str, sent: object, expected: int) -> object:
-        """``GET`` a repository's path, or ``POST`` ``sent`` to it."""
+    def _call(
+        self,
+        operation: str,
+        target: str,
+        sent: object,
+        expected: int,
+        method: str | None = None,
+    ) -> object:
+        """``GET`` a repository's path, or send it ``sent`` (a ``POST`` by default)."""
         body = None
         headers = dict(self._headers)
         if sent is not None:
@@ -1267,7 +1445,7 @@ class GithubCall:
             headers["Content-Type"] = "application/json"
         base = self._api.path.rstrip("/")
         request = Request(
-            method="GET" if sent is None else "POST",
+            method=method or ("GET" if sent is None else "POST"),
             target=f"{base}/repos/{self.target.repository}{target}",
             headers=headers,
             body=body,
@@ -1333,6 +1511,13 @@ class GithubCall:
         self._call(
             "comment", f"/issues/{number}/comments", {"body": body}, _HTTP_CREATED
         )
+
+    def close(self, number: int) -> bool:
+        """Close an issue; whether GitHub's answer says it is closed."""
+        closed = self._call(
+            "close-issue", f"/issues/{number}", {"state": "closed"}, _HTTP_OK, "PATCH"
+        )
+        return isinstance(closed, dict) and closed.get("state") == "closed"
 
 
 def _carries(issue: object, marker: str) -> bool:
@@ -1428,11 +1613,13 @@ class GithubIssues:
                 firing = [each for each in alerts if each.firing]
                 return self._open(receiver, call, key, firing) if fired else None
             call.comment(number, comment_body(fired, resolved))
-            self._state.record(receiver.name, key, fired=fired, resolved=resolved)
+            self._state.record(
+                receiver.name, key, fired=fired, resolved=resolved, number=number
+            )
             self._journal.write(
                 "issue-commented", **receiver.fields, number=number, key=key.text
             )
-            return Written.of(repository, number, [*fired, *resolved])
+            return Written.of(receiver, number, [*fired, *resolved])
 
     def _open(
         self, receiver: Receiver, call: GithubCall, key: IssueKey, firing: list[Alert]
@@ -1442,7 +1629,8 @@ class GithubIssues:
         An issue GitHub left without the declared label stops the receiver:
         the list by label would never find it, so every later alert of the
         key would open one more. That issue is kept as written and counted,
-        and the receiver writes nothing further until the program restarts.
+        and the receiver writes nothing further until a test issue carries
+        the label.
         """
         limit = call.target.issues_per_hour
         with self._opening[receiver.name]:
@@ -1454,13 +1642,83 @@ class GithubIssues:
                 )
                 return None
             number, labelled = call.open(key.title, issue_body(key, firing))
-            self._state.record(receiver.name, key, fired=firing, opened=True)
+            self._state.record(
+                receiver.name, key, fired=firing, opened=True, number=number
+            )
             self._journal.write(
                 "issue-opened", **receiver.fields, number=number, key=key.text
             )
             if not labelled:
                 self._credentials.stop(receiver, LABEL_NOT_APPLIED)
-        return Written.of(call.target.repository, number, firing)
+        return Written.of(receiver, number, firing)
+
+    def test(self, receiver: Receiver, target: GithubIssue) -> dict[str, object]:
+        """Open one test issue, check its label and close it at once.
+
+        Return what the test found, as the route answers it. The issue has
+        no marker, is not counted toward the hour's limit and leaves no key
+        in the state. It is opened under the receiver's own lock, so no
+        notification opens an issue of the receiver at the same moment, and
+        what it shows decides as a notification's issue would: an issue
+        without the label stops the receiver, and one with it ends that stop.
+        A receiver that is not ready for any other reason makes no call.
+        """
+        with self._opening[receiver.name]:
+            reason = self._credentials.reason(receiver)
+            if reason not in {None, LABEL_NOT_APPLIED}:
+                self._journal.write("receiver-skipped", **receiver.fields)
+                return {"fault": reason}
+            call = self.call(target, self._credentials.value(receiver).decode("ascii"))
+            try:
+                number, labelled = call.open(
+                    test_issue_title(receiver), TEST_ISSUE_BODY
+                )
+            except GithubError as fault:
+                return {"fault": GITHUB_ERROR, **self._failed(receiver, fault)}
+            if labelled:
+                self._credentials.resume(receiver)
+            else:
+                self._credentials.stop(receiver, LABEL_NOT_APPLIED)
+        found: dict[str, object] = {
+            "number": number,
+            "url": issue_url(target.repository, number),
+            "labelApplied": labelled,
+        }
+        try:
+            found["closed"] = call.close(number)
+        except GithubError as fault:
+            found["closed"] = False
+            found.update(self._failed(receiver, fault))
+        self._journal.write(
+            "receiver-tested",
+            **receiver.fields,
+            number=number,
+            labelled=str(labelled).lower(),
+            closed=str(found["closed"]).lower(),
+        )
+        if not labelled:
+            found["fault"] = LABEL_NOT_APPLIED
+        elif not found["closed"]:
+            found["fault"] = ISSUE_NOT_CLOSED
+        return found
+
+    def _failed(self, receiver: Receiver, fault: GithubError) -> dict[str, object]:
+        """Write a failed call of a test to the journal; a refused token stops.
+
+        Return what the test's answer says of the call: its ``githubStatus``,
+        and ``stopped`` when the call stopped the receiver, so the one who
+        asked for the test reads the stop in its answer.
+        """
+        self._journal.write(
+            "github-error",
+            **receiver.fields,
+            operation=fault.operation,
+            status=fault.status,
+        )
+        if not fault.refused:
+            return {"githubStatus": fault.status}
+        self._credentials.stop(receiver, GITHUB_REFUSED)
+        return {"githubStatus": fault.status, "stopped": GITHUB_REFUSED}
 
 
 # --- The webhook receiver --------------------------------------------------
@@ -1475,12 +1733,11 @@ class Webhooks:
         self._journal = journal
         self._backoff = backoff
 
-    def send(
-        self, receiver: Receiver, target: Webhook, signing_key: bytes, body: bytes
-    ) -> None:
-        """Post ``body``; after the last failed try, write one journal line."""
+    @staticmethod
+    def _request(target: Webhook, signing_key: bytes, body: bytes) -> Request:
+        """Build the signed ``POST`` of ``body``."""
         signature = hmac.new(signing_key, body, hashlib.sha256).hexdigest()
-        request = Request(
+        return Request(
             method="POST",
             target=target.url.path or "/",
             headers={
@@ -1490,6 +1747,31 @@ class Webhooks:
             },
             body=body,
         )
+
+    def test(
+        self, receiver: Receiver, target: Webhook, signing_key: bytes, body: bytes
+    ) -> int | None:
+        """Post ``body`` once; return the status, ``None`` when none came."""
+        try:
+            answer = self._outbound.call(
+                target.url,
+                self._request(target, signing_key, body),
+                timeout=WEBHOOK_TIMEOUT_SECONDS,
+                read_limit=0,
+            )
+        except UnreachableError as error:
+            self._journal.write(
+                "webhook-test-failed", **receiver.fields, last=error.kind
+            )
+            return None
+        self._journal.write("webhook-tested", **receiver.fields, status=answer.status)
+        return answer.status
+
+    def send(
+        self, receiver: Receiver, target: Webhook, signing_key: bytes, body: bytes
+    ) -> None:
+        """Post ``body``; after the last failed try, write one journal line."""
+        request = self._request(target, signing_key, body)
         last = ""
         for attempt in range(WEBHOOK_TRIES):
             if attempt:
@@ -1558,14 +1840,29 @@ class Pauses:
 class Credentials:
     """Each receiver's credential, read once, and which receivers are ready."""
 
-    def __init__(self, directory: Path, config: Config, journal: Journal) -> None:
-        """Read every receiver's credential; one that is missing is not ready."""
+    def __init__(
+        self, directory: Path, config: Config, journal: Journal, state: State
+    ) -> None:
+        """Read every receiver's credential; one that is missing is not ready.
+
+        Nor is a github-issue receiver the state file holds stopped: the
+        stop for an issue left without its label outlives a restart. A
+        webhook receiver declared under a stopped receiver's id is not
+        held to it: it opens no issue, so no test could end that stop.
+        """
         self._journal = journal
+        self._state = state
         self._lock = threading.Lock()
         self._values: dict[str, bytes] = {}
-        self._unready: set[str] = set()
+        self._unready: dict[str, str] = {}
         for receiver in config.receivers:
             reason = self._read(directory / receiver.destination.credential, receiver)
+            if (
+                reason is None
+                and isinstance(receiver.destination, GithubIssue)
+                and state.stopped(receiver.name)
+            ):
+                reason = LABEL_NOT_APPLIED
             if reason is not None:
                 self._mark(receiver, reason)
 
@@ -1574,36 +1871,56 @@ class Credentials:
         try:
             value = path.read_bytes().strip()
         except FileNotFoundError:
-            return "credential-missing"
+            return CREDENTIAL_MISSING
         except OSError:
-            return "credential-unreadable"
+            return CREDENTIAL_UNREADABLE
         if not value:
-            return "credential-empty"
+            return CREDENTIAL_EMPTY
         if isinstance(receiver.destination, GithubIssue) and not (
             _HEADER_VALUE.fullmatch(value.decode("latin-1"))
         ):
-            return "credential-unusable"
+            return CREDENTIAL_UNUSABLE
         self._values[receiver.name] = value
         return None
 
     def _mark(self, receiver: Receiver, reason: str) -> None:
         with self._lock:
-            self._unready.add(receiver.name)
+            self._unready[receiver.name] = reason
         self._journal.write("receiver-not-ready", **receiver.fields, reason=reason)
+
+    def reason(self, receiver: Receiver) -> str | None:
+        """Return why the receiver is not ready; ``None`` for a ready one."""
+        with self._lock:
+            return self._unready.get(receiver.name)
 
     def ready(self, receiver: Receiver) -> bool:
         """Whether the receiver has a credential and nothing stopped it."""
-        with self._lock:
-            return receiver.name not in self._unready
+        return self.reason(receiver) is None
 
     def stop(self, receiver: Receiver, reason: str) -> None:
-        """Mark a receiver not ready until the next start.
+        """Mark a receiver not ready.
 
         ``reason`` is ``GITHUB_REFUSED`` (GitHub answered its token ``401``
-        or ``403``) or ``LABEL_NOT_APPLIED`` (GitHub opened its issue without
-        the declared label).
+        or ``403``), which holds until the next start, or
+        ``LABEL_NOT_APPLIED`` (GitHub opened its issue without the declared
+        label), which is kept in the state and holds until ``resume``.
         """
+        if reason == LABEL_NOT_APPLIED:
+            self._state.stop(receiver.name, stopped=True)
         self._mark(receiver, reason)
+
+    def resume(self, receiver: Receiver) -> None:
+        """End a stop for ``label-not-applied``: a test issue carried the label.
+
+        Any other reason stays: a refused token is refused until a restart.
+        """
+        self._state.stop(receiver.name, stopped=False)
+        with self._lock:
+            resumed = self._unready.get(receiver.name) == LABEL_NOT_APPLIED
+            if resumed:
+                del self._unready[receiver.name]
+        if resumed:
+            self._journal.write("receiver-ready", **receiver.fields)
 
     def value(self, receiver: Receiver) -> bytes:
         """Return the receiver's credential."""
@@ -1627,22 +1944,68 @@ class Bridge:
         self.wake = Wake(pauses.wait_seconds)
         self.journal = journal
         self._credentials = credentials
+        self._state = state
         self._github = GithubIssues(config, outbound, state, journal, credentials)
         self._webhooks = Webhooks(outbound, journal, pauses.webhook_backoff_seconds)
 
     def status(self) -> dict[str, object]:
-        """Answer ``GET /v1/status``."""
-        return {
-            "configSha256": self.config.sha256,
-            "receivers": [
-                {
-                    "application": each.application,
-                    "id": each.id,
-                    "ready": self._credentials.ready(each),
-                }
-                for each in self.config.receivers
-            ],
+        """Answer ``GET /v1/status``; a receiver that is not ready says why."""
+        receivers = []
+        for each in self.config.receivers:
+            reason = self._credentials.reason(each)
+            reported: dict[str, object] = {
+                "application": each.application,
+                "id": each.id,
+                "ready": reason is None,
+            }
+            if reason is not None:
+                reported["reason"] = reason
+            receivers.append(reported)
+        return {"configSha256": self.config.sha256, "receivers": receivers}
+
+    def test(
+        self, application: Application, receivers: Sequence[Receiver]
+    ) -> dict[str, object]:
+        """Answer ``POST /v1/test/...``: test each receiver, in the order given."""
+        tested = []
+        for receiver in receivers:
+            target = receiver.destination
+            if isinstance(target, GithubIssue):
+                kind = "githubIssue"
+                found = self._github.test(receiver, target)
+            else:
+                kind = "webhook"
+                found = self._test_webhook(receiver, target)
+            tested.append(
+                {"id": receiver.id, "type": kind, "ok": "fault" not in found, **found}
+            )
+        return {"application": application.id, "receivers": tested}
+
+    def _test_webhook(self, receiver: Receiver, target: Webhook) -> dict[str, object]:
+        """Send a webhook receiver its one test call; return what came of it."""
+        reason = self._credentials.reason(receiver)
+        if reason is not None:
+            self.journal.write("receiver-skipped", **receiver.fields)
+            return {"fault": reason}
+        body = {
+            "environment": self.config.environment,
+            "application": receiver.application,
+            "status": "test",
+            "issues": [],
+            "alerts": [],
+            "sentAt": utc_text(_now()),
         }
+        status = self._webhooks.test(
+            receiver,
+            target,
+            self._credentials.value(receiver),
+            json.dumps(body).encode("utf-8"),
+        )
+        if status is None:
+            return {"status": NO_ANSWER, "fault": WEBHOOK_NO_ANSWER}
+        if _HTTP_OK <= status < _HTTP_MULTIPLE_CHOICES:
+            return {"status": status}
+        return {"status": status, "fault": WEBHOOK_NOT_2XX}
 
     def notify(self, application: Application, payload: object) -> int:
         """Handle one notification; return the status to answer with."""
@@ -1669,13 +2032,66 @@ class Bridge:
                 succeeded &= self._issues(receiver, target, accepted, written)
         if not succeeded:
             # No wake for a delivery Alertmanager will send again: the one
-            # that succeeds wakes once, and carries the issue's URL.
+            # that succeeds wakes once, and names every issue written for
+            # its alerts, by that delivery or by one that failed before it.
             return _HTTP_UNAVAILABLE
         for receiver, accepted in matched:
             target = receiver.destination
             if isinstance(target, Webhook) and accepted:
-                self._call_webhook(receiver, target, accepted, written)
+                self._call_webhook(application, receiver, target, accepted, written)
         return _HTTP_OK
+
+    def _key(self, receiver: Receiver, target: GithubIssue, alert: Alert) -> IssueKey:
+        """Name the issue an alert belongs to for a github-issue receiver."""
+        return IssueKey(
+            environment=self.config.environment,
+            application=receiver.application,
+            measure=alert.rule.measure,
+            error_class=alert.error_class if "error_class" in target.key else None,
+            component=alert.component if "component" in target.key else None,
+        )
+
+    def _issues_about(
+        self,
+        application: Application,
+        alerts: Sequence[Alert],
+        written: Sequence[Written],
+    ) -> list[dict[str, object]]:
+        """Name each issue the application's receivers wrote about ``alerts``.
+
+        The issues this delivery opened or commented on, and the one the
+        state records for each key whose alerts an earlier delivery wrote
+        about: a delivery that succeeds after one that failed part of the
+        way writes only what was left, and still names them all.
+        """
+        identities = {each.id for each in alerts}
+        issues: list[dict[str, object]] = []
+        for receiver in application.receivers:
+            target = receiver.destination
+            if not isinstance(target, GithubIssue):
+                continue
+            numbers = {
+                each.number
+                for each in written
+                if each.receiver == receiver.name and each.alerts & identities
+            }
+            keys = {
+                key.text: key
+                for key in (
+                    self._key(receiver, target, alert)
+                    for alert in alerts
+                    if receiver.match.accepts(alert.rule)
+                )
+            }
+            for key in keys.values():
+                recorded = self._state.issue_of(receiver.name, key, identities)
+                if recorded is not None:
+                    numbers.add(recorded)
+            for number in sorted(numbers):
+                issue = {"number": number, "url": issue_url(target.repository, number)}
+                if issue not in issues:
+                    issues.append(issue)
+        return issues
 
     def _issues(
         self,
@@ -1699,13 +2115,7 @@ class Bridge:
         )
         groups: dict[str, tuple[IssueKey, list[Alert]]] = {}
         for alert in alerts:
-            key = IssueKey(
-                environment=self.config.environment,
-                application=receiver.application,
-                measure=alert.rule.measure,
-                error_class=alert.error_class if "error_class" in target.key else None,
-                component=alert.component if "component" in target.key else None,
-            )
+            key = self._key(receiver, target, alert)
             groups.setdefault(key.text, (key, []))[1].append(alert)
         pending = sorted(groups)
         failed = False
@@ -1733,6 +2143,7 @@ class Bridge:
 
     def _call_webhook(
         self,
+        application: Application,
         receiver: Receiver,
         target: Webhook,
         alerts: Sequence[Alert],
@@ -1750,7 +2161,6 @@ class Bridge:
             )
         for measure, kind, severity in sorted(groups):
             group = groups[measure, kind, severity]
-            identities = {each.id for each in group}
             firing = any(each.firing for each in group)
             body = {
                 "environment": self.config.environment,
@@ -1759,11 +2169,7 @@ class Bridge:
                 "kind": kind,
                 "severity": severity,
                 "status": "firing" if firing else "resolved",
-                "issues": [
-                    {"number": each.number, "url": each.url}
-                    for each in written
-                    if each.alerts & identities
-                ],
+                "issues": self._issues_about(application, group, written),
                 "alerts": [each.described() for each in group],
                 "sentAt": utc_text(_now()),
             }
@@ -1855,9 +2261,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return "status", ""
         if parts.path == "/v1/wait":
             return "wait", parts.query
-        prefix = "/v1/notify/"
-        if parts.path.startswith(prefix) and not parts.query:
-            return "notify", parts.path[len(prefix) :]
+        for route in ("notify", "test"):
+            prefix = f"/v1/{route}/"
+            if parts.path.startswith(prefix) and not parts.query:
+                return route, parts.path[len(prefix) :]
         return "", ""
 
     def do_GET(self) -> None:
@@ -1876,13 +2283,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(_HTTP_METHOD_NOT_ALLOWED if route else _HTTP_NOT_FOUND)
 
     def do_POST(self) -> None:
-        """Serve the notify routes."""
+        """Serve the notify and the test routes."""
         body = self._body()
         if body is None:
             return
         route, name = self._route()
         application = self._bridge.config.applications.get(name)
-        if route != "notify":
+        if route == "test":
+            self._test(name, body)
+        elif route != "notify":
             self.send_error(_HTTP_METHOD_NOT_ALLOWED if route else _HTTP_NOT_FOUND)
         elif name == OPERATOR:
             self._bridge.wake.notify()
@@ -1891,6 +2300,45 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(_HTTP_NOT_FOUND)
         else:
             self._notify(application, body)
+
+    def _test(self, named: str, body: bytes) -> None:
+        """Test an application's receivers, or the one the path names.
+
+        The caller says which configuration it planned the test from, by
+        its digest. Unless that is the configuration loaded here, nothing is
+        tested: the check comes first, and the configuration never changes
+        while the program runs, so no call is ever made for a plan of
+        another one. Both names are then looked up in the configuration
+        before anything is called, and neither is repeated: an unknown one
+        is ``404``.
+        """
+        planned = _planned_digest(body)
+        if planned is None:
+            self.send_error(_HTTP_BAD_REQUEST)
+            return
+        loaded = self._bridge.config.sha256
+        if planned != loaded:
+            self._bridge.journal.write("test-refused", reason="configuration")
+            refused = {
+                "error": http.HTTPStatus(_HTTP_CONFLICT).phrase,
+                "configSha256": loaded,
+            }
+            self._answer(_HTTP_CONFLICT, refused)
+            return
+        application_id, slash, receiver_id = named.partition("/")
+        application = self._bridge.config.applications.get(application_id)
+        if application is None:
+            self.send_error(_HTTP_NOT_FOUND)
+            return
+        receivers = [
+            each
+            for each in application.receivers
+            if not slash or each.id == receiver_id
+        ]
+        if slash and not receivers:
+            self.send_error(_HTTP_NOT_FOUND)
+            return
+        self._answer(_HTTP_OK, self._bridge.test(application, receivers))
 
     def _notify(self, application: Application, body: bytes) -> None:
         try:
@@ -1924,6 +2372,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(_HTTP_BAD_REQUEST)
             return None
         return body
+
+
+def _planned_digest(body: bytes) -> str | None:
+    """Read the digest a test's caller planned from; ``None`` for any other body."""
+    try:
+        sent = cast("object", json.loads(body))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(sent, dict) or set(sent) != {"configSha256"}:
+        return None
+    digest = sent["configSha256"]
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+        return None
+    return digest
 
 
 # --- The command line ------------------------------------------------------
@@ -1970,6 +2432,7 @@ def _arguments(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--listen", required=True)
     parser.add_argument("--state-dir", required=True, type=Path)
     parser.add_argument("--credentials-dir", type=Path)
+    parser.add_argument("--github-api", default=DEFAULT_GITHUB_API)
     parser.add_argument("--wait-seconds", type=_seconds, default=DEFAULT_WAIT_SECONDS)
     parser.add_argument(
         "--webhook-backoff-seconds",
@@ -1990,13 +2453,17 @@ def serve(argv: Sequence[str]) -> None:
             message = "--credentials-dir: give it, or set CREDENTIALS_DIRECTORY"
             raise StartError(EXIT_USAGE, message)
         credentials_dir = Path(named)
-    config = Config.load(arguments.config)
+    github_api = Url.read(arguments.github_api)
+    if isinstance(github_api, str):
+        message = f"--github-api: {github_api}"
+        raise StartError(EXIT_USAGE, message)
+    config = Config.load(arguments.config, github_api)
     journal = Journal()
     receivers = [each.name for each in config.receivers]
     state = State(arguments.state_dir, receivers, journal)
     bridge = Bridge(
         config,
-        Credentials(credentials_dir, config, journal),
+        Credentials(credentials_dir, config, journal, state),
         state,
         journal,
         Pauses(

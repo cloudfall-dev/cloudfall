@@ -723,6 +723,10 @@
 # when the unit restarts, and a deploy that changes no file restarts nothing.
 # So a bridge that is not ready is restarted here, once, unless a change in
 # this run already restarted it; a healthy bridge is left running.
+#
+# One reason outlives the restart: `label-not-applied`, which the bridge keeps
+# in its state until a test issue carries the label. The failure names the
+# command that runs that test, `cloudfall alerts test-receiver <application>`.
 - name: Hold the deploy to a receivers bridge that can deliver
   when:
     - not ansible_check_mode
@@ -782,6 +786,9 @@
               {%- set answered = answer.status | default(-1) == 200 -%}
               {%- set not_ready = ((answer.content | from_json).receivers
                                    | rejectattr('ready') | list) if answered else [] -%}
+              {%- set unlabelled = not_ready | selectattr('reason', 'defined')
+                                   | selectattr('reason', 'equalto', 'label-not-applied')
+                                   | map(attribute='application') | unique | list -%}
               {{
                 ('The receivers bridge has receivers that are not ready (application/receiver): '
                  ~ (not_ready | map(attribute='application')
@@ -789,6 +796,14 @@
                 if answered else
                 'The receivers bridge did not answer GET /v1/status with 200'
               }}.
+              {% if unlabelled | length > 0 -%}
+              GitHub did not apply a receiver's label to an issue it opened, and a
+              restart does not end that stop. Give the receiver's token the access to
+              label issues, then run
+              {{ '`cloudfall alerts test-receiver '
+              ~ (unlabelled | join('`, `cloudfall alerts test-receiver ')) ~ '`' }}:
+              a test issue that carries the label lets the receiver go on.
+              {% endif -%}
               Read `journalctl -u cloudfall-receivers` on the backend for the reason
 
 - name: Wait for Grafana readiness

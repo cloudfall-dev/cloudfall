@@ -14,8 +14,13 @@ from typing import TYPE_CHECKING, cast
 import yaml
 from cryptography import x509
 
+from cloudfall.application_receivers import (
+    config_sha256,
+    declared_bridge,
+    receivers_config,
+)
 from cloudfall.dashboards import bundled_dashboards
-from cloudfall.domain import ResourceKind
+from cloudfall.domain import ResourceKind, Sha256Digest
 from cloudfall.elasticsearch import supported_line
 from cloudfall.inventory import (
     MariadbOwnedDatabase,
@@ -105,6 +110,7 @@ _MARIADB_UPSTREAM_VERSION = re.compile(r"^(?:\d+:)?(\d+\.\d+\.\d+)")
 _MARIADB_SETTINGS_SECTION = "mariadbd"
 _MARIADB_THREAD_RUNNING = "Yes"
 KIBANA_UNIT = "kibana.service"
+RECEIVERS_UNIT = "cloudfall-receivers.service"
 KIBANA_CONFIGURATION_DIRECTORY = "/etc/kibana"
 KIBANA_CA_PATH = f"{KIBANA_CONFIGURATION_DIRECTORY}/elasticsearch-ca.crt"
 """Where the Kibana role copies the project CA the node's HTTPS is verified against."""
@@ -276,6 +282,9 @@ def audit_inventory(
             volumes=volumes.get(server.resource_id.value, ()),
             logging_packages=logging_packages.get(server.resource_id.value, ()),
             dashboards=dashboards if server.resource_id in stacks_by_backend else None,
+            receivers_digest=_receivers_digest(
+                inventory, stacks_by_backend.get(server.resource_id)
+            ),
             elasticsearch_nodes=tuple(
                 service
                 for service in inventory.services
@@ -320,6 +329,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     volumes: tuple[VolumeRequirement, ...] = (),
     logging_packages: tuple[PackageRequirement, ...] = (),
     dashboards: Mapping[str, str] | None = None,
+    receivers_digest: Sha256Digest | None = None,
     elasticsearch_nodes: tuple[ServiceInventory, ...] = (),
     rabbitmq_nodes: Mapping[ResourceId, tuple[str, ...]] | None = None,
     kibana: tuple[_KibanaContext, ...] = (),
@@ -381,6 +391,8 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     checks.extend(_audit_rabbitmq_accounts(services, snapshot))
     checks.extend(_audit_rabbitmq_cluster(services, rabbitmq_nodes, snapshot))
     checks.extend(_audit_alert_rules(alert_rules, snapshot))
+    if receivers_digest is not None:
+        checks.append(_audit_receivers_bridge(receivers_digest, snapshot))
     checks.extend(
         _audit_component_environment(
             components, environment_receipts, snapshot
@@ -2616,6 +2628,100 @@ def _alert_rules_for_backend(
         rule
         for rule in inventory.alert_rules
         if rule.environment == stack.environment
+    )
+
+
+def _receivers_digest(
+    inventory: PlatformInventory, stack: LoggingStackInventory | None
+) -> Sha256Digest | None:
+    """Return the digest a backend's bridge reports when it runs the declaration.
+
+    ``None`` for a server that is no backend, and for a stack without a
+    bridge: such a server has no ``alerting.bridge`` check. The digest is of
+    ``receivers_config``, the one builder of the bridge's configuration.
+    """
+    if stack is None or declared_bridge(stack) is None:
+        return None
+    return Sha256Digest(config_sha256(receivers_config(inventory, stack)))
+
+
+def _audit_receivers_bridge(
+    digest: Sha256Digest, snapshot: ObservedServerSnapshot
+) -> AuditCheck:
+    """Check the receivers bridge runs the declaration and can deliver (S-030-21).
+
+    Compliant when the unit runs, the configuration it loaded has the
+    declaration's digest and every receiver is ready. Drift when the unit is
+    stopped, the digest differs or a receiver is not ready. Unknown when the
+    bridge was not read: an observation without its evidence, or a running
+    unit whose status did not answer.
+    """
+    desired = {"unitActive": True, "configSha256": digest.value, "notReady": []}
+    alerting = _optional_mapping(snapshot.spec.get("alerting"))
+    evidence = None if alerting is None else _optional_mapping(alerting.get("bridge"))
+    if evidence is None:
+        return AuditCheck(
+            check="alerting.bridge",
+            status=AuditStatus.UNKNOWN,
+            desired=desired,
+            observed=None,
+            message="the observation carries no receivers bridge evidence",
+        )
+    unit_active = evidence.get("unitActive") is True
+    status_read = evidence.get("statusAvailable") is True
+    loaded = evidence.get("configSha256")
+    not_ready = [
+        {
+            "application": _string(receiver, "application"),
+            "id": _string(receiver, "id"),
+            "reason": receiver.get("reason"),
+        }
+        for receiver in _mapping_sequence(evidence, "receivers")
+        if receiver.get("ready") is not True
+    ]
+    observed = {
+        "unitActive": unit_active,
+        "configSha256": loaded,
+        "notReady": not_ready,
+    }
+    problems = []
+    if not unit_active:
+        problems.append(f"{RECEIVERS_UNIT} is not running")
+    if status_read and loaded != digest.value:
+        problems.append(
+            "the bridge loaded another configuration than the declaration gives"
+        )
+    if not_ready:
+        named = ", ".join(
+            f"{item['application']}/{item['id']}"
+            + (f" ({item['reason']})" if item["reason"] is not None else "")
+            for item in not_ready
+        )
+        problems.append(f"not ready: {named}")
+    if problems:
+        return AuditCheck(
+            check="alerting.bridge",
+            status=AuditStatus.DRIFT,
+            desired=desired,
+            observed=observed,
+            message="; ".join(problems),
+        )
+    if not status_read:
+        return AuditCheck(
+            check="alerting.bridge",
+            status=AuditStatus.UNKNOWN,
+            desired=desired,
+            observed=observed,
+            message="the unit runs but its GET /v1/status was not read",
+        )
+    return AuditCheck(
+        check="alerting.bridge",
+        status=AuditStatus.COMPLIANT,
+        desired=desired,
+        observed=observed,
+        message=(
+            "the bridge runs the declared configuration and every receiver is ready"
+        ),
     )
 
 

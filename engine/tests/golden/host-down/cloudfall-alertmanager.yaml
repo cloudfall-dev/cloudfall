@@ -1,0 +1,98 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+route:
+  receiver: cloudfall
+  group_by:
+    - alertname
+    - environment
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  # S-030: every route goes on to the next (continue), so the stack's own
+  # receivers still get every alert, grouped as the top route groups them
+  routes:
+    - receiver: cloudfall
+      continue: true
+    # One application's alerts, one group per issue key
+    - receiver: "cloudfall-application-billing"
+      matchers:
+        - "application=\"billing\""
+      group_by:
+        - "environment"
+        - "application"
+        - "measure"
+        - "error_class"
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      continue: true
+    # One application's alerts, one group per issue key
+    - receiver: "cloudfall-application-crm"
+      matchers:
+        - "application=\"crm\""
+      group_by:
+        - "environment"
+        - "application"
+        - "measure"
+        - "error_class"
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      continue: true
+    # The operator's wake: every alert its own group, sent at once. A group
+    # outlives its alert's recovery, and an alert that fires again meanwhile
+    # is told only at the group's next look, so this route looks often
+    - receiver: cloudfall-operator
+      group_by:
+        - "..."
+      group_wait: 0s
+      group_interval: 5s
+      continue: true
+
+receivers:
+  - name: cloudfall
+    webhook_configs:
+      - url: "https://hooks.example.internal/cloudfall"
+    email_configs:
+      - to: "oncall@example.internal"
+        from: "alerts@example.internal"
+        smarthost: "smtp.example.internal:587"
+        auth_username: "alerts@example.internal"
+        auth_password_file: "/etc/cloudfall/logging/smtp-password"
+  - name: "cloudfall-application-billing"
+    webhook_configs:
+      - url: "http://127.0.0.1:9095/v1/notify/billing"
+        send_resolved: true
+        # The bridge answers 413 to a body over 1 MiB, which Alertmanager
+        # does not retry: 50 alerts stay well under it
+        max_alerts: 50
+  - name: "cloudfall-application-crm"
+    webhook_configs:
+      - url: "http://127.0.0.1:9095/v1/notify/crm"
+        send_resolved: true
+        # The bridge answers 413 to a body over 1 MiB, which Alertmanager
+        # does not retry: 50 alerts stay well under it
+        max_alerts: 50
+  - name: cloudfall-operator
+    webhook_configs:
+      - url: "http://127.0.0.1:9095/v1/notify/operator"
+        send_resolved: true
+
+# S-030: one alert for a failed host. While the host alert of a server fires,
+# every other alert that carries that server is silenced. The host alert is
+# no target of any rule here, so it never silences itself
+inhibit_rules:
+  - source_matchers:
+      - 'alertname="cloudfall_host_down"'
+      - 'cloudfall_rule="host-down"'
+    target_matchers:
+      - 'cloudfall_rule!="host-down"'
+    equal:
+      - server
+  # ... and so is every alert of the applications that run on this server
+  # only, whatever labels it carries
+  - source_matchers:
+      - 'alertname="cloudfall_host_down"'
+      - 'cloudfall_rule="host-down"'
+      - "server=\"h2\""
+    target_matchers:
+      - "application=~\"billing|shop\""

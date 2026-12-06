@@ -45,6 +45,7 @@ from cloudfall.domain import (
     AlertRuleSource,
     ConnectionAddress,
     DomainRoutePath,
+    HostDownAfterSeconds,
     HttpsWebhookUrl,
     IpAddress,
     IpNetworkCidr,
@@ -4650,6 +4651,7 @@ def _validate_logging_references(
     _validate_logging_secret_paths(spec, document.source)
     _validate_logging_ports(spec, document.source)
     _validate_logging_bridge_port(spec, document.source)
+    _validate_logging_host_down_delay(spec, document.source)
 
     collectors = _required_mapping(spec, "collectors", document.source)
     collector_ids = _resource_id_list(collectors, "servers", document.source)
@@ -4997,6 +4999,71 @@ def _validate_logging_bridge_port(
                 field_path=("spec", "alerting", "bridge", "port"),
             )
             raise ConfigValidationError(issue)
+
+
+_HOST_DOWN_INTERVALS = 2
+"""How many collection intervals ``hostDown.afterSeconds`` must span at least."""
+
+
+def _validate_logging_host_down_delay(
+    spec: Mapping[str, object], source: SourceLocation
+) -> None:
+    """Refuse a host alert whose window does not span two reports (S-030).
+
+    ``cloudfall_host_down`` looks for a host metric of a collector server in
+    the last ``afterSeconds``, and a collector sends one every
+    ``metrics.collection.intervalSeconds``. A window under one interval is
+    empty between two reports of a healthy server, whose host alert would
+    then fire and silence its other alerts. A window of one to two
+    intervals holds a single report, so a report that comes late or is lost
+    empties it; the rule's wait of one evaluation covers one such
+    evaluation and no more. Two intervals keep a second report in the
+    window. The delay is the declared one, or the default when none is
+    declared.
+    """
+    if not _declares_alerting_block(spec, "hostDown"):
+        return
+    alerting = _required_mapping(spec, "alerting", source)
+    host_down = _required_mapping(alerting, "hostDown", source)
+    metrics = _required_mapping(spec, "metrics", source)
+    collection = _required_mapping(metrics, "collection", source)
+    interval = collection.get("intervalSeconds")
+    if isinstance(interval, bool) or not isinstance(interval, int):
+        issue = ValidationIssue(
+            code="internal_state_shape_invalid",
+            message="validated metrics collection interval is not an integer",
+            source=source,
+            field_path=("spec", "metrics", "collection", "intervalSeconds"),
+        )
+        raise ConfigValidationError(issue)
+    field_path = ("spec", "alerting", "hostDown", "afterSeconds")
+    declared = host_down.get("afterSeconds")
+    try:
+        after_seconds = HostDownAfterSeconds.from_boundary(declared).value
+    except (TypeError, ValueError) as error:
+        issue = ValidationIssue(
+            code="internal_state_shape_invalid",
+            message=f"validated hostDown afterSeconds is invalid: {error}",
+            source=source,
+            field_path=field_path,
+        )
+        raise ConfigValidationError(issue) from error
+    smallest = _HOST_DOWN_INTERVALS * interval
+    if after_seconds < smallest:
+        issue = ValidationIssue(
+            code="logging_host_down_after_too_short",
+            message=(
+                f"alerting.hostDown afterSeconds is {after_seconds}"
+                f"{' (the default)' if declared is None else ''}, under twice "
+                f"metrics.collection.intervalSeconds ({interval}): the host "
+                "alert's window would not hold two reports of a server that "
+                "still reports, so late or lost reports could fire it; set "
+                f"afterSeconds to {smallest} or more"
+            ),
+            source=source,
+            field_path=field_path,
+        )
+        raise ConfigValidationError(issue)
 
 
 def _require_server_environment(
