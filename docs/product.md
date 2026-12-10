@@ -18,6 +18,7 @@ platform team.
 - G-2: Held: every operation has a verify step and every decision an audit entry; cloudfall why answers from the record alone. Threshold: every operation in the catalog has a verify step and an audit entry. Source: the catalog test in CI
 - G-3: A PaaS app moves over with the operational feel kept: health-gated deploys, rollback, monitoring, databases that provably restore. Check: one Render or Heroku application moved, with a health-gated deploy, a rollback, monitoring and a passing restore drill. By: 0.7.0
 - G-4: Works on the team's own Ansible inventory and config, not only on one Cloudfall set up. Check: deploy, rollback, restart, health, backups and the restore drill run on a team's own Ansible repository with no Cloudfall project (#188 W-2 to W-4). By: 2027-01-31
+- G-5: Held: CI on a pull request stays fast enough for an agent to wait on it. Threshold: median at most 3 minutes and p90 at most 10 minutes over the last 14 days, per head commit from its first run's start to its last run's end. Source: pull-request runs of the CI workflow, read by the portfolio's morning brief
 
 ## Non-goals
 
