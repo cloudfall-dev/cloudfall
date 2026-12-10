@@ -16,10 +16,39 @@ name: CI
 permissions: {}
 
 jobs:
-  # Every supported Python (docs/compatibility.md); 3.14 keeps the job name
-  # `checks` that the release and publish runs, and the gates, already read
-  checks:
-    name: ${{ matrix.python == '3.14' && 'checks' || format('checks (Python {0})', matrix.python) }}
+  # The test suite, split into shards per supported Python, each shard run in
+  # parallel across the runner's cores (pytest-split, pytest-xdist)
+  tests:
+    name: tests (Python ${{ matrix.python }}, shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.14", "3.15"]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Test
+        run: >-
+          uv run pytest -n auto --splits 4 --group ${{ matrix.shard }}
+          --splitting-algorithm least_duration
+
+  # Lint, types, the demo and the Ansible checks, beside the test shards
+  static:
+    name: static (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,9 +74,6 @@ jobs:
 
       - name: Type-check
         run: uv run mypy
-
-      - name: Test
-        run: uv run pytest
 
       - name: Demo
         working-directory: demo
@@ -78,3 +104,27 @@ jobs:
         env:
           ANSIBLE_CONFIG: engine/ansible/ansible.cfg
         run: uv run ansible-lint engine/ansible
+
+  # Every supported Python (docs/compatibility.md); 3.14 keeps the job name
+  # `checks` that the release and publish runs, and the gates, already read.
+  # Each passes only when every test shard and static job, of both Pythons,
+  # passed; it runs even when one failed or was skipped, so a required check
+  # never reads as skipped
+  checks:
+    name: ${{ matrix.python == '3.14' && 'checks' || format('checks (Python {0})', matrix.python) }}
+    needs: [tests, static]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    strategy:
+      matrix:
+        python: ["3.14", "3.15"]
+    steps:
+      - name: All test shards and static checks passed
+        env:
+          TESTS: ${{ needs.tests.result }}
+          STATIC: ${{ needs.static.result }}
+        run: |
+          echo "tests: ${TESTS}, static: ${STATIC}"
+          test "${TESTS}" = success
+          test "${STATIC}" = success
