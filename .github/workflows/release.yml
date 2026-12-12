@@ -34,7 +34,7 @@ permissions:
 
 jobs:
   prepare:
-    uses: shipmill/shipmill/.github/workflows/prepare.yml@17c80627dd13e34a9a2c07363aa244a1f5656097 # v0.135.0
+    uses: shipmill/shipmill/.github/workflows/prepare.yml@e3ae350335934cf87b171c960c05fd58ecb7d87d # v0.197.0
     with:
       lane: ${{ inputs.lane != 'policy' && inputs.lane || '' }}
       dry-run: ${{ inputs.dry-run || false }}
@@ -70,7 +70,7 @@ jobs:
   land:
     needs: [prepare, ci, converge]
     if: always() && needs.prepare.outputs.sha != ''
-    uses: shipmill/shipmill/.github/workflows/land.yml@17c80627dd13e34a9a2c07363aa244a1f5656097 # v0.135.0
+    uses: shipmill/shipmill/.github/workflows/land.yml@e3ae350335934cf87b171c960c05fd58ecb7d87d # v0.197.0
     with:
       # land lands only on success: converge's result when it did not pass,
       # otherwise CI's
