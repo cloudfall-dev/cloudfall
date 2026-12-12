@@ -1,0 +1,18 @@
+# cloudfall.tech: every crawler may read every page;
+# Content signals (https://contentsignals.org): search and AI answers may use
+# this site; AI training is left unstated
+
+User-agent: *
+Content-Signal: search=yes, ai-input=yes
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: Claude-SearchBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+Sitemap: https://cloudfall.tech/sitemap.xml
