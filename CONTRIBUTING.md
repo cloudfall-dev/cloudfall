@@ -28,10 +28,8 @@ uv run ansible-lint engine/ansible
 
 ## Ground rules
 
-- **Fail fast.** No broad exception handling, no swallowed errors, no
-  placeholders. Validation rejects malformed input immediately
-- **Typed domain.** Domain concepts use strict value objects, not bare
-  primitives; wide unions belong only at system boundaries
+- **Code rules.** Fail fast, a typed domain of value objects, no monkeypatching: see
+  [DEVELOPMENT.md](DEVELOPMENT.md)
 - **Module boundaries.** `config/` contains resources and schemas only; the
   SDK reads and validates the config without Ansible internals; the engine
   consumes validated inputs and never silently rewrites the config
