@@ -20,7 +20,6 @@ import contextlib
 import hashlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 from dataclasses import dataclass, field, replace
@@ -37,6 +36,7 @@ from cloudfall.ansible_api import callback_plugin_path
 from cloudfall.ansible_data import as_ansible_data
 from cloudfall.catalog import RiskLevel, TargetScope
 from cloudfall.domain import ResourceId
+from cloudfall.playbook_invocation import PlaybookCommand, find_ansible_playbook
 from cloudfall.project import OUTPUT_DIRECTORY, RUNTIME_DIRECTORY
 from cloudfall.proposal_binding import (
     Binding,
@@ -1320,15 +1320,21 @@ def run_command(
     their configuration already names rather than in place of them.
     """
     binary = _ansible_playbook()
-    argv =[binary, "--check", "--diff"] if check else [binary, "--diff"]
-    if invocation.pattern is not None:
-        argv.extend(("--limit", invocation.pattern))
-    if invocation.inputs:
-        # Ansible templates extra vars: an input is marked as data so its
-        # text reaches the playbook as written, never run as Jinja (#181).
-        inputs = as_ansible_data(dict(invocation.inputs))
-        argv.extend(("--extra-vars", json.dumps(inputs, sort_keys=True)))
-    argv.append(str(invocation.repository / invocation.playbook))
+    # Ansible templates extra vars: an input is marked as data so its
+    # text reaches the playbook as written, never run as Jinja (#181).
+    inputs = (
+        cast("Mapping[str, object]", as_ansible_data(dict(invocation.inputs)))
+        if invocation.inputs
+        else None
+    )
+    command = PlaybookCommand(
+        binary=binary,
+        playbook=invocation.repository / invocation.playbook,
+        limit=invocation.pattern,
+        extra_vars=inputs,
+        check=check,
+        diff=True,
+    )
     configuration = invocation.repository / _ANSIBLE_CONFIG_FILE
     team = configuration if configuration.is_file() else None
     plugins = (_CALLBACK_PLUGIN_DIRECTORY, *callback_plugin_path(team))
@@ -1339,12 +1345,12 @@ def run_command(
     }
     if team is not None:
         environment["ANSIBLE_CONFIG"] = str(team.resolve())
-    return tuple(argv), environment
+    return command.argv, environment
 
 
 def _ansible_playbook() -> str:
     """Return the ``ansible-playbook`` binary, or refuse when it is missing."""
-    binary = shutil.which("ansible-playbook")
+    binary = find_ansible_playbook()
     if binary is None:
         message = "ansible-playbook is not installed on this controller"
         raise DecisionError(_ERROR_ANSIBLE_MISSING, message)

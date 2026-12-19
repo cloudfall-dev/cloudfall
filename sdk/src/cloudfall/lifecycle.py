@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import socket
 import ssl
 import subprocess
@@ -47,6 +46,7 @@ from cloudfall.mariadb_replication import (
     read_outcomes,
     refusal,
 )
+from cloudfall.playbook_invocation import PlaybookCommand, find_ansible_playbook
 from cloudfall.project import RecordStore
 from cloudfall.rabbitmq_cluster import is_cluster as is_rabbitmq_cluster
 from cloudfall.secret_store import SecretStore, sops_encrypt
@@ -2006,23 +2006,20 @@ def _playbook_step(
             "alone; give the Server another id"
         )
         raise LifecycleError(_ERROR_LIMIT_RESERVED_GROUP, detail)
-    binary = shutil.which("ansible-playbook")
+    binary = find_ansible_playbook()
     if binary is None:
         detail = "ansible-playbook is not installed on this controller"
         raise LifecycleError(_ERROR_ANSIBLE_MISSING, detail)
-    playbook = context.playbook(playbook_name)
-    limited = () if limit is None else ("--limit", limit.value)
+    command = PlaybookCommand(
+        binary=binary,
+        playbook=context.playbook(playbook_name),
+        inventories=(context.inventory_file,),
+        limit=None if limit is None else limit.value,
+        extra_vars=extra_vars,
+    )
     return ExecutionStep(
         description=f"run {playbook_name}",
-        argv=(
-            binary,
-            "--inventory",
-            str(context.inventory_file),
-            *limited,
-            "--extra-vars",
-            json.dumps(dict(extra_vars), sort_keys=True),
-            str(playbook),
-        ),
+        argv=command.argv,
         environment=context.ansible_environment(),
         timeout_seconds=timeout_seconds,
     )
