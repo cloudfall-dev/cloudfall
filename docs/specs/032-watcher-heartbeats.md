@@ -391,4 +391,11 @@ Audit and the proving run:
 
 ## Issues
 
+- cloudfall-dev/cloudfall#742: S-032-1, S-032-2
+- cloudfall-dev/cloudfall#743: S-032-4, S-032-5, S-032-8, S-032-9
+- cloudfall-dev/cloudfall#744: S-032-3, S-032-6, S-032-7
+- cloudfall-dev/cloudfall#745: S-032-10, S-032-11
+- cloudfall-dev/cloudfall#746: S-032-12
+- cloudfall-dev/cloudfall#747: S-032-13, S-032-14
+
 ## Verification
