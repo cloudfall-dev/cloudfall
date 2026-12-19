@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import grp
+import hashlib
 import json
 import os
 import pwd
@@ -12,6 +13,18 @@ import sys
 from pathlib import Path
 
 import pytest
+from cloudfall.domain import ResourceId
+from cloudfall.inventory import PlatformInventory
+from cloudfall.logging_deploy import (
+    HeldCertificate,
+    certificate_files,
+    declared_stack,
+    stack_requirements,
+)
+from cloudfall.pki import CertificateState, load_or_create_ca
+from cloudfall.requirements import CertificateRequirement
+from cloudfall.secret_store import SecretStore
+from cloudfall.validation import validate_config
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -20,6 +33,8 @@ from examples_project import copy_examples
 
 ROOT = Path(__file__).parents[2]
 EXAMPLES = ROOT / "config" / "examples"
+SCHEMAS = ROOT / "config" / "schemas" / "v1"
+PRODUCTION = ResourceId("production")
 CLOUDFALL = Path(sys.executable).with_name("cloudfall")
 ANSIBLE_PLAYBOOK = Path(sys.executable).with_name("ansible-playbook")
 ROLES = ROOT / "engine/ansible/roles"
@@ -183,6 +198,79 @@ def _data(envelope: dict[str, object]) -> dict[str, object]:
     return data
 
 
+def _single_host_project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """Cut the examples to h1 as backend and only collector, migration ``none``."""
+    project, environment = _project(tmp_path)
+    stack = project / "logging-stacks" / "operations.yaml"
+    lines = stack.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [line for line in lines if line.strip() != "- h2"]
+    assert len(lines) - len(kept) == 2
+    text = "".join(kept)
+    legacy = "  migration:\n    mode: parallel\n    preserveLegacyAgents: true\n"
+    assert legacy in text
+    stack.write_text(
+        text.replace(legacy, "  migration:\n    mode: none\n"), encoding="utf-8"
+    )
+    return project, environment
+
+
+def test_s011_1_a_single_host_stack_with_a_pool_validates(tmp_path: Path) -> None:
+    project, environment = _single_host_project(tmp_path)
+
+    code, envelope = _cloudfall(project, environment, "config", "validate")
+
+    assert code == 0, envelope
+    assert _data(envelope)["status"] == "ok"
+
+
+def test_s011_2_the_plan_lists_each_requirement_with_its_state(
+    tmp_path: Path,
+) -> None:
+    project, environment = _single_host_project(tmp_path)
+
+    code, envelope = _cloudfall(project, environment, "logging", "deploy")
+
+    assert code == 0, envelope
+    servers = _data(envelope)["servers"]
+    assert isinstance(servers, list)
+    assert [server["server"] for server in servers] == ["h1"]
+    requirements = servers[0]["requirements"]
+    assert {item["type"] for item in requirements} == {
+        "volume",
+        "secret",
+        "certificate",
+        "dns-name",
+        "package",
+    }
+    assert all(item["name"] and item["state"] for item in requirements)
+    states = {
+        item["name"]: item["state"]
+        for item in requirements
+        if item["type"] == "secret"
+    }
+    assert states == {
+        "grafana-admin-password": "will-create",
+        "smtp-password-operations-email": "needs-input",
+    }
+
+
+def test_s011_3_the_plan_off_a_terminal_names_the_input_and_its_command(
+    tmp_path: Path,
+) -> None:
+    project, environment = _single_host_project(tmp_path)
+
+    code, envelope = _cloudfall(project, environment, "logging", "deploy", "--yes")
+
+    assert code == 4
+    error = envelope["error"]
+    assert isinstance(error, dict)
+    assert error["context"]["code"] == "INPUT_REQUIRED"
+    assert error["context"]["missing"] == ["smtp-password-operations-email"]
+    assert "cloudfall secrets input" in error["suggestion"]
+    assert not (project / "secrets" / "production" / "logging-stacks").exists()
+    assert not (tmp_path / "record.json").exists()
+
+
 def test_the_plan_names_what_it_would_generate_and_what_is_missing(
     tmp_path: Path,
 ) -> None:
@@ -304,6 +392,7 @@ def test_a_missing_channel_token_refuses_before_any_secret_is_generated(
     assert not (tmp_path / "record.json").exists()
 
 
+# proves: S-011-4
 def test_the_deploy_generates_stages_and_removes_each_secret(
     tmp_path: Path,
 ) -> None:
@@ -390,6 +479,113 @@ def test_the_deploy_generates_stages_and_removes_each_secret(
     assert "PRIVATE KEY" not in json.dumps(envelope)
 
 
+def test_s011_9_secret_values_stay_in_the_store(tmp_path: Path) -> None:
+    project, environment = _project(tmp_path)
+    code, typed = _cloudfall(
+        project,
+        environment,
+        "secrets",
+        "input",
+        "smtp-password-operations-email",
+        "--owner",
+        "operations",
+        "--value-from-env",
+        "CLOUDFALL_TEST_SMTP",
+    )
+    assert code == 0
+
+    code, envelope = _cloudfall(project, environment, "logging", "deploy", "--yes")
+
+    assert code == 0, envelope
+    stored = (
+        project / "secrets" / "production" / "logging-stacks" / "operations.env"
+    ).read_text(encoding="utf-8")
+    grafana = next(
+        line.removeprefix("GRAFANA_ADMIN_PASSWORD=")
+        for line in stored.splitlines()
+        if line.startswith("GRAFANA_ADMIN_PASSWORD=")
+    )
+    answers = json.dumps(typed) + json.dumps(envelope)
+    assert grafana not in answers
+    # The rendered inventory, any record and every other project file
+    assert (project / "tmp" / "ansible-inventory.json").is_file()
+    for path in project.rglob("*"):
+        if path.is_file() and "secrets" not in path.relative_to(project).parts:
+            content = path.read_bytes()
+            assert grafana.encode() not in content, path
+            assert SMTP_VALUE.encode() not in content, path
+    generated = _data(envelope)["generated"]
+    assert isinstance(generated, list)
+    assert generated[0]["reference"]["key"] == "GRAFANA_ADMIN_PASSWORD"
+    assert generated[0]["sha256"] == hashlib.sha256(grafana.encode()).hexdigest()
+    written = _data(typed)["written"]
+    assert isinstance(written, list)
+    assert written[0]["sha256"] == hashlib.sha256(SMTP_VALUE.encode()).hexdigest()
+    delivered = _data(envelope)["delivered"]
+    assert isinstance(delivered, list)
+    assert all(len(str(item["sha256"])) == 64 for item in delivered)
+
+
+def test_s011_10_a_hand_provided_certificate_is_kept(tmp_path: Path) -> None:
+    project, _ = _project(tmp_path)
+    inventory = PlatformInventory.from_state(validate_config(project, SCHEMAS))
+    servers = stack_requirements(inventory, declared_stack(inventory))
+    now = dt.datetime.now(dt.UTC)
+    ca, _ = load_or_create_ca(_store(tmp_path / "project-ca"), PRODUCTION, now)
+    own_ca, _ = load_or_create_ca(_store(tmp_path / "own-ca"), PRODUCTION, now)
+    certificates = [
+        (server.server_id.value, item.spec)
+        for server in servers
+        for item in server.requirements
+        if isinstance(item.spec, CertificateRequirement)
+    ]
+    assert certificates
+    held = {}
+    for index, (server, spec) in enumerate(certificates):
+        # The operator's own PKI, or one the project CA signed earlier
+        signer = own_ca if index % 2 == 0 else ca
+        request = _request(spec.subject_names[0].value)
+        held[(server, spec.name.value)] = HeldCertificate(
+            request, signer.sign(request, spec, now)
+        )
+
+    files, outcomes = certificate_files(servers, held, ca, now)
+
+    assert files == []
+    assert {item.state for item in outcomes} == {
+        CertificateState.FOREIGN,
+        CertificateState.MET,
+    }
+
+
+def _store(root: Path) -> SecretStore:
+    """Open a store whose stand-in sops keeps values in clear."""
+
+    def decrypt(source: Path) -> str:
+        return "".join(
+            f"{line}\n"
+            for line in source.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("sops_")
+        )
+
+    def encrypt(_target: Path, plaintext: str) -> str:
+        return plaintext + "sops_mac=fake\n"
+
+    return SecretStore(root / "secrets", decrypt=decrypt, encrypt=encrypt)
+
+
+def _request(common_name: str) -> str:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    request = x509.CertificateSigningRequestBuilder().subject_name(name)
+    return (
+        request.sign(key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.PEM)
+        .decode()
+    )
+
+
+# proves: S-011-5, S-011-9, S-011-10
 def test_the_role_delivers_a_missing_file_and_keeps_an_existing_one(
     tmp_path: Path,
 ) -> None:
@@ -535,6 +731,7 @@ def test_the_role_replaces_a_certificate_signed_in_this_run(tmp_path: Path) -> N
     assert not (tmp_path / "host" / "other.crt").exists()
 
 
+# proves: S-011-6, S-011-10
 def test_hosts_make_their_own_keys_and_hand_over_requests_only(
     tmp_path: Path,
 ) -> None:

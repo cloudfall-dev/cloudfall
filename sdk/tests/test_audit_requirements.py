@@ -86,6 +86,7 @@ def test_the_compliant_fixture_passes_every_requirement_check() -> None:
     }
 
 
+# proves: S-011-7
 def test_a_removed_gateway_rule_is_drift(tmp_path: Path) -> None:
     observations = _observations(tmp_path)
     path, document = _edit(observations, "h1")
@@ -106,6 +107,7 @@ def test_a_removed_gateway_rule_is_drift(tmp_path: Path) -> None:
     assert any("3101" in str(rule) for rule in check.desired)  # type: ignore[attr-defined]
 
 
+# proves: S-011-7
 def test_a_certificate_within_30_days_of_expiry_is_drift(tmp_path: Path) -> None:
     observations = _observations(tmp_path)
     _replace_certificate(
