@@ -17,13 +17,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from cloudfall.ansible_api import InventorySource, read_inventory
 from cloudfall.ansible_data import as_ansible_data
+from cloudfall.playbook_invocation import PlaybookCommand, find_ansible_playbook
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -186,7 +186,7 @@ def observation_command(
     request: ObservationRequest, overlay: Path
 ) -> tuple[tuple[str, ...], dict[str, str]]:
     """Return the ``ansible-playbook`` invocation and its environment."""
-    binary = shutil.which("ansible-playbook")
+    binary = find_ansible_playbook()
     if binary is None:
         message = "ansible-playbook is not installed on this controller"
         raise ObserveError(_ERROR_ANSIBLE_MISSING, message)
@@ -198,20 +198,12 @@ def observation_command(
             message = f"engine is incomplete, missing {required}"
             raise ObserveError(_ERROR_ENGINE_MISSING, message)
 
-    argv: list[str] = [binary]
-    for source in (*request.inventory_sources, overlay):
-        argv.extend(("--inventory", str(source)))
-    if request.limit is not None:
-        argv.extend(("--limit", request.limit))
-    argv.extend(
-        (
-            "--extra-vars",
-            json.dumps(
-                {_OUTPUT_DIRECTORY_VARIABLE: str(request.output_directory)},
-                sort_keys=True,
-            ),
-            str(playbook),
-        )
+    command = PlaybookCommand(
+        binary=binary,
+        playbook=playbook,
+        inventories=(*request.inventory_sources, overlay),
+        limit=request.limit,
+        extra_vars={_OUTPUT_DIRECTORY_VARIABLE: str(request.output_directory)},
     )
     # The engine's roles are found through the environment, which outranks
     # the `roles_path` in whichever ansible.cfg applies, so the team's own
@@ -220,7 +212,7 @@ def observation_command(
     configuration = _configuration(request)
     if configuration is not None:
         environment["ANSIBLE_CONFIG"] = str(configuration.resolve())
-    return tuple(argv), environment
+    return command.argv, environment
 
 
 def collect_observations(
