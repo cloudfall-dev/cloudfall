@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from ipaddress import IPv4Address as StandardIPv4Address
 from ipaddress import IPv6Network as StandardIPv6Network
@@ -1862,6 +1862,31 @@ class OutsideWatchEverySeconds:
                 _OUTSIDE_WATCH_EVERY_SECONDS_MAXIMUM,
             )
         )
+
+
+@dataclass(frozen=True, slots=True)
+class OutsideWatchUrl:
+    """The outside watch's URL, a secret: ``https`` and at most 500 characters (S-032).
+
+    Whoever knows it can call it and hide an outage, so neither its repr nor
+    an error names the value.
+    """
+
+    value: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        """Accept ``https://`` and no space or control character, 500 at most."""
+        if len(
+            self.value
+        ) > _HTTPS_WEBHOOK_URL_MAX_LENGTH or not _HTTPS_WEBHOOK_URL_PATTERN.fullmatch(
+            self.value
+        ):
+            message = (
+                "the outside watch URL must start with 'https://', have no spaces "
+                f"or control characters and be at most {_HTTPS_WEBHOOK_URL_MAX_LENGTH} "
+                "characters"
+            )
+            raise ValueError(message)
 
 
 @dataclass(frozen=True, slots=True)

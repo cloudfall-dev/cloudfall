@@ -7,7 +7,13 @@
    and cloudfall_logging_backend_stack.alerting is defined
    and cloudfall_logging_backend_stack.alerting.hostDown is defined
    else none %}
-{% if cloudfall_rules or host_down is not none %}
+{# S-032: the watchdog, only for a stack that declares alerting.outsideWatch #}
+{% set outside_watch = cloudfall_logging_backend_stack.alerting.outsideWatch
+   if cloudfall_logging_backend_stack is defined
+   and cloudfall_logging_backend_stack.alerting is defined
+   and cloudfall_logging_backend_stack.alerting.outsideWatch is defined
+   else none %}
+{% if cloudfall_rules or host_down is not none or outside_watch is not none %}
 groups:
 {% if cloudfall_rules %}
   - name: cloudfall
@@ -48,6 +54,21 @@ groups:
         annotations:
           summary: {{ ('Server {{ $labels.server }} sent no host metrics for '
                        ~ host_down.afterSeconds ~ ' seconds') | tojson }}
+{% endif %}
+{% if outside_watch is not none %}
+  # S-032: always firing while Prometheus evaluates rules. Alertmanager sends
+  # it to the outside watch's URL alone; when the calls stop, the check that
+  # lives outside the stack tells its owner
+  - name: cloudfall-watchdog
+    rules:
+      - alert: cloudfall_watchdog
+        expr: vector(1)
+        labels:
+          environment: {{ cloudfall_logging_backend_stack.environment }}
+          severity: none
+          cloudfall_rule: watchdog
+        annotations:
+          summary: "The alerting stack is evaluating rules and sending alerts"
 {% endif %}
 {% else %}
 groups: []

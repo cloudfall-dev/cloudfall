@@ -57,6 +57,7 @@ from cloudfall.logging_deploy import (
     certificate_requests,
     channel_token_files,
     declared_stack,
+    outside_watch_url_files,
     prepare_secrets,
     preview_logging_deploy,
     read_requests,
@@ -200,6 +201,7 @@ def logging_deploy_command(
             secret_files(servers, store)
             + channel_token_files(inventory, store)
             + receiver_credential_files(inventory, store)
+            + outside_watch_url_files(inventory, store)
         )
         outcomes: list[CertificateOutcome] = []
         ca_created = False

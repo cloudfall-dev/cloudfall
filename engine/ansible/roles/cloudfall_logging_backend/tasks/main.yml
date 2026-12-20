@@ -389,7 +389,7 @@
   loop_control:
     label: "{{ item.item.id }}"
 
-- name: Read the Alertmanager version a Telegram receiver needs
+- name: Read the Alertmanager version a Telegram receiver or the outside watch needs
   ansible.builtin.command:
     argv:
       - apt-cache
@@ -397,15 +397,20 @@
       - prometheus-alertmanager
   register: cloudfall_logging_backend_alertmanager_policy
   changed_when: false
-  when: cloudfall_logging_alert_channels | default([]) | length > 0
+  when: >-
+    cloudfall_logging_alert_channels | default([]) | length > 0
+    or ('alerting' in cloudfall_logging_backend_stack
+        and 'outsideWatch' in cloudfall_logging_backend_stack.alerting)
 
-- name: Require Alertmanager 0.26 or later for bot_token_file (S-015)
+# S-015's bot_token_file and S-032's url_file
+- name: Require Alertmanager 0.26 or later for bot_token_file and url_file (S-015, S-032)
   ansible.builtin.assert:
     that:
       - cloudfall_logging_backend_alertmanager_version is version('0.26', '>=')
     fail_msg: >-
-      A Telegram receiver needs Alertmanager 0.26 or later for bot_token_file;
-      this host would install {{ cloudfall_logging_backend_alertmanager_version }}
+      A Telegram receiver or the outside watch needs Alertmanager 0.26 or later
+      for bot_token_file or url_file; this host would install
+      {{ cloudfall_logging_backend_alertmanager_version }}
   vars:
     cloudfall_logging_backend_alertmanager_version: >-
       {{
@@ -416,7 +421,43 @@
                | split(':', 1) | last | trim))
         | regex_replace('^[0-9]+:', '') | regex_replace('[-+~].*$', '')
       }}
-  when: cloudfall_logging_alert_channels | default([]) | length > 0
+  when: >-
+    cloudfall_logging_alert_channels | default([]) | length > 0
+    or ('alerting' in cloudfall_logging_backend_stack
+        and 'outsideWatch' in cloudfall_logging_backend_stack.alerting)
+
+# S-032: the outside watch's URL, which Alertmanager reads from its file
+# (url_file). The store is the source of truth, so a file already here is
+# replaced, and a change restarts Alertmanager: a rotated URL takes effect
+# on the next deploy. Before Alertmanager's configuration, which names it.
+- name: Create the directory of the outside watch's URL
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ cloudfall_logging_backend_outside_watch_files | map(attribute='path') | map('dirname') | unique | list }}"
+  vars:
+    cloudfall_logging_backend_outside_watch_files: >-
+      {{ (cloudfall_logging_delivered_files | default({})).get(cloudfall_server_id, [])
+         | selectattr('role', 'equalto', 'outside-watch') | list }}
+
+- name: Deliver the outside watch's URL for Alertmanager
+  ansible.builtin.copy:
+    src: "{{ item.source }}"
+    dest: "{{ item.path }}"
+    owner: root
+    group: prometheus
+    mode: "0640"
+    force: true
+  loop: >-
+    {{ (cloudfall_logging_delivered_files | default({})).get(cloudfall_server_id, [])
+       | selectattr('role', 'equalto', 'outside-watch') | list }}
+  loop_control:
+    label: "{{ item.path }}"
+  no_log: true
+  notify: Restart Alertmanager
 
 # S-030: before Alertmanager's configuration, which routes to the bridge
 - name: Install the application receivers bridge

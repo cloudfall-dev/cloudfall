@@ -1079,6 +1079,8 @@ def _logging_stack_requirements(
                     email.auth_password_file,
                 ),
             )
+        if stack.alerting.outside_watch is not None:
+            place(backend, outside_watch_url_requirement(stack))
     tls = stack.gateway.tls
     place(
         backend,
@@ -1124,6 +1126,18 @@ def _logging_stack_requirements(
             ),
         )
     return placed
+
+
+OUTSIDE_WATCH_URL_NAME = RequirementName("outside-watch-url")
+OUTSIDE_WATCH_URL_PATH = AbsolutePath("/etc/cloudfall/logging/outside-watch-url")
+"""Where Alertmanager reads the outside watch's URL (``url_file``, S-032)."""
+
+
+def outside_watch_url_requirement(stack: LoggingStackInventory) -> SecretRequirement:
+    """Return the outside watch's URL: typed by a person, as ``OUTSIDE_WATCH_URL``."""
+    return _secret(
+        stack, OUTSIDE_WATCH_URL_NAME, SecretSource.INPUT, OUTSIDE_WATCH_URL_PATH
+    )
 
 
 def _pool(
