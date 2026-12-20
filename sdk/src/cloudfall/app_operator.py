@@ -69,9 +69,11 @@ from cloudfall.lifecycle import EngineContext, LifecycleError
 from cloudfall.operator import (
     AlertFeed,
     ApproveOptions,
+    CheckIn,
     DriftCheck,
     Executor,
     GatewayAlertFeed,
+    HeartbeatCheckInError,
     OperatorError,
     PassKind,
     ProposalStatus,
@@ -80,10 +82,12 @@ from cloudfall.operator import (
     WakeRouteError,
     alert_resolution_verifier,
     autonomous_pass,
+    declared_heartbeat,
     drift_resolution_verifier,
     engine_auditor,
     engine_executor,
     gateway_feed,
+    gateway_heartbeat,
     gateway_wake_route,
     refuse_not_open,
     watch,
@@ -668,9 +672,20 @@ class OperatorRunArgs(OperatorEngineArgs):
             "a single pass runs one when set)"
         ),
     )
+    heartbeat: ResourceId | None = Flag(
+        default=None,
+        description=(
+            "Declared heartbeat to check in for through the gateway after each "
+            "round; needs --interval, at most its periodSeconds (default: none)"
+        ),
+    )
 
     def __post_init__(self) -> None:
-        """Keep relative paths inside the project; intervals are positive."""
+        """Keep relative paths inside the project; intervals are positive.
+
+        A heartbeat needs rounds that repeat, so ``--heartbeat`` needs
+        ``--interval``.
+        """
         OperatorEngineArgs.__post_init__(self)
         for flag, value in (
             ("interval", self.interval),
@@ -679,6 +694,11 @@ class OperatorRunArgs(OperatorEngineArgs):
             if value is not None and value <= 0:
                 message = f"--{flag} is a number of seconds above 0"
                 raise ParseError(message, context={"flag": flag, "value": value})
+        if self.heartbeat is not None and self.interval is None:
+            message = "--heartbeat needs --interval: without it one round runs"
+            raise ParseError(
+                message, context={"flag": "heartbeat", "value": self.heartbeat.value}
+            )
 
     def feed(self, fleet: Fleet) -> GatewayAlertFeed:
         """Return the gateway's alert feed."""
@@ -746,12 +766,30 @@ def operator_run(
     without the route, or one whose route gives no answer, adds one
     ``OPERATOR_WAKE_UNAVAILABLE`` warning, and the rounds run every
     ``--interval``.
+
+    With ``--heartbeat`` the operator checks in through the gateway after
+    each round. A heartbeat the alerting stack does not declare, or one
+    whose period is shorter than ``--interval``, is refused before the
+    first round. A check-in that fails adds one
+    ``OPERATOR_HEARTBEAT_UNAVAILABLE`` warning per outage, and the rounds
+    go on.
     """
+    if args.heartbeat is not None and args.interval is not None:
+        try:
+            declared_heartbeat(fleet.inventory, args.heartbeat, args.interval)
+        except OperatorError as error:
+            raise _operator_failed(error) from error
     store = args.store(fleet)
     feed = args.feed(fleet)
     wake = None
     if args.interval is not None:
         wake = Wake(gateway_wake_route(feed), partial(_warn_wake_unavailable, ctx))
+    check_in = None
+    if args.heartbeat is not None:
+        check_in = CheckIn(
+            gateway_heartbeat(feed, args.heartbeat),
+            partial(_warn_heartbeat_unavailable, ctx),
+        )
     autonomy = None
     if fleet.inventory.operator_policies:
         autonomy = partial(
@@ -772,6 +810,7 @@ def operator_run(
         autonomy=autonomy,
         interval_seconds=args.interval,
         wake=wake,
+        heartbeat=check_in,
     )
     try:
         for report in passes:
@@ -801,6 +840,19 @@ def _warn_wake_unavailable(ctx: Ctx, error: WakeRouteError) -> None:
     ctx.warn(
         OPERATOR_WAKE_UNAVAILABLE,
         f"{error.message}; rounds run every --interval",
+        reason=error.code,
+    )
+
+
+OPERATOR_HEARTBEAT_UNAVAILABLE = "OPERATOR_HEARTBEAT_UNAVAILABLE"
+"""The warning ``operator run`` gives when a check-in gets no ``204``."""
+
+
+def _warn_heartbeat_unavailable(ctx: Ctx, error: HeartbeatCheckInError) -> None:
+    """Say once per outage that the check-ins fail; the missed ones raise the alert."""
+    ctx.warn(
+        OPERATOR_HEARTBEAT_UNAVAILABLE,
+        f"{error.message}; rounds go on",
         reason=error.code,
     )
 

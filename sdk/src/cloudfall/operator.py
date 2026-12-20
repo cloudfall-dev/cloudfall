@@ -43,7 +43,12 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from cloudfall.audit import AuditReport
-    from cloudfall.inventory import OperatorPolicyInventory, PlatformInventory
+    from cloudfall.inventory import (
+        Heartbeat,
+        LoggingStackInventory,
+        OperatorPolicyInventory,
+        PlatformInventory,
+    )
     from cloudfall.lifecycle import EngineContext
     from cloudfall.secrets import SopsSecretProvider
     from cloudfall.validation import SchemaCatalog
@@ -67,6 +72,12 @@ ERROR_WAKE_ROUTE_MISSING = "operator_wake_route_missing"
 """Code of the warning for a gateway that serves no wait route: it answers 404."""
 ERROR_WAKE_ROUTE_UNAVAILABLE = "operator_wake_route_unavailable"
 """Code of the warning for a wait route that gave no sequence when asked."""
+ERROR_HEARTBEAT_UNDECLARED = "operator_heartbeat_undeclared"
+"""Code of the refusal of a heartbeat id the alerting stack does not declare."""
+ERROR_HEARTBEAT_PERIOD_SHORT = "operator_heartbeat_period_short"
+"""Code of the refusal of an interval longer than the heartbeat's period."""
+ERROR_HEARTBEAT_UNAVAILABLE = "operator_heartbeat_unavailable"
+"""Code of the warning for a check-in the gateway did not answer ``204``."""
 ERROR_PROPOSAL_EXISTS = "operator_proposal_exists"
 """Code of the refusal to save a receipt under an id the store already holds."""
 ERROR_PROPOSAL_MISSING = "operator_proposal_missing"
@@ -1810,14 +1821,7 @@ def gateway_feed(
     """Build the alert feed from the declared logging gateway."""
     url = url_override
     if url is None:
-        stack = next(
-            (
-                stack
-                for stack in inventory.logging_stacks
-                if stack.alerting is not None
-            ),
-            None,
-        )
+        stack = _alerting_stack(inventory)
         if stack is None:
             message = (
                 "no LoggingStack declares alerting; pass an explicit "
@@ -1833,6 +1837,14 @@ def gateway_feed(
         ca_path=ca_path,
         certificate_path=certificate_path,
         key_path=key_path,
+    )
+
+
+def _alerting_stack(inventory: PlatformInventory) -> LoggingStackInventory | None:
+    """Return the stack whose gateway serves the alerts, the first with alerting."""
+    return next(
+        (stack for stack in inventory.logging_stacks if stack.alerting is not None),
+        None,
     )
 
 
@@ -2082,6 +2094,138 @@ class _WakeWait:
         self.wake.warn(error)
 
 
+def declared_heartbeat(
+    inventory: PlatformInventory, heartbeat_id: ResourceId, interval_seconds: float
+) -> Heartbeat:
+    """Return the heartbeat the operator checks in for, refusing one it cannot keep.
+
+    The heartbeat is one the alerting stack declares, whatever gateway URL
+    the alerts are read from, and the rounds run at least once a period, or
+    the operator would be reported late while it runs as asked.
+    """
+    stack = _alerting_stack(inventory)
+    heartbeats = (
+        ()
+        if stack is None or stack.alerting is None or stack.alerting.heartbeats is None
+        else stack.alerting.heartbeats
+    )
+    heartbeat = next(
+        (item for item in heartbeats if item.resource_id == heartbeat_id), None
+    )
+    if heartbeat is None:
+        message = (
+            f"no LoggingStack declares the heartbeat {heartbeat_id.value} "
+            "among its alerting.heartbeats"
+        )
+        raise OperatorError(ERROR_HEARTBEAT_UNDECLARED, message)
+    period = heartbeat.period_seconds.value
+    if interval_seconds > period:
+        message = (
+            f"--interval {interval_seconds:g} is longer than the heartbeat "
+            f"{heartbeat_id.value}'s periodSeconds {period}: the operator would be "
+            "reported late while it runs as asked"
+        )
+        raise OperatorError(ERROR_HEARTBEAT_PERIOD_SHORT, message)
+    return heartbeat
+
+
+class HeartbeatCheckInError(OperatorError):
+    """A check-in the gateway did not answer ``204``: the loop warns and goes on.
+
+    Its code is ``ERROR_HEARTBEAT_UNAVAILABLE``.
+    """
+
+
+class HeartbeatRoute(Protocol):
+    """The gateway's check-in route of one heartbeat."""
+
+    def check_in(self) -> None:
+        """Check in once; any answer but ``204`` raises ``HeartbeatCheckInError``."""
+        ...
+
+
+_CHECKED_IN = 204
+
+
+@dataclass(frozen=True, slots=True)
+class GatewayHeartbeat:
+    """mTLS client for the logging gateway's check-in route of one heartbeat."""
+
+    url: str
+    ca_path: Path
+    certificate_path: Path
+    key_path: Path
+    timeout_seconds: float = 10.0
+
+    def check_in(self) -> None:
+        """Send one ``POST`` with no body; anything but ``204`` is a failed check-in."""
+        context = _gateway_context(self.ca_path, self.certificate_path, self.key_path)
+        request = urllib.request.Request(  # noqa: S310 - declared https gateway
+            self.url, data=b"", method="POST"
+        )
+        try:
+            with urllib.request.urlopen(  # noqa: S310 - declared https gateway
+                request, timeout=self.timeout_seconds, context=context
+            ) as response:
+                status = response.status
+        except urllib.error.HTTPError as error:
+            error.close()
+            message = f"heartbeat check-in answered {error.code}: {self.url}"
+            raise HeartbeatCheckInError(ERROR_HEARTBEAT_UNAVAILABLE, message) from error
+        except (OSError, http.client.HTTPException) as error:
+            message = f"heartbeat check-in unreachable: {self.url}: {error}"
+            raise HeartbeatCheckInError(ERROR_HEARTBEAT_UNAVAILABLE, message) from error
+        if status != _CHECKED_IN:
+            message = f"heartbeat check-in answered {status}: {self.url}"
+            raise HeartbeatCheckInError(ERROR_HEARTBEAT_UNAVAILABLE, message)
+
+
+def gateway_heartbeat(
+    feed: GatewayAlertFeed, heartbeat_id: ResourceId
+) -> GatewayHeartbeat:
+    """Build a heartbeat's check-in client beside a gateway feed, with its TLS material.
+
+    The route is the feed's path with its last segment, ``alerts``, replaced
+    by ``heartbeats/<id>``: a trailing slash of the path does not count, and a
+    query the feed's URL carries stays the query, as for the wake route.
+    """
+    parts = urllib.parse.urlsplit(feed.url)
+    parent = parts.path.removesuffix("/").rpartition("/")[0]
+    path = f"{parent}/heartbeats/{heartbeat_id.value}"
+    return GatewayHeartbeat(
+        url=urllib.parse.urlunsplit(parts._replace(path=path)),
+        ca_path=feed.ca_path,
+        certificate_path=feed.certificate_path,
+        key_path=feed.key_path,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CheckIn:
+    """The heartbeat a watch loop checks in for, and where its warnings go."""
+
+    route: HeartbeatRoute
+    warn: Callable[[HeartbeatCheckInError], None]
+
+
+@dataclass(slots=True)
+class _CheckIns:
+    """The check-ins after each round: one warning per outage, never a stop."""
+
+    check_in: CheckIn
+    failing: bool = False
+
+    def after_round(self) -> None:
+        try:
+            self.check_in.route.check_in()
+        except HeartbeatCheckInError as error:
+            if not self.failing:
+                self.failing = True
+                self.check_in.warn(error)
+            return
+        self.failing = False
+
+
 class PassKind(StrEnum):
     """What one pass of the watch loop looked at."""
 
@@ -2128,6 +2272,7 @@ def watch(  # noqa: PLR0913 - the loop's whole schedule is its boundary.
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     wake: Wake | None = None,
+    heartbeat: CheckIn | None = None,
 ) -> Iterator[PassReport]:
     """Run watch passes until stopped, one report per pass.
 
@@ -2142,11 +2287,16 @@ def watch(  # noqa: PLR0913 - the loop's whole schedule is its boundary.
     them, and once before the first one for its current sequence, so a
     movement during any round is seen by the first ask after it. Without
     ``interval_seconds`` the route is never asked.
+
+    With ``heartbeat`` the loop checks in once after each round. A failed
+    check-in warns once per outage and changes neither the round nor the
+    schedule; a round that fails ends the loop before its check-in.
     """
     wait = None
     if wake is not None and interval_seconds is not None:
         wait = _WakeWait(wake, clock, sleep)
         wait.learn(interval_seconds)
+    check_ins = None if heartbeat is None else _CheckIns(heartbeat)
     drift_due = clock()
     while True:
         yield PassReport(PassKind.ALERTS, run_once(feed, inventory, store))
@@ -2155,6 +2305,8 @@ def watch(  # noqa: PLR0913 - the loop's whole schedule is its boundary.
             drift_due = clock() + drift.interval_seconds
         if autonomy is not None:
             yield PassReport(PassKind.AUTONOMY, autonomy())
+        if check_ins is not None:
+            check_ins.after_round()
         if interval_seconds is None:
             return
         if wait is None:
