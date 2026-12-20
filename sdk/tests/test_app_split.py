@@ -68,7 +68,7 @@ BEFORE_THE_SPLIT = {
     "operator.approve": "5e85a8fb385a5a36",
     "operator.list": "fc58fac6ce7b1255",
     "operator.mark-interrupted": "7792c6e2d2b86c6d",
-    "operator.run": "aa54349bc07978a0",
+    "operator.run": "e17afa2f1ab49352",
     "operator.show": "53ebcf5fabb155fb",
     "release.approve": "1209f72d97110739",
     "requirements.show": "24c5ba656f59dba8",

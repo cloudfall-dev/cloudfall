@@ -1,0 +1,3 @@
+### Added
+
+- `cloudfall operator run --heartbeat <id>` checks in after each round with one `POST` to the gateway's `/api/v1/heartbeats/<id>`, built from the alerts URL and sent with the same client certificate, key and CA. A check-in that gets no `204` writes one `OPERATOR_HEARTBEAT_UNAVAILABLE` warning per outage, and the rounds go on. Before the first round, `--heartbeat` without `--interval` is refused as a usage error, an id the alerting stack does not declare among its `alerting.heartbeats` exits `PRECONDITION` with `operator_heartbeat_undeclared`, and an `--interval` above the heartbeat's `periodSeconds` exits `PRECONDITION` with `operator_heartbeat_period_short`. The gateway's check-in route itself comes with a later change (S-032) (#745)
