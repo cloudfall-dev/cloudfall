@@ -1875,7 +1875,10 @@ class OutsideWatchUrl:
     value: str = field(repr=False)
 
     def __post_init__(self) -> None:
-        """Accept ``https://`` and no space or control character, 500 at most."""
+        """Accept ``https://`` with a host and a readable port.
+
+        No space or control character, and 500 characters at most.
+        """
         if len(
             self.value
         ) > _HTTPS_WEBHOOK_URL_MAX_LENGTH or not _HTTPS_WEBHOOK_URL_PATTERN.fullmatch(
@@ -1886,6 +1889,16 @@ class OutsideWatchUrl:
                 f"or control characters and be at most {_HTTPS_WEBHOOK_URL_MAX_LENGTH} "
                 "characters"
             )
+            raise ValueError(message)
+        try:
+            parts = urlsplit(self.value)
+            # Reading the port is what refuses one that is no number up to 65535
+            _ = parts.port
+        except ValueError:
+            message = "the outside watch URL must have a host and port that can be read"
+            raise ValueError(message) from None
+        if not parts.hostname:
+            message = "the outside watch URL must name a host"
             raise ValueError(message)
 
 

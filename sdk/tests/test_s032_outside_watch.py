@@ -12,7 +12,7 @@ from typing import cast
 
 import pytest
 import yaml
-from cloudfall.domain import ResourceKind
+from cloudfall.domain import OutsideWatchUrl, ResourceKind
 from cloudfall.requirements import OUTSIDE_WATCH_URL_PATH
 from cloudfall_engine.ansible_inventory import render_ansible_inventory
 from examples_project import copy_examples
@@ -179,6 +179,28 @@ def test_s032_3_a_stored_http_url_stops_the_deploy_naming_the_secret_only(
     assert plain not in answer
     assert _calls(tmp_path) == []
     assert _tree(project) == before
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https:///no-host",
+        "https://hc-ping.example.com:99999/check",
+        "https://#",
+    ],
+)
+def test_s032_3_a_url_without_a_readable_host_or_port_is_refused(url: str) -> None:
+    with pytest.raises(ValueError, match="outside watch URL") as refused:
+        OutsideWatchUrl(url)
+
+    assert url not in str(refused.value)
+    assert OutsideWatchUrl(FIRST_URL).value == FIRST_URL
+
+
+def test_s032_3_a_url_with_basic_auth_credentials_is_accepted() -> None:
+    url = "https://user:pw@hc-ping.example.com/check"
+
+    assert OutsideWatchUrl(url).value == url
 
 
 def _render(project: Path, template: str) -> dict[str, object]:
