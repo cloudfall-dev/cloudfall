@@ -2210,6 +2210,7 @@ from cloudfall.app_operator import (  # noqa: E402
     _CONVERGE_HANDLERS,
     _PASS_EFFECTS,
     _STORED_COMMANDS,
+    OPERATOR_HEARTBEAT_UNAVAILABLE,
     OPERATOR_WAKE_UNAVAILABLE,
     Approved,
     MarkProposalInterruptedArgs,
@@ -2227,6 +2228,7 @@ from cloudfall.app_operator import (  # noqa: E402
     _stored_argument,
     _stored_arguments,
     _StoredCommand,
+    _warn_heartbeat_unavailable,
     _warn_wake_unavailable,
     operator,
     operator_approve,
@@ -2274,6 +2276,7 @@ from cloudfall.app_secrets import (  # noqa: E402
 
 __all__ = [
     "DEFAULT_BASELINE",
+    "OPERATOR_HEARTBEAT_UNAVAILABLE",
     "OPERATOR_WAKE_UNAVAILABLE",
     "_ADD_EXIT_CODES",
     "_BACKUP_EXIT_CODES",
@@ -2421,6 +2424,7 @@ __all__ = [
     "_tool_result",
     "_warn_deprecated_names",
     "_warn_elasticsearch_versions_ending",
+    "_warn_heartbeat_unavailable",
     "_warn_mariadb",
     "_warn_services",
     "_warn_wake_unavailable",
