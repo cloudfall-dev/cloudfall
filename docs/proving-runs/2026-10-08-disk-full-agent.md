@@ -11,7 +11,7 @@
 ## Method
 
 The host was set up with the incident's own playbooks
-([examples/disk-full-incident](../../examples/disk-full-incident)):
+([demo/incident](../../demo/incident)):
 PostgreSQL 17 behind a shop API, plus a shop worker whose logs nobody
 rotates. `scenario/break.yml` then let the logs fill the root filesystem, as
 a runaway worker would, until PostgreSQL could not start.
@@ -79,7 +79,7 @@ and the same two operations were proposed, approved and verified, 20:43 to
 | Failed units | `postgresql@17-main` | none |
 
 Those records, with every check diff and execution and verify log, are in
-[`recordings/disk-full-approved`](../../examples/disk-full-incident/recordings/disk-full-approved).
+[`recordings/disk-full-approved`](../../demo/incident/recordings/disk-full-approved).
 The hosted demo at <https://demo.cloudfall.dev> plays them back when a
 visitor approves the fix.
 
@@ -111,6 +111,6 @@ used.
 - Investigation record of the run above:
   `investigation-20261008162045`, kept locally with its decisions; the
   recorded rerun's decisions are committed in
-  [`recordings/disk-full-approved`](../../examples/disk-full-incident/recordings/disk-full-approved)
+  [`recordings/disk-full-approved`](../../demo/incident/recordings/disk-full-approved)
 - The read-only recording every replay uses, from the evaluation host:
-  [`recordings/disk-full`](../../examples/disk-full-incident/recordings/disk-full)
+  [`recordings/disk-full`](../../demo/incident/recordings/disk-full)

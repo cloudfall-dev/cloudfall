@@ -14,13 +14,13 @@ refused.
 ```
 src/cloudfall_demo/server.py      Starlette app: the page, /api/config, /api/runs (NDJSON stream), /api/approve
 src/cloudfall_demo/static/        the page, and the evaluation it shows
-incident/                         a copy of examples/disk-full-incident: catalog, playbooks, recordings
-tests/                            the copy matches the example; config, approvals, refusals
+incident/                         the disk-full incident: catalog, playbooks, recordings
+tests/                            config, approvals, refusals
 ```
 
-The demo is deployed from this directory alone, so `incident/` is a copy
-(a test fails when it drifts from the example) and Cloudfall comes from git
-at a pinned rev.
+The demo is deployed from this directory alone, so the incident lives here
+(it is also the repository's disk-full example, [incident/](incident)) and
+Cloudfall comes from git at a pinned rev.
 
 ## Run it
 

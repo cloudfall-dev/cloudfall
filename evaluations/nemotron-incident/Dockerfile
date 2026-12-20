@@ -15,7 +15,7 @@ COPY engine/ansible engine/ansible
 COPY config/schemas config/schemas
 RUN uv sync --frozen --no-dev --no-editable
 
-COPY examples/disk-full-incident examples/disk-full-incident
+COPY demo/incident demo/incident
 COPY evaluations/nemotron-incident/run.py evaluations/nemotron-incident/run.py
 ENV PATH="/cloudfall/.venv/bin:${PATH}"
 
