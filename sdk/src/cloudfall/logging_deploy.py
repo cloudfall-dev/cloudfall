@@ -37,9 +37,10 @@ from cloudfall.application_receivers import (
     FINE_GRAINED_TOKEN_PREFIX,
     receiver_credentials,
 )
-from cloudfall.domain import ResourceKind
+from cloudfall.domain import OutsideWatchUrl, ResourceKind
 from cloudfall.pki import CertificateState
 from cloudfall.requirements import (
+    OUTSIDE_WATCH_URL_NAME,
     CertificateRequirement,
     CertificateUsage,
     RequirementOwner,
@@ -47,6 +48,7 @@ from cloudfall.requirements import (
     SecretRequirement,
     SecretSource,
     ServerRequirements,
+    outside_watch_url_requirement,
     requirements_of,
 )
 from cloudfall.secret_store import (
@@ -75,6 +77,7 @@ REQUESTS_PLAYBOOK = "logging-requests.yml"
 ERROR_STACK_UNDECLARED = "logging_stack_undeclared"
 ERROR_REQUEST_MISSING = "logging_certificate_request_missing"
 ERROR_TOKEN_NOT_FINE_GRAINED = "github_token_not_fine_grained"  # noqa: S105 - a code
+ERROR_OUTSIDE_WATCH_URL_INVALID = "outside_watch_url_invalid"
 _STAGED_MODE = 0o600
 _PRIVATE_MODE = "0600"
 _PUBLIC_MODE = "0644"
@@ -87,6 +90,9 @@ class DeliveryRole(StrEnum):
     COLLECTOR = "collector"
     RECEIVERS = "receivers"
     """The backend role's bridge tasks, which restart the unit on a change (S-030)."""
+    OUTSIDE_WATCH = "outside-watch"
+    """The backend role's outside watch task, which restarts Alertmanager on a
+    change (S-032)."""
 
 
 class LoggingDeployError(RuntimeError):
@@ -235,6 +241,11 @@ def preview_logging_deploy(
             "; copy each secret the applications' receivers name to the "
             "receivers bridge, replacing a file already there"
         )
+    if stack.alerting is not None and stack.alerting.outside_watch is not None:
+        effect += (
+            "; copy the outside watch's URL for Alertmanager, replacing a file "
+            "already there"
+        )
     return {
         "status": "plan",
         "action": "logging-deploy",
@@ -271,8 +282,8 @@ def prepare_secrets(
     that is not stored, a stack secret, a receiver channel's token or a
     secret an application's receiver names: the same list as the plan's
     ``missing``. Raises ``LoggingDeployError`` for a stored GitHub token that
-    is not fine-grained. Nothing is generated in either case, so a refused
-    run changes nothing.
+    is not fine-grained, or a stored outside watch URL that is not one.
+    Nothing is generated in either case, so a refused run changes nothing.
     """
     stack = declared_stack(inventory)
     servers = stack_requirements(inventory, stack)
@@ -282,6 +293,7 @@ def prepare_secrets(
     if missing:
         raise InputMissingError(tuple(missing))
     require_fine_grained_tokens(inventory, store)
+    stored_outside_watch_url(inventory, store)
     generated = tuple(
         store.generate(spec.reference)
         for spec in _secrets(servers)
@@ -293,7 +305,11 @@ def prepare_secrets(
 def secret_files(
     servers: tuple[ServerRequirements, ...], store: SecretStore
 ) -> list[StagedFile]:
-    """Return every stored secret as a file the backend role copies, never replacing."""
+    """Return every stored secret as a file the backend role copies, never replacing.
+
+    The outside watch's URL is not one: ``outside_watch_url_files`` stages it
+    for Alertmanager (S-032).
+    """
     return [
         StagedFile(
             server.server_id,
@@ -307,6 +323,59 @@ def secret_files(
         for server in servers
         for requirement in server.requirements
         if isinstance(requirement.spec, SecretRequirement)
+        and requirement.spec.name != OUTSIDE_WATCH_URL_NAME
+    ]
+
+
+def stored_outside_watch_url(
+    inventory: PlatformInventory, store: SecretStore
+) -> OutsideWatchUrl | None:
+    """Return the stack's stored outside watch URL, or ``None`` without a watch.
+
+    A stored value that is not an ``https`` URL of at most 500 characters
+    raises ``LoggingDeployError``, naming the secret and never its value.
+    """
+    stack = declared_stack(inventory)
+    if stack.alerting is None or stack.alerting.outside_watch is None:
+        return None
+    requirement = outside_watch_url_requirement(stack)
+    try:
+        return OutsideWatchUrl(store.value(requirement.reference))
+    except ValueError as error:
+        message = (
+            f"the stored {requirement.name.value} of LoggingStack "
+            f"{stack.resource_id.value} is invalid: {error}. Store the URL of the "
+            f"outside check with `cloudfall secrets input {requirement.name.value} "
+            f"--owner {stack.resource_id.value}`"
+        )
+        raise LoggingDeployError(ERROR_OUTSIDE_WATCH_URL_INVALID, message) from None
+
+
+def outside_watch_url_files(
+    inventory: PlatformInventory, store: SecretStore
+) -> list[StagedFile]:
+    """Stage the outside watch's URL once for Alertmanager's ``url_file`` (S-032).
+
+    ``0640``, ``root`` and the group ``prometheus``, replacing a file already
+    there: the store is the source of truth, so a rotated URL takes effect on
+    the next deploy, and the role restarts Alertmanager when the file changed.
+    """
+    url = stored_outside_watch_url(inventory, store)
+    if url is None:
+        return []
+    stack = declared_stack(inventory)
+    requirement = outside_watch_url_requirement(stack)
+    return [
+        StagedFile(
+            stack.backend.server_id,
+            DeliveryRole.OUTSIDE_WATCH,
+            requirement.name.value,
+            requirement.path.value,
+            url.value,
+            "0640",
+            force=True,
+            group="prometheus",
+        )
     ]
 
 

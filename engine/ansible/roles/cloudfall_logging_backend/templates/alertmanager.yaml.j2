@@ -3,6 +3,8 @@
 {# S-030: with a bridge, the address every route to it posts to #}
 {% set bridge_url = ('http://' ~ alerting.bridge.listenAddress ~ ':' ~ alerting.bridge.port)
    if alerting.bridge is defined else none %}
+{# S-032: with an outside watch, the watchdog's route and receiver #}
+{% set outside_watch = alerting.outsideWatch if alerting.outsideWatch is defined else none %}
 route:
   receiver: cloudfall
   group_by:
@@ -14,7 +16,23 @@ route:
 {% if bridge_url is not none %}
   # S-030: every route goes on to the next (continue), so the stack's own
   # receivers still get every alert, grouped as the top route groups them
+{% endif %}
+{% if bridge_url is not none or outside_watch is not none %}
   routes:
+{% endif %}
+{% if outside_watch is not none %}
+    # S-032: the watchdog goes to the outside watch's URL alone, every
+    # everySeconds: the first route, and no continue, so no other route and
+    # none of the stack's own receivers ever gets it
+    - receiver: cloudfall-outside-watch
+      matchers:
+        - 'alertname="cloudfall_watchdog"'
+        - 'cloudfall_rule="watchdog"'
+      group_wait: 0s
+      group_interval: {{ outside_watch.everySeconds | int }}s
+      repeat_interval: {{ outside_watch.everySeconds | int }}s
+{% endif %}
+{% if bridge_url is not none %}
     - receiver: cloudfall
       continue: true
 {% for route in cloudfall_logging_receivers.routes %}
@@ -86,6 +104,14 @@ receivers:
     webhook_configs:
       - url: {{ (bridge_url ~ '/v1/notify/operator') | tojson }}
         send_resolved: true
+{% endif %}
+{% if outside_watch is not none %}
+  # S-032: the URL is a secret, so the configuration names only the file
+  # logging deploy puts it in
+  - name: cloudfall-outside-watch
+    webhook_configs:
+      - url_file: /etc/cloudfall/logging/outside-watch-url
+        send_resolved: false
 {% endif %}
 {% if alerting.hostDown is defined %}
 

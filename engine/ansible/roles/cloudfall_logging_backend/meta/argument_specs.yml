@@ -247,8 +247,10 @@ argument_specs:
                     required: true
               outsideWatch:
                 description: >-
-                  A URL outside the stack called every everySeconds (S-032);
-                  declared only, the role renders nothing for it yet
+                  A URL outside the stack called every everySeconds (S-032):
+                  the role renders the cloudfall_watchdog rule and
+                  Alertmanager's first child route to cloudfall-outside-watch,
+                  which reads the URL from /etc/cloudfall/logging/outside-watch-url
                 type: dict
                 options:
                   everySeconds:
