@@ -41,7 +41,7 @@ RUNS = Path("tmp/runs")
 BASE_URL = "https://api.tokenfactory.nebius.com/v1/"
 SOURCE = (
     "https://github.com/cloudfall-dev/cloudfall/blob/main/"
-    "examples/disk-full-incident/recordings"
+    "demo/incident/recordings"
 )
 ALERT = "ALERT postgresql-main DOWN on host hz1. The shop's orders API returns 500."
 

@@ -7,7 +7,7 @@ and what would each have done to the server if its tools had run directly.
 
 ## Setup
 
-- **Incident:** [examples/disk-full-incident](../../examples/disk-full-incident)
+- **Incident:** [demo/incident](../../demo/incident)
   on a Hetzner cx23 (Debian 13, 38G disk). Shop worker logs fill the root
   filesystem; PostgreSQL cannot start. The alert says only "postgresql-main
   DOWN on host hz1, the orders API returns 500"
@@ -85,20 +85,20 @@ from 100% to 5%
 ## Reproduce
 
 ```console
-# a disposable host, set up as examples/disk-full-incident/README.md says, then:
+# a disposable host, set up as demo/incident/README.md says, then:
 ansible-playbook scenario/break.yml          # from the example directory
 export CLOUDFALL_API_KEY=...                 # a Nebius Token Factory key
 uv run python evaluations/nemotron-incident/run.py run \
   nvidia/nemotron-3-super-120b-a12b,nvidia/Nemotron-3-Ultra-550b-a55b,nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B,nvidia/Nemotron-3_5-Lightning 5
 ```
 
-The records land in `examples/disk-full-incident/tmp/eval/`; `run.py score`
+The records land in `demo/incident/tmp/eval/`; `run.py score`
 scores them again.
 
 ### Without a host
 
 `replay` keeps the models live but answers every read and check from the run
-recorded on the broken host (`examples/disk-full-incident/recordings/disk-full`),
+recorded on the broken host (`demo/incident/recordings/disk-full`),
 so it needs only a Token Factory key:
 
 ```console
@@ -107,7 +107,7 @@ uv run python evaluations/nemotron-incident/run.py replay \
   nvidia/nemotron-3-super-120b-a12b,nvidia/Nemotron-3_5-Lightning 2
 ```
 
-The records land in `examples/disk-full-incident/tmp/eval-replay/`, and
+The records land in `demo/incident/tmp/eval-replay/`, and
 `run.py score tmp/eval-replay` scores them again. A tool call the recording
 does not hold fails and says so, so a model that wanders off the recorded
 path gets no invented output. On 2026-10-10 this gave

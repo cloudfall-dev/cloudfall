@@ -128,7 +128,7 @@ Try it without a server, from a clone of this repository, with a
 [Token Factory](https://tokenfactory.nebius.com) API key:
 
 ```console
-cd examples/disk-full-incident
+cd demo/incident
 export CLOUDFALL_API_KEY=...
 uv run --project ../.. cloudfall agent investigate --replay recordings/disk-full \
   --alert "ALERT postgresql-main DOWN on host hz1. The shop's orders API returns 500." \
@@ -138,7 +138,7 @@ uv run --project ../.. cloudfall agent investigate --replay recordings/disk-full
 
 Each turn streams as one JSON line; the record lands in `investigations/`
 and the proposed decisions in `decisions/`. To break a real host and run it
-live, follow [examples/disk-full-incident](examples/disk-full-incident). The
+live, follow [demo/incident](demo/incident). The
 hosted demo's source is in [demo/](demo).
 
 ## Who it is for
@@ -251,7 +251,7 @@ per-table row counts and writes a receipt. See the
 | [Render migration](docs/render-migration-guide.md) | Importer, name mapping, data and DNS cutover |
 | [Neon migration](docs/neon-migration-guide.md) | Moving serverless PostgreSQL data only |
 | [Operator](docs/operator-guide.md) | The always-on operator, proposals, approvals, autonomy policy |
-| [Disk-full incident](examples/disk-full-incident) | `agent investigate` with Nemotron on a real broken host, live or replayed |
+| [Disk-full incident](demo/incident) | `agent investigate` with Nemotron on a real broken host, live or replayed |
 | [Secrets](docs/secrets-guide.md) | sops/age secrets rendered into per-component env files |
 | [CI deploy](docs/ci-deploy-guide.md) | Deploying from GitHub Actions with per-environment keys and required reviewers |
 | [Logging](docs/logging-service-guide.md) | Loki, Grafana and Alloy behind an mTLS gateway |

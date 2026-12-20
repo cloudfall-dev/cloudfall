@@ -1,6 +1,6 @@
 """Evaluate models on the disk-full incident with `cloudfall agent investigate`.
 
-The host must already be broken (examples/disk-full-incident/scenario/break.yml).
+The host must already be broken (demo/incident/scenario/break.yml).
 Read operations and check mode change nothing, so every run sees the same
 incident. Each run gets its own decision and investigation directories under
 the example's tmp/eval/, and the records there are what gets scored.
@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
-EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "disk-full-incident"
+EXAMPLE = Path(__file__).resolve().parents[2] / "demo" / "incident"
 RECORDS = EXAMPLE / "tmp" / "eval"
 RECORDING = "recordings/disk-full"
 ALERT = "ALERT postgresql-main DOWN on host hz1. The shop's orders API returns 500."
