@@ -45,6 +45,8 @@ from cloudfall.domain import (
     HealthCheckAttempts,
     HealthCheckTimeout,
     HealthCheckType,
+    HeartbeatMissedPeriods,
+    HeartbeatPeriodSeconds,
     HostDownAfterSeconds,
     Hostname,
     HttpScheme,
@@ -65,6 +67,7 @@ from cloudfall.domain import (
     OpenSshPublicKey,
     OperatingSystemDistribution,
     OperatingSystemMajorVersion,
+    OutsideWatchEverySeconds,
     PackageName,
     PackageVersion,
     PositiveCount,
@@ -2151,6 +2154,39 @@ class HostDownAlert:
 
 
 @dataclass(frozen=True, slots=True)
+class Heartbeat:
+    """One watcher that must check in through the bridge (S-032)."""
+
+    resource_id: ResourceId
+    period_seconds: HeartbeatPeriodSeconds
+    missed_periods: HeartbeatMissedPeriods
+    """How many periods pass without a check-in first; 3 when none is declared."""
+    severity: AlertSeverity
+    """The alert's severity; critical when none is declared."""
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the heartbeat with its defaults filled in."""
+        return {
+            "id": self.resource_id.value,
+            "periodSeconds": self.period_seconds.value,
+            "missedPeriods": self.missed_periods.value,
+            "severity": self.severity.value,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class OutsideWatch:
+    """A URL outside the stack called every ``every_seconds`` (S-032)."""
+
+    every_seconds: OutsideWatchEverySeconds
+    """How often the URL is called; 300 when none is declared."""
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize the outside watch with its interval."""
+        return {"everySeconds": self.every_seconds.value}
+
+
+@dataclass(frozen=True, slots=True)
 class LoggingAlerting:
     """Declared alert delivery topology."""
 
@@ -2160,9 +2196,32 @@ class LoggingAlerting:
     """``alerting.bridge`` (S-030); ``None`` runs no application receivers."""
     host_down: HostDownAlert | None = None
     """``alerting.hostDown`` (S-030); ``None`` adds no host alert."""
+    heartbeats: tuple[Heartbeat, ...] | None = None
+    """``alerting.heartbeats`` (S-032); ``None`` declares none, else non-empty."""
+    outside_watch: OutsideWatch | None = None
+    """``alerting.outsideWatch`` (S-032); ``None`` calls no outside URL."""
+
+    def __post_init__(self) -> None:
+        """Refuse heartbeats that are empty, repeat an id or have no bridge."""
+        if self.heartbeats is None:
+            return
+        if not self.heartbeats:
+            message = "alerting heartbeats must list at least one heartbeat"
+            raise ValueError(message)
+        if self.bridge is None:
+            message = "alerting heartbeats need alerting.bridge"
+            raise ValueError(message)
+        seen: set[ResourceId] = set()
+        for heartbeat in self.heartbeats:
+            if heartbeat.resource_id in seen:
+                message = (
+                    f"alerting heartbeat declared twice: {heartbeat.resource_id.value}"
+                )
+                raise ValueError(message)
+            seen.add(heartbeat.resource_id)
 
     def as_dict(self) -> dict[str, object]:
-        """Serialize the topology, ``bridge`` and ``hostDown`` when declared."""
+        """Serialize the topology, each optional block only when declared."""
         alertmanager: dict[str, object] = {
             "listenAddress": self.alertmanager.listen_address.value,
             "port": self.alertmanager.port.value,
@@ -2179,6 +2238,12 @@ class LoggingAlerting:
             result["bridge"] = self.bridge.as_dict()
         if self.host_down is not None:
             result["hostDown"] = self.host_down.as_dict()
+        if self.heartbeats is not None:
+            result["heartbeats"] = [
+                heartbeat.as_dict() for heartbeat in self.heartbeats
+            ]
+        if self.outside_watch is not None:
+            result["outsideWatch"] = self.outside_watch.as_dict()
         return result
 
 
@@ -3679,6 +3744,8 @@ def _logging_alerting(content: Mapping[str, object]) -> LoggingAlerting:
     raw_package_version = alertmanager.get("packageVersion")
     raw_bridge = content.get("bridge")
     raw_host_down = content.get("hostDown")
+    raw_heartbeats = content.get("heartbeats")
+    raw_outside_watch = content.get("outsideWatch")
     return LoggingAlerting(
         alertmanager=AlertmanagerBackend(
             listen_address=IpAddress.from_boundary(
@@ -3699,6 +3766,44 @@ def _logging_alerting(content: Mapping[str, object]) -> LoggingAlerting:
         ),
         bridge=None if raw_bridge is None else _receivers_bridge(raw_bridge),
         host_down=None if raw_host_down is None else _host_down_alert(raw_host_down),
+        heartbeats=(
+            None
+            if raw_heartbeats is None
+            else tuple(
+                _heartbeat(item)
+                for item in _mapping_list(raw_heartbeats, "alerting heartbeats")
+            )
+        ),
+        outside_watch=(
+            None if raw_outside_watch is None else _outside_watch(raw_outside_watch)
+        ),
+    )
+
+
+def _heartbeat(content: Mapping[str, object]) -> Heartbeat:
+    raw_severity = content.get("severity")
+    return Heartbeat(
+        resource_id=ResourceId.from_boundary(content.get("id")),
+        period_seconds=HeartbeatPeriodSeconds.from_boundary(
+            content.get("periodSeconds")
+        ),
+        missed_periods=HeartbeatMissedPeriods.from_boundary(
+            content.get("missedPeriods")
+        ),
+        severity=(
+            AlertSeverity.CRITICAL
+            if raw_severity is None
+            else AlertSeverity.from_boundary(raw_severity)
+        ),
+    )
+
+
+def _outside_watch(value: object) -> OutsideWatch:
+    outside_watch = _boundary_mapping(value, "alerting outsideWatch")
+    return OutsideWatch(
+        every_seconds=OutsideWatchEverySeconds.from_boundary(
+            outside_watch.get("everySeconds")
+        )
     )
 
 

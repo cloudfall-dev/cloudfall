@@ -347,7 +347,8 @@ alert rules of that environment only.
 | `application_receiver_url_invalid` | a webhook `url` the bridge would refuse when it starts |
 | `logging_bridge_port_taken` | `bridge.port` equals another port the stack declares |
 | `logging_host_down_after_too_short` | `hostDown.afterSeconds`, the default included, under twice `metrics.collection.intervalSeconds` |
-| `alert_rule_id_reserved` | an `AlertRule` with the id `host-down` in the environment of a stack that declares `hostDown` |
+| `logging_heartbeat_duplicated` | two `alerting.heartbeats` of one stack with the same `id` |
+| `alert_rule_id_reserved` | an `AlertRule` with the id `host-down` in the environment of a stack that declares `hostDown`, `heartbeat` in that of a stack that declares `heartbeats`, or `watchdog` in that of a stack that declares `outsideWatch` |
 
 ### The token
 

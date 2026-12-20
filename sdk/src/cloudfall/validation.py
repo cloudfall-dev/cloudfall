@@ -40,8 +40,10 @@ from cloudfall.clickhouse import (
 from cloudfall.clickhouse import supported_series as clickhouse_series
 from cloudfall.clickhouse import supported_series_text as clickhouse_series_text
 from cloudfall.domain import (
+    HEARTBEAT_RULE_ID,
     HOST_DOWN_RULE_ID,
     OPERATOR_ROUTE_ID,
+    WATCHDOG_RULE_ID,
     AlertRuleSource,
     ConnectionAddress,
     DomainRoutePath,
@@ -1127,33 +1129,48 @@ def _validate_reserved_alert_rule_ids(
     documents: Sequence[ResourceDocument],
     index: Mapping[ResourceKey, ResourceDocument],
 ) -> None:
-    """Refuse an ``AlertRule`` that takes the id of its stack's host alert.
+    """Refuse an ``AlertRule`` that takes the id of a built-in rule of its stack.
 
     S-030: a stack that declares ``alerting.hostDown`` renders a built-in rule
     whose ``cloudfall_rule`` is ``host-down``, so a declared rule of that id
-    in the same environment would be a second rule under one name.
+    in the same environment would be a second rule under one name. S-032
+    adds ``heartbeat`` for ``alerting.heartbeats`` and ``watchdog`` for
+    ``alerting.outsideWatch``.
     """
-    reserved = {
-        _resource_id_value(stack_spec, "environment", stack.source): stack
+    built_in = (
+        (HOST_DOWN_RULE_ID, "hostDown", "host alert"),
+        (HEARTBEAT_RULE_ID, "heartbeats", "heartbeat rules"),
+        (WATCHDOG_RULE_ID, "outsideWatch", "outside watch's watchdog"),
+    )
+    reserved: dict[tuple[ResourceId, ResourceId], tuple[str, str, ResourceDocument]] = {
+        (rule_id, _resource_id_value(stack_spec, "environment", stack.source)): (
+            block,
+            what,
+            stack,
+        )
+        for rule_id, block, what in built_in
         for stack, stack_spec in _logging_stack_specs(index)
-        if _declares_alerting_block(stack_spec, "hostDown")
+        if _declares_alerting_block(stack_spec, block)
     }
+    reserved_ids = {rule_id for rule_id, _, _ in built_in}
     for document in documents:
+        rule_id = document.key.resource_id
         if (
             document.key.kind is not ResourceKind.ALERT_RULE
-            or document.key.resource_id != HOST_DOWN_RULE_ID
+            or rule_id not in reserved_ids
         ):
             continue
         spec = _required_mapping(document.content, "spec", document.source)
         environment = _resource_id_value(spec, "environment", document.source)
-        stack = reserved.get(environment)
-        if stack is not None:
+        found = reserved.get((rule_id, environment))
+        if found is not None:
+            block, what, stack = found
             issue = ValidationIssue(
                 code="alert_rule_id_reserved",
                 message=(
-                    f"AlertRule/{HOST_DOWN_RULE_ID} takes the id of the host "
-                    f"alert LoggingStack/{stack.key.resource_id} declares with "
-                    f"alerting.hostDown in environment {environment}; give the "
+                    f"AlertRule/{rule_id} takes the id of the {what} "
+                    f"LoggingStack/{stack.key.resource_id} declares with "
+                    f"alerting.{block} in environment {environment}; give the "
                     "rule another id"
                 ),
                 source=document.source,
@@ -4652,6 +4669,7 @@ def _validate_logging_references(
     _validate_logging_ports(spec, document.source)
     _validate_logging_bridge_port(spec, document.source)
     _validate_logging_host_down_delay(spec, document.source)
+    _validate_logging_heartbeat_ids(spec, document.source)
 
     collectors = _required_mapping(spec, "collectors", document.source)
     collector_ids = _resource_id_list(collectors, "servers", document.source)
@@ -5064,6 +5082,54 @@ def _validate_logging_host_down_delay(
             field_path=field_path,
         )
         raise ConfigValidationError(issue)
+
+
+def _validate_logging_heartbeat_ids(
+    spec: Mapping[str, object], source: SourceLocation
+) -> None:
+    """Refuse two heartbeats of one stack with the same id (S-032).
+
+    The id names the watcher's check-in route and its rule, so a second
+    heartbeat of that id would share both with the first.
+    """
+    if not _declares_alerting_block(spec, "heartbeats"):
+        return
+    alerting = _required_mapping(spec, "alerting", source)
+    raw_heartbeats = alerting.get("heartbeats")
+    if not isinstance(raw_heartbeats, list):
+        issue = ValidationIssue(
+            code="internal_state_shape_invalid",
+            message="validated alerting heartbeats are not a list",
+            source=source,
+            field_path=("spec", "alerting", "heartbeats"),
+        )
+        raise ConfigValidationError(issue)
+    seen: set[ResourceId] = set()
+    for position, raw_heartbeat in enumerate(raw_heartbeats):
+        if not isinstance(raw_heartbeat, dict) or not all(
+            isinstance(key, str) for key in raw_heartbeat
+        ):
+            issue = ValidationIssue(
+                code="internal_state_shape_invalid",
+                message="validated alerting heartbeat is not an object",
+                source=source,
+                field_path=("spec", "alerting", "heartbeats", position),
+            )
+            raise ConfigValidationError(issue)
+        heartbeat = cast("Mapping[str, object]", raw_heartbeat)
+        heartbeat_id = _resource_id_value(heartbeat, "id", source)
+        if heartbeat_id in seen:
+            issue = ValidationIssue(
+                code="logging_heartbeat_duplicated",
+                message=(
+                    f"alerting.heartbeats declares the heartbeat {heartbeat_id} "
+                    "twice; give each watcher an id of its own"
+                ),
+                source=source,
+                field_path=("spec", "alerting", "heartbeats", position, "id"),
+            )
+            raise ConfigValidationError(issue)
+        seen.add(heartbeat_id)
 
 
 def _require_server_environment(

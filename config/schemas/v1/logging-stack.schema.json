@@ -406,12 +406,66 @@
                 }
               },
               "additionalProperties": false
+            },
+            "heartbeats": {
+              "description": "Watchers that must check in through the bridge, each raising an alert when silent (S-032)",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "$ref": "common.schema.json#/$defs/resourceId"
+                  },
+                  "periodSeconds": {
+                    "type": "integer",
+                    "minimum": 30,
+                    "maximum": 86400
+                  },
+                  "missedPeriods": {
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 10,
+                    "default": 3
+                  },
+                  "severity": {
+                    "enum": [
+                      "warning",
+                      "critical"
+                    ],
+                    "default": "critical"
+                  }
+                },
+                "required": [
+                  "id",
+                  "periodSeconds"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 1
+            },
+            "outsideWatch": {
+              "description": "A URL outside the stack Alertmanager calls every everySeconds (S-032)",
+              "type": "object",
+              "properties": {
+                "everySeconds": {
+                  "type": "integer",
+                  "minimum": 60,
+                  "maximum": 3600,
+                  "default": 300
+                }
+              },
+              "additionalProperties": false
             }
           },
           "required": [
             "alertmanager",
             "receivers"
           ],
+          "dependentRequired": {
+            "heartbeats": [
+              "bridge"
+            ]
+          },
           "additionalProperties": false
         },
         "collectors": {

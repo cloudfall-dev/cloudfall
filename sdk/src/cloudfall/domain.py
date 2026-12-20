@@ -1549,6 +1549,20 @@ _HOST_DOWN_AFTER_SECONDS_MAXIMUM = 3600
 _HOST_DOWN_AFTER_SECONDS_DEFAULT = 120
 HOST_DOWN_RULE_ID = ResourceId("host-down")
 """Id of the built-in host alert; no ``AlertRule`` beside it may take it (S-030)"""
+_HEARTBEAT_PERIOD_SECONDS_MINIMUM = 30
+_HEARTBEAT_PERIOD_SECONDS_MAXIMUM = 86400
+_HEARTBEAT_MISSED_PERIODS_MINIMUM = 2
+_HEARTBEAT_MISSED_PERIODS_MAXIMUM = 10
+_HEARTBEAT_MISSED_PERIODS_DEFAULT = 3
+_OUTSIDE_WATCH_EVERY_SECONDS_MINIMUM = 60
+_OUTSIDE_WATCH_EVERY_SECONDS_MAXIMUM = 3600
+_OUTSIDE_WATCH_EVERY_SECONDS_DEFAULT = 300
+HEARTBEAT_RULE_ID = ResourceId("heartbeat")
+"""``cloudfall_rule`` of the heartbeat rules; no ``AlertRule`` beside a stack
+with heartbeats may take it (S-032)"""
+WATCHDOG_RULE_ID = ResourceId("watchdog")
+"""``cloudfall_rule`` of the outside watch's watchdog; no ``AlertRule`` beside a
+stack with an outside watch may take it (S-032)"""
 OPERATOR_ROUTE_ID = ResourceId("operator")
 """The bridge's route of the operator's wake, ``/v1/notify/operator``; no
 application with receivers may take the id, whose route it would be (S-030)"""
@@ -1749,6 +1763,105 @@ class HostDownAfterSeconds:
             message = f"host down delay must be an integer, got {type(value).__name__}"
             raise TypeError(message)
         return cls(value)
+
+
+def _integer_between(value: object, label: str, minimum: int, maximum: int) -> int:
+    """Return ``value`` when it is an integer of ``minimum..maximum``, else raise."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        message = f"{label} must be an integer, got {type(value).__name__}"
+        raise TypeError(message)
+    if not minimum <= value <= maximum:
+        message = f"{label} must be {minimum} to {maximum}, got {value}"
+        raise ValueError(message)
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class HeartbeatPeriodSeconds:
+    """How often a watcher checks in: 30 to 86400 seconds (S-032)."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        """Reject booleans, non-integers and values outside 30..86400."""
+        _integer_between(
+            self.value,
+            "heartbeat period",
+            _HEARTBEAT_PERIOD_SECONDS_MINIMUM,
+            _HEARTBEAT_PERIOD_SECONDS_MAXIMUM,
+        )
+
+    @classmethod
+    def from_boundary(cls, value: object) -> HeartbeatPeriodSeconds:
+        """Coerce a required boundary value into a heartbeat period."""
+        return cls(
+            _integer_between(
+                value,
+                "heartbeat period",
+                _HEARTBEAT_PERIOD_SECONDS_MINIMUM,
+                _HEARTBEAT_PERIOD_SECONDS_MAXIMUM,
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class HeartbeatMissedPeriods:
+    """How many periods pass without a check-in before the alert: 2 to 10 (S-032)."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        """Reject booleans, non-integers and values outside 2..10."""
+        _integer_between(
+            self.value,
+            "heartbeat missed periods",
+            _HEARTBEAT_MISSED_PERIODS_MINIMUM,
+            _HEARTBEAT_MISSED_PERIODS_MAXIMUM,
+        )
+
+    @classmethod
+    def from_boundary(cls, value: object) -> HeartbeatMissedPeriods:
+        """Coerce an optional boundary value; absent (None) means 3."""
+        if value is None:
+            return cls(_HEARTBEAT_MISSED_PERIODS_DEFAULT)
+        return cls(
+            _integer_between(
+                value,
+                "heartbeat missed periods",
+                _HEARTBEAT_MISSED_PERIODS_MINIMUM,
+                _HEARTBEAT_MISSED_PERIODS_MAXIMUM,
+            )
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class OutsideWatchEverySeconds:
+    """How often the outside watch's URL is called: 60 to 3600 seconds (S-032)."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        """Reject booleans, non-integers and values outside 60..3600."""
+        _integer_between(
+            self.value,
+            "outside watch interval",
+            _OUTSIDE_WATCH_EVERY_SECONDS_MINIMUM,
+            _OUTSIDE_WATCH_EVERY_SECONDS_MAXIMUM,
+        )
+
+    @classmethod
+    def from_boundary(cls, value: object) -> OutsideWatchEverySeconds:
+        """Coerce an optional boundary value; absent (None) means 300."""
+        if value is None:
+            return cls(_OUTSIDE_WATCH_EVERY_SECONDS_DEFAULT)
+        return cls(
+            _integer_between(
+                value,
+                "outside watch interval",
+                _OUTSIDE_WATCH_EVERY_SECONDS_MINIMUM,
+                _OUTSIDE_WATCH_EVERY_SECONDS_MAXIMUM,
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)
