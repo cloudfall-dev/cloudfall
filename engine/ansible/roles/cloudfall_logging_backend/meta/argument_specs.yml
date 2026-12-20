@@ -223,6 +223,37 @@ argument_specs:
                   afterSeconds:
                     type: int
                     required: true
+              heartbeats:
+                description: >-
+                  Watchers that must check in through the bridge (S-032);
+                  declared only, the role renders nothing for them yet
+                type: list
+                elements: dict
+                options:
+                  id:
+                    type: str
+                    required: true
+                  periodSeconds:
+                    type: int
+                    required: true
+                  missedPeriods:
+                    type: int
+                    required: true
+                  severity:
+                    type: str
+                    choices:
+                      - warning
+                      - critical
+                    required: true
+              outsideWatch:
+                description: >-
+                  A URL outside the stack called every everySeconds (S-032);
+                  declared only, the role renders nothing for it yet
+                type: dict
+                options:
+                  everySeconds:
+                    type: int
+                    required: true
       cloudfall_logging_receivers:
         description: >-
           What the receivers bridge is given (S-030), rendered only for a
