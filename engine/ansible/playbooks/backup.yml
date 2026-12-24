@@ -80,6 +80,7 @@
             'elasticsearch': 'elasticsearch',
             'mariadb': 'root',
             'rabbitmq': 'root',
+            'clickhouse': 'clickhouse',
           }[cloudfall_backup_item.serviceKind]
         }}
       loop: "{{ cloudfall_backup_matched }}"

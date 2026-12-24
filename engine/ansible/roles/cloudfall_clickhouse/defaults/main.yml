@@ -41,6 +41,7 @@ cloudfall_clickhouse_managed_config_files:
   - 91-cloudfall-memory.xml
   - 92-cloudfall-keeper.xml
   - 93-cloudfall-access.xml
+  - 94-cloudfall-backups.xml
 cloudfall_clickhouse_managed_users_files:
   - 90-cloudfall-users.xml
 # The client configuration of the cloudfall account, which holds its
@@ -94,6 +95,18 @@ cloudfall_clickhouse_installed_version: >-
     and cloudfall_clickhouse_installed.stdout.startswith('installed|')
     else ''
   }}
+# The backups and the restore drill (S-022, Backups and the restore drill).
+# Every service's backup directory sits in the shared backup root, root-owned
+# 0755; the directory itself is the server's, which writes the backups.
+cloudfall_clickhouse_backup_root: /var/backups/cloudfall
+# The disk BACKUP and RESTORE reach backup.directory through.
+cloudfall_clickhouse_backup_disk: cloudfall_backups
+# How often the scripts read system.backups while a BACKUP or RESTORE runs.
+cloudfall_clickhouse_backup_poll_seconds: 5
+# The drill's scratch database, of the prefix no declared database may take
+# (cloudfall.clickhouse.SCRATCH_PREFIX), marked by its comment as the drill's.
+cloudfall_clickhouse_scratch_database: cloudfall_restore_check
+cloudfall_clickhouse_scratch_comment: cloudfall restore drill
 # What accounts.yml reads before it changes anything, one JSON row a line.
 cloudfall_clickhouse_state_queries:
   databases: SELECT name, engine, comment FROM system.databases FORMAT JSONEachRow

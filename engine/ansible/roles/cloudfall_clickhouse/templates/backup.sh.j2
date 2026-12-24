@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Managed by Cloudfall. Local changes will be overwritten.
+# Takes one backup of every declared database of service
+# {{ cloudfall_clickhouse_service.id }} with ClickHouse's own BACKUP, into
+# backup.directory through the backup disk, waits for it, and fails unless the
+# server reports it as created. Beside it, a count file: every MergeTree table
+# of the backup and its rows, summed from the count.txt of each part the backup
+# holds, so the restore drill compares a restore with what the backup holds
+# and never with the live tables. Users and grants are not in it: converge
+# recreates the declared ones. Then deletes the backups older than
+# retentionDays, never the newest, and only the names this script writes.
+set -euo pipefail
+umask 077
+shopt -s nullglob
+export LC_ALL=C
+
+backup_directory="{{ cloudfall_clickhouse_service.backup.directory }}"
+retention_days="{{ cloudfall_clickhouse_service.backup.retentionDays }}"
+service="{{ cloudfall_clickhouse_service.id }}"
+disk="{{ cloudfall_clickhouse_backup_disk }}"
+databases=({% for database in cloudfall_clickhouse_service.clickhouse.databases %} "{{ database.name }}"{% endfor %} )
+timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+name="${service}-${timestamp}"
+backup="${backup_directory}/${name}"
+counts="${backup}.counts"
+
+client() {
+  "{{ cloudfall_clickhouse_client }}" \
+    --config-file "{{ cloudfall_clickhouse_client_config_path }}" "$@"
+}
+
+# The status of the BACKUP or RESTORE of id once the server ended it: run
+# ASYNC, a long one outlasts no client timeout.
+wait_for() {
+  local id="$1" running="$2" status
+  while :; do
+    status="$(client --query "SELECT status FROM system.backups
+      WHERE id = '${id}' FORMAT TSVRaw")"
+    if [ "${status}" != "${running}" ]; then
+      printf '%s' "${status}"
+      return 0
+    fi
+    sleep {{ cloudfall_clickhouse_backup_poll_seconds }}
+  done
+}
+
+# A backup or count file still being written is removed when the run fails.
+part_backup=""
+part_counts=""
+remove_parts() {
+  if [ -n "${part_backup}" ]; then rm -rf -- "${part_backup}"; fi
+  if [ -n "${part_counts}" ]; then rm -f -- "${part_counts}"; fi
+}
+trap remove_parts EXIT
+
+# A name as ClickHouse wrote it in a backup path: every byte but a letter, a
+# digit and "_" as %XX.
+unescape() {
+  printf '%b' "${1//%/\\x}"
+}
+
+# One "database<TAB>table<TAB>rows" line per MergeTree table of the backup,
+# sorted: the rows of a table are the sum of the count.txt of its parts. A
+# view, a dictionary and the inner table of a materialized view, whose name
+# a restore changes, are no such table.
+backup_counts() {
+  local database file escaped table first rows part value
+  for database in "${databases[@]}"; do
+    if [ ! -f "${backup}/metadata/${database}.sql" ]; then
+      echo "backup ${backup} holds no database ${database}" >&2
+      return 1
+    fi
+    for file in "${backup}/metadata/${database}/"*.sql; do
+      first=""
+      IFS= read -r first < "${file}" || true
+      case "${first}" in
+        "CREATE TABLE "* | "ATTACH TABLE "*) ;;
+        *) continue ;;
+      esac
+      if ! grep -Eq 'ENGINE = [A-Za-z]*MergeTree' "${file}"; then
+        continue
+      fi
+      escaped="${file##*/}"
+      escaped="${escaped%.sql}"
+      table="$(unescape "${escaped}")"
+      case "${table}" in
+        .inner*) continue ;;
+      esac
+      rows=0
+      for part in "${backup}/data/${database}/${escaped}/"*/count.txt; do
+        value="$(< "${part}")"
+        if [[ ! "${value}" =~ ^[0-9]+$ ]]; then
+          echo "backup ${backup}: ${part} holds no row count" >&2
+          return 1
+        fi
+        rows=$((rows + value))
+      done
+      printf '%s\t%s\t%s\n' "${database}" "${table}" "${rows}"
+    done
+  done
+}
+
+# "<tables> tables, <rows> rows" of a count file.
+totals() {
+  awk -F '\t' '{ rows += $3 }
+    END { printf "%d tables, %.0f rows\n", NR, rows }' "$1"
+}
+
+# Deletes the backups older than retentionDays with their count files, except
+# the newest, whatever its age.
+prune() {
+  local pattern newest="" file
+  pattern="^${service}-[0-9]{8}T[0-9]{6}Z$"
+  for file in "${backup_directory}/${service}-"*; do
+    if [[ "${file##*/}" =~ ${pattern} ]] && [ -d "${file}" ]; then
+      newest="${file}"
+    fi
+  done
+  for file in "${backup_directory}/${service}-"*; do
+    if [[ ! "${file##*/}" =~ ${pattern} ]] || [ ! -d "${file}" ] \
+      || [ "${file}" = "${newest}" ]; then
+      continue
+    fi
+    if [ -n "$(find "${file}" -prune -mtime "+${retention_days}")" ]; then
+      rm -rf -- "${file}"
+      rm -f -- "${file}.counts"
+      echo "removed ${file##*/}, older than ${retention_days} days"
+    fi
+  done
+}
+
+{% if cloudfall_clickhouse_service.clickhouse.databases | length == 0 %}
+echo "service ${service} declares no database to back up" >&2
+exit 1
+{% else %}
+part_backup="${backup}"
+answer="$(client --query "BACKUP {{
+  cloudfall_clickhouse_service.clickhouse.databases
+  | map(attribute='name') | map('regex_replace', '^', 'DATABASE ') | join(', ')
+}} TO Disk('${disk}', '${name}') SETTINGS deduplicate_files = 0 ASYNC FORMAT TSVRaw")"
+id="${answer%%$'\t'*}"
+status="$(wait_for "${id}" CREATING_BACKUP)"
+if [ "${status}" != "BACKUP_CREATED" ]; then
+  echo "backup ${name} of service ${service} ended as ${status:-no status}," \
+    "not BACKUP_CREATED: $(client --query "SELECT error FROM system.backups
+      WHERE id = '${id}' FORMAT TSVRaw")" >&2
+  exit 1
+fi
+part_counts="${counts}.part"
+backup_counts | sort > "${part_counts}"
+mv -- "${part_counts}" "${counts}"
+part_counts=""
+part_backup=""
+prune
+echo "backed up ${databases[*]}: ${backup} ($(totals "${counts}"))"
+{% endif %}
