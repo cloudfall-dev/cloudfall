@@ -29,14 +29,23 @@ uv run cloudfall logging operator-certificate
 
 It makes the management host's key on that host and has the stack's project
 CA, the one that signs collector certificates, sign it for client use for 90
-days. It writes `ca.crt`, `operator.crt` and `operator.key` (mode `0600`) in
-`pki/operator/` (`--directory` to choose another), with a `.gitignore` that
-keeps the key out of the repository, and answers with the three paths, as
-`gateway_ca`, `gateway_cert` and `gateway_key`, never with key material. The
+days. It writes `ca.crt`, `operator.crt` and `operator.key` (mode `0600`)
+outside the project, beside the age key (see the
+[secrets guide](secrets-guide.md)), in
+`~/.config/cloudfall/operator/<environment>/<logging stack>/`, so no checkout
+ever holds the key (`--directory` to choose another place). It answers with
+the three absolute paths, as `gateway_ca`, `gateway_cert` and `gateway_key`,
+for the options below, never with key material. The
 CA must exist already: `cloudfall logging deploy --yes` creates it. A key
 already there is kept and the command refused; `--replace` issues a new key
 and certificate in its place, which is also how to renew it before it
 expires.
+
+The examples below use a stack `operations` in `production`:
+
+```sh
+PKI=~/.config/cloudfall/operator/production/operations
+```
 
 ## Watching
 
@@ -44,18 +53,18 @@ One pass (fetch alerts, propose, exit):
 
 ```sh
 uv run cloudfall operator run \
-  --gateway-ca pki/operator/ca.crt \
-  --gateway-cert pki/operator/operator.crt \
-  --gateway-key pki/operator/operator.key
+  --gateway-ca $PKI/ca.crt \
+  --gateway-cert $PKI/operator.crt \
+  --gateway-key $PKI/operator.key
 ```
 
 Always-on with audited drift checks every 15 minutes:
 
 ```sh
 uv run cloudfall operator run \
-  --gateway-ca pki/operator/ca.crt \
-  --gateway-cert pki/operator/operator.crt \
-  --gateway-key pki/operator/operator.key \
+  --gateway-ca $PKI/ca.crt \
+  --gateway-cert $PKI/operator.crt \
+  --gateway-key $PKI/operator.key \
   --interval 30 --drift-interval 900
 ```
 
@@ -217,9 +226,10 @@ After=network-online.target
 [Service]
 WorkingDirectory=/opt/my-project
 Environment=CLOUDFALL_PROJECT=/opt/my-project
+Environment=PKI=%h/.config/cloudfall/operator/production/operations
 ExecStart=/usr/local/bin/uv run cloudfall operator run \
-  --gateway-ca pki/operator/ca.crt --gateway-cert pki/operator/operator.crt \
-  --gateway-key pki/operator/operator.key --interval 30 --drift-interval 900
+  --gateway-ca ${PKI}/ca.crt --gateway-cert ${PKI}/operator.crt \
+  --gateway-key ${PKI}/operator.key --interval 30 --drift-interval 900
 Restart=on-failure
 # `systemctl stop` sends SIGTERM, which the operator answers with exit 143.
 SuccessExitStatus=143
@@ -234,8 +244,8 @@ WantedBy=multi-user.target
 uv run cloudfall operator list
 uv run cloudfall operator show op-20260910t150000-abcdef1234567890
 uv run cloudfall operator approve op-... \
-  --gateway-ca pki/operator/ca.crt --gateway-cert pki/operator/operator.crt \
-  --gateway-key pki/operator/operator.key
+  --gateway-ca $PKI/ca.crt --gateway-cert $PKI/operator.crt \
+  --gateway-key $PKI/operator.key
 ```
 
 `operator show` is the preview. `operator approve` asks you to type the

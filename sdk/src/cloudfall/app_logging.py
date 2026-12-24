@@ -78,6 +78,7 @@ from cloudfall.logging_open import (
 from cloudfall.operator_certificate import (
     OperatorCertificateError,
     OperatorCertificateFiles,
+    default_directory,
     issue_operator_certificate,
 )
 from cloudfall.pki import PkiError, load_ca, load_or_create_ca
@@ -298,11 +299,12 @@ class LoggingOperatorCertificateArgs(ProjectArgs):
         description="sops-encrypted secrets directory (default: secrets)",
         secret=False,
     )
-    directory: Path = Flag(
-        default=Path("pki/operator"),
+    directory: Path | None = Flag(
+        default=None,
         description=(
             "Directory to write ca.crt, operator.crt and operator.key in "
-            "(default: pki/operator)"
+            "(default: ~/.config/cloudfall/operator/<environment>/<logging "
+            "stack>, outside the project)"
         ),
     )
     replace: bool = Flag(
@@ -316,7 +318,8 @@ class LoggingOperatorCertificateArgs(ProjectArgs):
     def __post_init__(self) -> None:
         """Keep relative paths inside the project."""
         _inside_project(self.secrets_dir, "secrets-dir")
-        _inside_project(self.directory, "directory")
+        if self.directory is not None:
+            _inside_project(self.directory, "directory")
 
 
 class LoggingOperatorCertificatePayload(Payload):
@@ -332,7 +335,9 @@ class LoggingOperatorCertificatePayload(Payload):
         "Issue the management host's client certificate for the logging "
         "gateway: make a key here, have the declared stack's project CA sign "
         "it for client use, and write ca.crt, operator.crt and operator.key "
-        "(mode 0600) in --directory. The answer names the paths `operator run` "
+        "(mode 0600) outside the project, in "
+        "~/.config/cloudfall/operator/<environment>/<logging stack> beside the "
+        "age key, or in --directory. The answer names the paths `operator run` "
         "and `operator watch` take as --gateway-ca, --gateway-cert and "
         "--gateway-key, never key material. An existing key exits CONFLICT, "
         "error.context.code operator_key_exists, unless --replace; a CA not "
@@ -366,9 +371,14 @@ def logging_operator_certificate_command(
         decrypt=_sops_decrypt(ctx),
         encrypt=_sops_encrypt(ctx),
     )
-    files = OperatorCertificateFiles.in_directory(fleet.path(args.directory))
     try:
         stack = declared_stack(fleet.inventory)
+        directory = (
+            default_directory(Path.home(), stack.environment, stack.resource_id)
+            if args.directory is None
+            else fleet.path(args.directory)
+        )
+        files = OperatorCertificateFiles.in_directory(directory)
         ca = load_ca(store, stack.environment)
         issued = issue_operator_certificate(
             ca, files, datetime.now(UTC), replace=args.replace

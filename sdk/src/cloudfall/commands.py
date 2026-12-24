@@ -703,7 +703,8 @@ CLI_COMMANDS: tuple[CommandContract, ...] = (
         CommandEffect.PROJECT,
         "issue the management host's key and a client certificate the stack's "
         "project CA signs, for `operator run` and `operator watch` to reach the "
-        "gateway; the answer names the files, never key material",
+        "gateway, written outside the project under `~/.config/cloudfall/`; "
+        "the answer names the files, never key material",
         output=(
             _shape(
                 "status",

@@ -102,7 +102,8 @@ certificate within 30 days of its expiry.
 
 The management host that runs the operator is no collector, so a deploy gives
 it no certificate: `cloudfall logging operator-certificate` issues its key and
-a client certificate from the same CA (see the
+a client certificate from the same CA and writes them outside the project,
+under `~/.config/cloudfall/` beside the age key (see the
 [operator guide](operator-guide.md#the-client-certificate)).
 
 Files provided by hand keep working: a secret already on the host is kept,

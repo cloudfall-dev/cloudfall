@@ -6,6 +6,10 @@ signs every collector's. The management host is no collector, so no
 requirement gives it one: this module makes its key here, on the host that
 uses it, and has the project CA sign the key's request for client use only.
 The key never leaves the file it is written to, with mode ``0600``.
+
+The files go outside the project, under ``~/.config/cloudfall/`` beside the
+age key, in ``operator/<environment>/<logging stack>/``, so no checkout ever
+holds the key; the answer prints their paths for the operator's options.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ if TYPE_CHECKING:
     import datetime as dt
     from pathlib import Path
 
+    from cloudfall.domain import ResourceId
     from cloudfall.pki import ProjectCa
 
 ERROR_KEY_EXISTS = "operator_key_exists"
@@ -40,7 +45,15 @@ _REQUIREMENT_NAME = RequirementName("logging-operator")
 _KEY_MODE = 0o600
 _PUBLIC_MODE = 0o644
 _DIRECTORY_MODE = 0o700
-_GITIGNORE = "# The operator's private key stays on this host\n*.key\n"
+
+
+def default_directory(home: Path, environment: ResourceId, stack: ResourceId) -> Path:
+    """Return where the files go by default: one folder per stack, outside the project.
+
+    ``~/.config/cloudfall/`` holds the age key too; the environment and the
+    logging stack's name keep two stacks on one host from sharing files.
+    """
+    return home / ".config" / "cloudfall" / "operator" / environment.value / stack.value
 
 
 class OperatorCertificateError(RuntimeError):
@@ -133,12 +146,7 @@ def issue_operator_certificate(
     certificate_pem = ca.sign(
         request.public_bytes(serialization.Encoding.PEM).decode(), requirement, now
     )
-    directory = files.gateway_key.parent
-    if not directory.exists():
-        directory.mkdir(mode=_DIRECTORY_MODE, parents=True)
-    gitignore = directory / ".gitignore"
-    if not gitignore.exists():
-        _write(gitignore, _GITIGNORE.encode(), _PUBLIC_MODE)
+    _make_directories(files.gateway_key.parent)
     key_pem = key.private_bytes(
         serialization.Encoding.PEM,
         serialization.PrivateFormat.PKCS8,
@@ -151,6 +159,17 @@ def issue_operator_certificate(
         certificate_pem.encode()
     ).not_valid_after_utc
     return IssuedOperatorCertificate(files, OPERATOR_NAME, expires_at, replaced=held)
+
+
+def _make_directories(directory: Path) -> None:
+    """Create ``directory`` and each missing parent with mode ``0700``.
+
+    A directory already there keeps its mode.
+    """
+    missing = [path for path in (directory, *directory.parents) if not path.exists()]
+    for path in reversed(missing):
+        path.mkdir(mode=_DIRECTORY_MODE)
+        path.chmod(_DIRECTORY_MODE)
 
 
 def _write(path: Path, content: bytes, mode: int) -> None:

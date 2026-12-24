@@ -48,14 +48,29 @@ def _encrypt(_target: Path, plaintext: str) -> str:
 
 
 def _project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """Copy the examples; the CLI's environment points HOME into ``tmp_path``."""
     project = copy_examples(tmp_path / "project")
     tools = tmp_path / "tools"
     tools.mkdir()
     sops = tools / "sops"
     sops.write_text(FAKE_SOPS, encoding="utf-8")
     sops.chmod(0o755)
-    environment = {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}
+    (tmp_path / "home").mkdir()
+    environment = {
+        **os.environ,
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path / "home"),
+    }
     return project, environment
+
+
+def _operator_directory(environment: dict[str, str]) -> Path:
+    home = Path(environment["HOME"])
+    return home / ".config" / "cloudfall" / "operator" / "production" / "operations"
+
+
+def _tree(directory: Path) -> set[Path]:
+    return set(directory.rglob("*"))
 
 
 def _project_ca(project: Path) -> ProjectCa:
@@ -96,11 +111,12 @@ def _error_code(envelope: dict[str, object]) -> object:
 def test_the_certificate_is_one_the_gateway_ca_verifies(tmp_path: Path) -> None:
     project, environment = _project(tmp_path)
     ca = _project_ca(project)
+    before = _tree(project)
 
     code, envelope = _issue(project, environment)
 
     assert code == 0
-    directory = project / "pki" / "operator"
+    directory = _operator_directory(environment)
     data = envelope["data"]
     assert isinstance(data, dict)
     assert data["logging_stack"] == "operations"
@@ -120,14 +136,39 @@ def test_the_certificate_is_one_the_gateway_ca_verifies(tmp_path: Path) -> None:
     )
     assert key.public_key() == certificate.public_key()
     assert (directory / "operator.key").stat().st_mode & 0o777 == 0o600
-    assert "*.key" in (directory / ".gitignore").read_text(encoding="utf-8")
+    home = Path(environment["HOME"])
+    for created in (directory, *directory.parents):
+        if created == home:
+            break
+        assert created.stat().st_mode & 0o777 == 0o700
+    assert sorted(path.name for path in directory.iterdir()) == [
+        "ca.crt",
+        "operator.crt",
+        "operator.key",
+    ]
+    assert _tree(project) == before
+
+
+def test_directory_overrides_where_the_files_go(tmp_path: Path) -> None:
+    project, environment = _project(tmp_path)
+    _project_ca(project)
+    directory = tmp_path / "elsewhere" / "operator"
+
+    code, envelope = _issue(project, environment, "--directory", str(directory))
+
+    assert code == 0
+    data = envelope["data"]
+    assert isinstance(data, dict)
+    assert data["gateway_key"] == str(directory / "operator.key")
+    assert (directory / "operator.key").stat().st_mode & 0o777 == 0o600
+    assert not (Path(environment["HOME"]) / ".config").exists()
 
 
 def test_an_existing_key_is_kept_unless_replace_is_asked(tmp_path: Path) -> None:
     project, environment = _project(tmp_path)
     _project_ca(project)
     _issue(project, environment)
-    key = project / "pki" / "operator" / "operator.key"
+    key = _operator_directory(environment) / "operator.key"
     before = key.read_bytes()
 
     refused, envelope = _issue(project, environment)
@@ -148,10 +189,11 @@ def test_an_existing_key_is_kept_unless_replace_is_asked(tmp_path: Path) -> None
 
 def test_no_ca_yet_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
     project, environment = _project(tmp_path)
+    before = _tree(project)
 
     code, envelope = _issue(project, environment)
 
     assert code != 0
     assert _error_code(envelope) == "pki_ca_missing"
-    assert not (project / "pki").exists()
-    assert not (project / "secrets" / "production" / "pki").exists()
+    assert _tree(project) == before
+    assert not (Path(environment["HOME"]) / ".config").exists()
