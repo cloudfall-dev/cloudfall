@@ -100,6 +100,11 @@ key and a signing request; the CA signs only the request's public key, for
 the names and usage the stack implies, for 90 days, and a deploy renews a
 certificate within 30 days of its expiry.
 
+The management host that runs the operator is no collector, so a deploy gives
+it no certificate: `cloudfall logging operator-certificate` issues its key and
+a client certificate from the same CA (see the
+[operator guide](operator-guide.md#the-client-certificate)).
+
 Files provided by hand keep working: a secret already on the host is kept,
 and a certificate another CA signed is left as it is with its CA file. Do not
 commit certificates, keys, or passwords to the repository yourself.

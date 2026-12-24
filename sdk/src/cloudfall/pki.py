@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 ERROR_CSR_INVALID = "pki_csr_invalid"
 ERROR_CA_INVALID = "pki_ca_invalid"
+ERROR_CA_MISSING = "pki_ca_missing"
 CA_LIFETIME = dt.timedelta(days=3650)
 CERTIFICATE_LIFETIME = dt.timedelta(days=90)
 RENEW_BEFORE = dt.timedelta(days=30)
@@ -194,6 +195,20 @@ def ca_reference(environment: ResourceId) -> SecretValueReference:
     return SecretValueReference(environment, _CA_PATH, _CA_KEY)
 
 
+def load_ca(store: SecretStore, environment: ResourceId) -> ProjectCa:
+    """Return the environment's CA, which must already be in the store."""
+    key_reference = ca_reference(environment)
+    certificate_reference = SecretValueReference(environment, _CA_PATH, _CA_CERTIFICATE)
+    if not _held_ca(store, key_reference, certificate_reference):
+        message = (
+            f"the {environment.value} CA is not in the secret store yet "
+            f"({store.source_path(key_reference)}); `cloudfall logging deploy "
+            "--yes` creates it"
+        )
+        raise PkiError(ERROR_CA_MISSING, message)
+    return _loaded_ca(store, environment, key_reference, certificate_reference)
+
+
 def load_or_create_ca(
     store: SecretStore, environment: ResourceId, now: dt.datetime
 ) -> tuple[ProjectCa, bool]:
@@ -203,15 +218,7 @@ def load_or_create_ca(
     """
     key_reference = ca_reference(environment)
     certificate_reference = SecretValueReference(environment, _CA_PATH, _CA_CERTIFICATE)
-    held_key = store.holds(key_reference)
-    held_certificate = store.holds(certificate_reference)
-    if held_key != held_certificate:
-        message = (
-            f"{store.source_path(key_reference)} holds only one of CA_KEY and "
-            "CA_CERTIFICATE; restore the other or remove both"
-        )
-        raise PkiError(ERROR_CA_INVALID, message)
-    if held_key:
+    if _held_ca(store, key_reference, certificate_reference):
         return _loaded_ca(
             store, environment, key_reference, certificate_reference
         ), False
@@ -263,6 +270,22 @@ def load_or_create_ca(
         base64.b64encode(certificate.public_bytes(serialization.Encoding.PEM)).decode(),
     )
     return ProjectCa(environment, certificate, key), True
+
+
+def _held_ca(
+    store: SecretStore,
+    key_reference: SecretValueReference,
+    certificate_reference: SecretValueReference,
+) -> bool:
+    """Return whether the store holds the CA, refusing one half of it."""
+    held_key = store.holds(key_reference)
+    if held_key != store.holds(certificate_reference):
+        message = (
+            f"{store.source_path(key_reference)} holds only one of CA_KEY and "
+            "CA_CERTIFICATE; restore the other or remove both"
+        )
+        raise PkiError(ERROR_CA_INVALID, message)
+    return held_key
 
 
 def _loaded_ca(
