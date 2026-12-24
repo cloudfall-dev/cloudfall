@@ -10,19 +10,26 @@ import sys
 from pathlib import Path
 
 import pytest
-from cloudfall.domain import AbsolutePath, ResourceId, SecretKeyName
+from cloudfall.domain import AbsolutePath, ResourceId, ResourceKind, SecretKeyName
 from cloudfall.inventory import SecretValueReference
 from cloudfall.requirements import (
+    OwnerSelector,
+    Requirement,
     RequirementName,
+    RequirementOwner,
     RequirementState,
     SecretRequirement,
     SecretSource,
+    ServerRequirements,
 )
 from cloudfall.secret_store import (
     ERROR_KEY_EXISTS,
+    ERROR_NOT_INPUT,
+    ERROR_OWNER_AMBIGUOUS,
     ERROR_VALUE_INVALID,
     GENERATED_BYTES,
     SecretStore,
+    input_requirement,
 )
 from cloudfall.secrets import SecretsError, parse_dotenv
 from examples_project import copy_examples
@@ -308,3 +315,100 @@ def test_input_names_one_declared_input_secret(
     error = envelope["error"]
     assert isinstance(error, dict)
     assert (exit_code, error["context"]["code"]) == (code, error_code)
+
+
+@pytest.mark.parametrize(
+    ("owner", "code", "error_code"),
+    [
+        ("LoggingStack/operations", 0, None),
+        ("Application/operations", 5, "secrets_requirement_unknown"),
+        ("Nothing/operations", 2, None),
+    ],
+)
+def test_input_takes_the_owner_kind_before_its_id(
+    tmp_path: Path, owner: str, code: int, error_code: str | None
+) -> None:
+    project, environment = _project(tmp_path)
+
+    exit_code, envelope = _cloudfall(
+        project,
+        environment,
+        "secrets",
+        "input",
+        "smtp-password-operations-email",
+        "--owner",
+        owner,
+        "--value-from-env",
+        "CLOUDFALL_TEST_SMTP",
+    )
+
+    assert exit_code == code
+    if error_code is not None:
+        error = envelope["error"]
+        assert isinstance(error, dict)
+        assert error["context"]["code"] == error_code
+
+
+def _requirement(kind: ResourceKind, source: SecretSource) -> Requirement:
+    return Requirement(
+        RequirementOwner(kind, ResourceId("crm")),
+        SecretRequirement(
+            RequirementName("signing-key"),
+            source,
+            AbsolutePath(f"/etc/cloudfall/{kind.directory}/crm/signing-key"),
+            SecretValueReference(
+                environment=ResourceId("production"),
+                path=AbsolutePath(f"/{kind.directory}/crm"),
+                key=SecretKeyName("SIGNING_KEY"),
+            ),
+        ),
+    )
+
+
+SHARED_ID = (
+    ServerRequirements(
+        ResourceId("h1"),
+        (
+            _requirement(ResourceKind.APPLICATION, SecretSource.INPUT),
+            _requirement(ResourceKind.SERVICE, SecretSource.GENERATE),
+        ),
+    ),
+)
+
+
+def test_a_bare_id_two_kinds_share_is_refused_naming_both() -> None:
+    with pytest.raises(SecretsError) as error:
+        input_requirement(
+            SHARED_ID, "signing-key", OwnerSelector.from_boundary("crm")
+        )
+
+    assert error.value.code == ERROR_OWNER_AMBIGUOUS
+    assert "Application/crm" in error.value.message
+    assert "Service/crm" in error.value.message
+
+
+def test_a_kind_and_id_pick_the_one_owner() -> None:
+    found = input_requirement(
+        SHARED_ID, "signing-key", OwnerSelector.from_boundary("Application/crm")
+    )
+
+    assert found.path.value == "/etc/cloudfall/applications/crm/signing-key"
+    with pytest.raises(SecretsError) as error:
+        input_requirement(
+            SHARED_ID, "signing-key", OwnerSelector.from_boundary("Service/crm")
+        )
+    assert error.value.code == ERROR_NOT_INPUT
+
+
+def test_a_bare_id_one_kind_holds_works_as_before() -> None:
+    one = (ServerRequirements(ResourceId("h1"), SHARED_ID[0].requirements[:1]),)
+
+    found = input_requirement(one, "signing-key", OwnerSelector.from_boundary("crm"))
+
+    assert found.source is SecretSource.INPUT
+
+
+@pytest.mark.parametrize("value", ["Nothing/crm", "Application/", "Application/crm/x"])
+def test_an_owner_of_an_unknown_kind_or_shape_is_refused(value: str) -> None:
+    with pytest.raises(ValueError, match=r"."):
+        OwnerSelector.from_boundary(value)
