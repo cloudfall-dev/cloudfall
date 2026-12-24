@@ -60,6 +60,7 @@ BEFORE_THE_SPLIT = {
     "lock.clear": "d961ef086104c368",
     "logging.deploy": "afca9272a4ef1034",
     "logging.open": "078f999335df2a51",
+    "logging.operator-certificate": "b8245ecd198003f7",
     "migrate": "2ab15bbc927829e8",
     "observe": "eb50e521de4e4b49",
     "operations.list": "f1a9b06e52323429",
