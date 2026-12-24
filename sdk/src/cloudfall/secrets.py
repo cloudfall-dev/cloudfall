@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, cast
 
 import bcrypt
 
+from cloudfall.clickhouse import owner_salt, sha256_password_hash
 from cloudfall.domain import (
     AbsolutePath,
     PostgresRoleName,
@@ -46,6 +47,7 @@ from cloudfall.inventory import (
 from cloudfall.kibana import KibanaEncryptionKey
 from cloudfall.mariadb import MariadbReplicationRole, mysql_native_password_hash
 from cloudfall.requirements import (
+    clickhouse_password_reference,
     elasticsearch_account_reference,
     kibana_key_reference,
     mariadb_replication_reference,
@@ -56,6 +58,7 @@ from cloudfall.validation import SchemaCatalog, validate_config
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
 
+    from cloudfall.clickhouse import ClickhouseDatabaseName, ClickhouseUserName
     from cloudfall.inventory import ComponentInventory, SecretReference
     from cloudfall.lifecycle import EngineContext
     from cloudfall.mariadb import MariadbAuthentication, MariadbUserName
@@ -1055,6 +1058,102 @@ def kibana_keys(
     return tuple(found)
 
 
+@dataclass(frozen=True, slots=True)
+class ClickhouseAccountPassword:
+    """A ClickHouse service's generated ``cloudfall`` password, held only in memory.
+
+    Each replica keeps it in its 0600 client configuration and only its
+    SHA-256 in ``users.d``; it reaches no output, inventory or receipt
+    (S-022-6).
+    """
+
+    service: ResourceId
+    reference: SecretValueReference
+    value: str = field(repr=False)
+
+
+def clickhouse_account_passwords(
+    inventory: PlatformInventory, provider: SopsSecretProvider
+) -> tuple[ClickhouseAccountPassword, ...]:
+    """Decrypt the ``cloudfall`` password of every ClickHouse service.
+
+    ``cloudfall secrets generate`` makes it; one that is missing fails naming
+    the file and the key, never a value, before any playbook.
+    """
+    found: list[ClickhouseAccountPassword] = []
+    for service in inventory.services:
+        if service.clickhouse is None:
+            continue
+        reference = clickhouse_password_reference(
+            service.environment, service.resource_id
+        )
+        try:
+            value = provider.fetch_value(reference)
+        except SecretsError as error:
+            message = (
+                f"{error.message}; it is the cloudfall password of ClickHouse "
+                f"service {service.resource_id.value}, which cloudfall secrets "
+                "generate makes"
+            )
+            raise SecretsError(error.code, message) from error
+        found.append(ClickhouseAccountPassword(service.resource_id, reference, value))
+    return tuple(found)
+
+
+@dataclass(frozen=True, slots=True)
+class ClickhouseOwnerPassword:
+    """The decrypted password of one ClickHouse database's owner, in memory only.
+
+    Only its salted SHA-256 hash, computed on the controller, is staged for
+    the role; the password itself never leaves the controller (S-022, D-9).
+    """
+
+    service: ResourceId
+    database: ClickhouseDatabaseName
+    owner: ClickhouseUserName
+    reference: SecretValueReference
+    value: str = field(repr=False)
+
+    def hash_and_salt(self, salt_key: str) -> tuple[str, str]:
+        """Return the hash ClickHouse stores and its salt, the server's only form."""
+        salt = owner_salt(salt_key, self.service.value, self.owner.value)
+        return sha256_password_hash(self.value, salt), salt
+
+
+def clickhouse_owner_passwords(
+    inventory: PlatformInventory, provider: SopsSecretProvider
+) -> tuple[ClickhouseOwnerPassword, ...]:
+    """Decrypt the password of every declared ClickHouse database's owner.
+
+    A missing file or key fails naming the file, the key, the owner and the
+    service, never a value, before any playbook runs.
+    """
+    found: list[ClickhouseOwnerPassword] = []
+    for service in inventory.services:
+        if service.clickhouse is None:
+            continue
+        for database in service.clickhouse.databases:
+            try:
+                value = provider.fetch_value(database.password_ref)
+            except SecretsError as error:
+                message = (
+                    f"{error.message}; it is the passwordRef of user "
+                    f"{database.owner.value} of database {database.name.value} of "
+                    f"ClickHouse service {service.resource_id.value}"
+                )
+                raise SecretsError(error.code, message) from error
+            found.append(
+                ClickhouseOwnerPassword(
+                    service=service.resource_id,
+                    database=database.name,
+                    owner=database.owner,
+                    reference=database.password_ref,
+                    value=value,
+                )
+            )
+    return tuple(found)
+
+
 PASSWORD_FILES_VARIABLE = "cloudfall_services_password_files"  # noqa: S105 - a name
 """The ``services.yml`` variable mapping service, then owner, to a staged file."""
 ELASTICSEARCH_FILES_VARIABLE = "cloudfall_services_elasticsearch_files"
@@ -1098,6 +1197,14 @@ KIBANA_FILES_VARIABLE = "cloudfall_services_kibana_files"
 Each service maps ``securityKey``, ``savedObjectsKey`` and ``reportingKey``,
 the three encryption keys its server puts into Kibana's keystore (S-024).
 """
+CLICKHOUSE_FILES_VARIABLE = "cloudfall_services_clickhouse_files"
+"""The ``services.yml`` variable mapping a ClickHouse service to its staged files.
+
+Each service maps ``cloudfallPassword``, the password each replica keeps in
+its 0600 client configuration, and ``owners``: each owner's name to a file
+holding ``<hash>:<salt>``, the salted SHA-256 ClickHouse stores, never the
+password (S-022, D-9).
+"""
 
 
 @contextmanager
@@ -1114,6 +1221,8 @@ def staged_password_files(  # noqa: PLR0913 - one staging dir for every kind.
     rabbitmq: tuple[RabbitmqOwnerPassword, ...] = (),
     cookies: tuple[RabbitmqCookie, ...] = (),
     kibana: tuple[KibanaKey, ...] = (),
+    clickhouse: tuple[ClickhouseOwnerPassword, ...] = (),
+    clickhouse_accounts: tuple[ClickhouseAccountPassword, ...] = (),
 ) -> Iterator[dict[str, object]]:
     """Write each password's server form to a 0600 file, then remove it.
 
@@ -1133,9 +1242,12 @@ def staged_password_files(  # noqa: PLR0913 - one staging dir for every kind.
     files. A RabbitMQ service has its Erlang cookie and each owner's
     password, which the role reads on the controller to compute its hash.
     A Kibana service has its three encryption keys, which its server's
-    keystore takes. Yields the extra vars ``services.yml`` reads: the controller paths
-    only, so neither crosses a command line, the inventory, or the project.
-    Nothing to stage yields no variable, leaving the run as it was.
+    keystore takes. A ClickHouse service has its ``cloudfall`` password,
+    which each replica keeps, and each owner's salted SHA-256 hash with its
+    salt, never the owner's password. Yields the extra vars ``services.yml``
+    reads: the controller paths only, so neither crosses a command line, the
+    inventory, or the project. Nothing to stage yields no variable, leaving
+    the run as it was.
     """
     if not any(
         (
@@ -1150,6 +1262,8 @@ def staged_password_files(  # noqa: PLR0913 - one staging dir for every kind.
             rabbitmq,
             cookies,
             kibana,
+            clickhouse,
+            clickhouse_accounts,
         )
     ):
         yield {}
@@ -1157,13 +1271,7 @@ def staged_password_files(  # noqa: PLR0913 - one staging dir for every kind.
     with tempfile.TemporaryDirectory(prefix="cloudfall-passwords-") as directory:
         root = Path(directory)
         root.chmod(0o700)
-        files: dict[str, dict[str, str]] = {}
-        for password in passwords:
-            path = root / f"{password.service.value}-{password.owner.value}"
-            _write_private(path, password.value)
-            files.setdefault(password.service.value, {})[password.owner.value] = str(
-                path
-            )
+        files = _stage_owned_roles(root, passwords)
         extra_vars: dict[str, object] = {}
         if files:
             extra_vars[PASSWORD_FILES_VARIABLE] = files
@@ -1193,7 +1301,22 @@ def staged_password_files(  # noqa: PLR0913 - one staging dir for every kind.
             extra_vars[KIBANA_FILES_VARIABLE] = _stage_kibana(
                 root / "kibana", kibana
             )
+        if clickhouse or clickhouse_accounts:
+            extra_vars[CLICKHOUSE_FILES_VARIABLE] = _stage_clickhouse(
+                root / "clickhouse", clickhouse, clickhouse_accounts
+            )
         yield extra_vars
+
+
+def _stage_owned_roles(
+    root: Path, passwords: tuple[OwnedRolePassword, ...]
+) -> dict[str, dict[str, str]]:
+    files: dict[str, dict[str, str]] = {}
+    for password in passwords:
+        path = root / f"{password.service.value}-{password.owner.value}"
+        _write_private(path, password.value)
+        files.setdefault(password.service.value, {})[password.owner.value] = str(path)
+    return files
 
 
 def _stage_replication(
@@ -1262,6 +1385,35 @@ def _stage_kibana(
         path = root / f"{key.service.value}-{key.key.staged_name}"
         _write_private(path, key.value)
         staged.setdefault(key.service.value, {})[key.key.staged_name] = str(path)
+    return staged
+
+
+def _stage_clickhouse(
+    root: Path,
+    owners: tuple[ClickhouseOwnerPassword, ...],
+    accounts: tuple[ClickhouseAccountPassword, ...],
+) -> dict[str, dict[str, object]]:
+    root.mkdir(mode=0o700)
+    staged: dict[str, dict[str, object]] = {}
+    salt_keys: dict[ResourceId, str] = {}
+    for account in accounts:
+        path = root / f"{account.service.value}-cloudfall.password"
+        _write_private(path, account.value)
+        staged[account.service.value] = {"cloudfallPassword": str(path), "owners": {}}
+        salt_keys[account.service] = account.value
+    for owner in owners:
+        salt_key = salt_keys.get(owner.service)
+        if salt_key is None:
+            message = (
+                f"owner {owner.owner.value} of ClickHouse service "
+                f"{owner.service.value} has no cloudfall password staged"
+            )
+            raise ValueError(message)
+        hashed, salt = owner.hash_and_salt(salt_key)
+        path = root / f"{owner.service.value}-{owner.owner.value}.sha256"
+        _write_private(path, f"{hashed}:{salt}")
+        files = cast("dict[str, str]", staged[owner.service.value]["owners"])
+        files[owner.owner.value] = str(path)
     return staged
 
 
