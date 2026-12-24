@@ -32,6 +32,7 @@ from cloudfall.alerts_test_receiver import (
 )
 from cloudfall.app import (
     _LIFECYCLE_EXIT_CODES,
+    _NOT_WRITABLE,
     _PLAN_INSTRUCTION,
     EngineArgs,
     Fleet,
@@ -39,6 +40,7 @@ from cloudfall.app import (
     ProjectArgs,
     _inside_project,
     _lifecycle_failed,
+    _not_writable,
     _sops_decrypt,
     _sops_encrypt,
     app,
@@ -342,7 +344,8 @@ class LoggingOperatorCertificatePayload(Payload):
         "--gateway-key, never key material. An existing key exits CONFLICT, "
         "error.context.code operator_key_exists, unless --replace; a CA not "
         "yet created by `logging deploy --yes` exits PRECONDITION, "
-        "error.context.code pki_ca_missing"
+        "error.context.code pki_ca_missing; a directory it cannot write exits "
+        "PERMISSION_DENIED, error.context.code path_not_writable"
     ),
     danger_level="mutating",
     exit_codes=[
@@ -351,6 +354,7 @@ class LoggingOperatorCertificatePayload(Payload):
         "CONFIG_INVALID",
         "PRECONDITION",
         "CONFLICT",
+        "PERMISSION_DENIED",
     ],
     timeout=None,
     subprocess=Subprocess("sops"),
@@ -387,6 +391,10 @@ def logging_operator_certificate_command(
         raise Exit.CONFLICT(error.message, context={"code": error.code}) from error
     except (LoggingDeployError, PkiError, SecretsError) as error:
         raise Exit.PRECONDITION(error.message, context={"code": error.code}) from error
+    except OSError as error:
+        if error.errno not in _NOT_WRITABLE:
+            raise
+        raise _not_writable(error) from error
     return LoggingOperatorCertificatePayload(
         {
             "status": "ok",

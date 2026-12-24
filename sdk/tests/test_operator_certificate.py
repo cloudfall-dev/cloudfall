@@ -164,6 +164,18 @@ def test_directory_overrides_where_the_files_go(tmp_path: Path) -> None:
     assert not (Path(environment["HOME"]) / ".config").exists()
 
 
+def test_a_directory_it_cannot_write_is_refused(tmp_path: Path) -> None:
+    project, environment = _project(tmp_path)
+    _project_ca(project)
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o500)
+
+    code, envelope = _issue(project, environment, "--directory", str(locked / "pki"))
+
+    assert code != 0
+    assert _error_code(envelope) == "path_not_writable"
+
+
 def test_an_existing_key_is_kept_unless_replace_is_asked(tmp_path: Path) -> None:
     project, environment = _project(tmp_path)
     _project_ca(project)
