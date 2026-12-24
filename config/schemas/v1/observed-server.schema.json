@@ -1317,6 +1317,35 @@
                     ],
                     "additionalProperties": false
                   }
+                },
+                "heartbeats": {
+                  "description": "Each heartbeat the bridge's status lists, in its order; recorded only for a stack that declares heartbeats, null when its status was not read (S-032)",
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "$ref": "common.schema.json#/$defs/resourceId"
+                          },
+                          "lastCheckIn": {
+                            "description": "The heartbeat's last check-in, in UTC, as the bridge reports it",
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "lastCheckIn"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -1324,6 +1353,35 @@
                 "statusAvailable",
                 "configSha256",
                 "receivers"
+              ],
+              "additionalProperties": false
+            },
+            "outsideWatch": {
+              "description": "The outside watch's watchdog in Alertmanager and whether its URL file exists, never the file's content; read only on a backend whose stack declares one (S-032)",
+              "type": "object",
+              "properties": {
+                "alertmanagerAvailable": {
+                  "description": "Whether Alertmanager's /api/v2/alerts answered",
+                  "type": "boolean"
+                },
+                "watchdog": {
+                  "description": "cloudfall_watchdog as Alertmanager lists it: active and not silenced, silenced, or neither; null when Alertmanager was not read",
+                  "enum": [
+                    "active",
+                    "silenced",
+                    "absent",
+                    null
+                  ]
+                },
+                "urlFileExists": {
+                  "description": "Whether /etc/cloudfall/logging/outside-watch-url exists",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "alertmanagerAvailable",
+                "watchdog",
+                "urlFileExists"
               ],
               "additionalProperties": false
             }
