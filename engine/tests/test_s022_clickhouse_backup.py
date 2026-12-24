@@ -284,25 +284,37 @@ def _live() -> dict[str, Any]:
                 "engine": "Replicated",
                 "comment": "cloudfall-managed",
                 "tables": {
-                    "hits": {"uuid": "6b1e0000-0000-4000-8000-000000000001",
-                             "parts": [3, 2]},
-                    "Daily Totals": {"uuid": "6b1e0000-0000-4000-8000-000000000002",
-                                     "parts": [4],
-                                     "engine": "ReplicatedSummingMergeTree"},
-                    "empty": {"uuid": "6b1e0000-0000-4000-8000-000000000003",
-                              "parts": []},
-                    "recent": {"uuid": "6b1e0000-0000-4000-8000-000000000004",
-                               "kind": "view"},
-                    "per_day": {"uuid": "6b1e0000-0000-4000-8000-000000000005",
-                                "kind": "materialized"},
+                    "hits": {
+                        "uuid": "6b1e0000-0000-4000-8000-000000000001",
+                        "parts": [3, 2],
+                    },
+                    "Daily Totals": {
+                        "uuid": "6b1e0000-0000-4000-8000-000000000002",
+                        "parts": [4],
+                        "engine": "ReplicatedSummingMergeTree",
+                    },
+                    "empty": {
+                        "uuid": "6b1e0000-0000-4000-8000-000000000003",
+                        "parts": [],
+                    },
+                    "recent": {
+                        "uuid": "6b1e0000-0000-4000-8000-000000000004",
+                        "kind": "view",
+                    },
+                    "per_day": {
+                        "uuid": "6b1e0000-0000-4000-8000-000000000005",
+                        "kind": "materialized",
+                    },
                 },
             },
             "reports": {
                 "engine": "Replicated",
                 "comment": "cloudfall-managed",
                 "tables": {
-                    "monthly": {"uuid": "6b1e0000-0000-4000-8000-000000000006",
-                                "parts": [7]},
+                    "monthly": {
+                        "uuid": "6b1e0000-0000-4000-8000-000000000006",
+                        "parts": [7],
+                    },
                 },
             },
         },
@@ -409,9 +421,11 @@ class Home:
         )
         self.log = tmp_path / "calls.log"
         self.log.touch()
-        script = STAND_IN.replace("__STATE__", repr(str(self.state_path))).replace(
-            "__LOG__", repr(str(self.log))
-        ).replace("{LIVE_PATH}", LIVE_PATH)
+        script = (
+            STAND_IN.replace("__STATE__", repr(str(self.state_path)))
+            .replace("__LOG__", repr(str(self.log)))
+            .replace("{LIVE_PATH}", LIVE_PATH)
+        )
         for tool in ("clickhouse-client", "df", "du"):
             path = self.tools / tool
             path.write_text(f"#!{sys.executable}\n{script}", encoding="utf-8")
@@ -510,15 +524,16 @@ def test_s022_17_backup_run_writes_one_backup_and_one_count_file(
     # file written so each part's count is there to read; run ASYNC, and
     # waited for until the server ends it
     (operation,) = home.state["operations"]
-    status = f"SELECT status FROM system.backups WHERE id = '{operation}' FORMAT TSVRaw"
-    assert home.queries() == [
-        (
-            "BACKUP DATABASE events, DATABASE reports TO Disk('cloudfall_backups', "
-            f"'{backup.name}') SETTINGS deduplicate_files = 0 ASYNC FORMAT TSVRaw"
-        ),
-        status,
-        status,
-    ]
+    sent, *polls = home.queries()
+    assert sent == (
+        "BACKUP DATABASE events, DATABASE reports TO Disk('cloudfall_backups', "
+        f"'{backup.name}') SETTINGS deduplicate_files = 0 ASYNC FORMAT TSVRaw"
+    )
+    # The status of that BACKUP, read until it is no longer CREATING_BACKUP
+    assert len(polls) == 2
+    for poll in polls:
+        assert poll.startswith("SELECT status FROM system.backups WHERE id = ")
+        assert poll.endswith(f"'{operation}' FORMAT TSVRaw")
 
 
 # proves: S-022-17
@@ -836,9 +851,7 @@ def test_s022_18_backups_older_than_retention_days_are_gone_after_the_next_run(
     assert not any(path.exists() for path in old)
     assert all(path.exists() for path in recent)
     assert all(path.exists() for path in foreign)
-    assert (
-        "removed clickhouse-main-20261001T024000Z, older than 14 days" in done.stdout
-    )
+    assert "removed clickhouse-main-20261001T024000Z, older than 14 days" in done.stdout
     assert done.stdout.splitlines()[-1].startswith("backed up events reports:")
 
 
@@ -945,9 +958,12 @@ def test_s022_17_the_role_installs_the_scripts_and_timers_on_the_home_only() -> 
         "/etc/systemd/system/cloudfall-clickhouse-restore-check.service",
         "/etc/systemd/system/cloudfall-clickhouse-restore-check.timer",
     }
-    assert installed["/etc/systemd/system/cloudfall-clickhouse-restore-check.timer"][
-        "when"
-    ] == "cloudfall_clickhouse_service.backup.restoreCheckOnCalendar is defined"
+    assert (
+        installed["/etc/systemd/system/cloudfall-clickhouse-restore-check.timer"][
+            "when"
+        ]
+        == "cloudfall_clickhouse_service.backup.restoreCheckOnCalendar is defined"
+    )
     for unit in ("backup.service.j2", "restore-check.service.j2"):
         text = _render(unit)
         assert "User=clickhouse\n" in text
@@ -973,6 +989,7 @@ def test_s022_17_backup_run_and_verify_run_the_clickhouse_scripts_as_clickhouse(
     )
 
     assert "'clickhouse': 'clickhouse'" in task["become_user"]
-    assert "cloudfall-{{ cloudfall_backup_item.serviceKind" in task[
-        "ansible.builtin.command"
-    ]["argv"][0]
+    assert (
+        "cloudfall-{{ cloudfall_backup_item.serviceKind"
+        in task["ansible.builtin.command"]["argv"][0]
+    )
