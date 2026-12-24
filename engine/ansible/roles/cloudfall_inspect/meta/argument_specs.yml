@@ -60,6 +60,11 @@ argument_specs:
         elements: dict
         default: []
         description: The RabbitMQ services of this server, whose cluster accounts are read
+      cloudfall_inspect_clickhouse_services:
+        type: list
+        elements: dict
+        default: []
+        description: The ClickHouse services of this server, whose databases and users are read
       cloudfall_inspect_log_rules:
         type: list
         elements: dict
