@@ -199,6 +199,28 @@ def test_an_existing_key_is_kept_unless_replace_is_asked(tmp_path: Path) -> None
     assert key.stat().st_mode & 0o777 == 0o600
 
 
+def test_a_failed_replace_keeps_the_key_and_leaves_no_temporary(
+    tmp_path: Path,
+) -> None:
+    project, environment = _project(tmp_path)
+    _project_ca(project)
+    _issue(project, environment)
+    directory = _operator_directory(environment)
+    before = (directory / "operator.key").read_bytes()
+    (directory / "operator.crt").unlink()
+    (directory / "operator.crt").mkdir()
+
+    code, _ = _issue(project, environment, "--replace")
+
+    assert code != 0
+    assert (directory / "operator.key").read_bytes() == before
+    assert sorted(path.name for path in directory.iterdir()) == [
+        "ca.crt",
+        "operator.crt",
+        "operator.key",
+    ]
+
+
 def test_no_ca_yet_is_refused_and_nothing_is_written(tmp_path: Path) -> None:
     project, environment = _project(tmp_path)
     before = _tree(project)

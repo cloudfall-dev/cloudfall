@@ -152,9 +152,13 @@ def issue_operator_certificate(
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     )
-    _write(files.gateway_key, key_pem, _KEY_MODE)
-    _write(files.gateway_cert, certificate_pem.encode(), _PUBLIC_MODE)
-    _write(files.gateway_ca, ca.certificate_pem.encode(), _PUBLIC_MODE)
+    _write_together(
+        (
+            (files.gateway_ca, ca.certificate_pem.encode(), _PUBLIC_MODE),
+            (files.gateway_cert, certificate_pem.encode(), _PUBLIC_MODE),
+            (files.gateway_key, key_pem, _KEY_MODE),
+        )
+    )
     expires_at = x509.load_pem_x509_certificate(
         certificate_pem.encode()
     ).not_valid_after_utc
@@ -172,15 +176,36 @@ def _make_directories(directory: Path) -> None:
         path.chmod(_DIRECTORY_MODE)
 
 
-def _write(path: Path, content: bytes, mode: int) -> None:
-    """Write ``content`` beside ``path`` with ``mode``, then move it in place.
+def _write_together(contents: tuple[tuple[Path, bytes, int], ...]) -> None:
+    """Stage every file beside its place, then move each in, the key last.
+
+    A failure while staging leaves every file as it was, so a replaced key
+    never sits beside a certificate for another; no temporary file is left.
+    """
+    staged: list[tuple[Path, Path]] = []
+    try:
+        for path, content, mode in contents:
+            staged.append((_stage(path, content, mode), path))
+        for temporary, path in staged:
+            temporary.replace(path)
+    finally:
+        for temporary, _ in staged:
+            temporary.unlink(missing_ok=True)
+
+
+def _stage(path: Path, content: bytes, mode: int) -> Path:
+    """Write ``content`` beside ``path`` with ``mode`` and return that file.
 
     The file is created with its final mode, so a key is never readable by
     others, not even while it is written.
     """
     temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-    with os.fdopen(descriptor, "wb") as handle:
-        os.fchmod(handle.fileno(), mode)
-        handle.write(content)
-    temporary.replace(path)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            os.fchmod(handle.fileno(), mode)
+            handle.write(content)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+    return temporary
