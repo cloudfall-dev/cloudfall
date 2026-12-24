@@ -883,6 +883,29 @@ def test_s022_18_a_failed_backup_deletes_no_backup(tmp_path: Path) -> None:
     assert not [path for path in home.backups.iterdir() if path.suffix == ".part"]
 
 
+# proves: S-022-18
+def test_s022_18_a_second_run_in_the_same_second_deletes_no_backup(
+    tmp_path: Path,
+) -> None:
+    home = Home(tmp_path)
+    # Both runs read the same second from the clock
+    clock = home.tools / "date"
+    clock.write_text("#!/bin/sh\necho 20261224T024000Z\n", encoding="utf-8")
+    clock.chmod(0o700)
+    home.backup()
+    (backup,) = home.backups_made()
+    counts = backup.with_name(backup.name + ".counts")
+
+    done = home.run("backup.sh")
+
+    assert done.returncode != 0
+    # The first run's backup and count file are still whole
+    assert backup.is_dir()
+    assert (backup / ".backup").is_file()
+    assert counts.read_text("utf-8") == EXPECTED_COUNTS
+    assert f"backup {backup.name} of service clickhouse-main exists" in done.stderr
+
+
 def test_a_service_without_databases_fails_both_scripts() -> None:
     service = _service(Path("/var/backups/cloudfall/clickhouse-main"))
 
