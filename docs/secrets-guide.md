@@ -164,8 +164,9 @@ uv run cloudfall secrets input smtp-password-operations-email --owner operations
 store lacks. `input` asks for one value at a terminal with echo off; a script
 passes it through `--value-from-file` or `--value-from-env` instead, never on
 the command line. Off a terminal without either it exits 4 with
-`INPUT_REQUIRED`. Neither overwrites a stored key, and their answers name the
-key and the value's SHA-256, never the value.
+`INPUT_REQUIRED`. Neither overwrites a stored key unless `input` is given
+`--replace`, and their answers name the key and the value's SHA-256, never the
+value.
 
 The GitHub token and the signing key an application's alert receivers name
 are input secrets too, kept per application in
@@ -180,6 +181,31 @@ choose from; name the owner with its kind instead:
 ```console
 uv run cloudfall secrets input github-issues-token --owner Application/crm
 ```
+
+### Rotating a typed secret
+
+A second `secrets input` for the same name and owner exits 6 with `CONFLICT`
+(`secrets_key_exists`), so a value is never overwritten by accident. To rotate
+one, type the new value with `--replace`:
+
+```console
+uv run cloudfall secrets input github-issues-token --owner Application/crm --replace
+uv run cloudfall logging deploy --yes
+```
+
+The answer carries `replaced: true` and the new value's SHA-256, never the
+value; the other keys of the file are kept, and the file is rewritten whole
+or not at all. `--replace` for a name and owner with nothing stored exits 4
+with `secrets_key_missing` and stores nothing, so a typo can't create a new
+secret.
+
+Then deploy what reads it. `logging deploy --yes` replaces an application
+receiver's token or signing key, an alert channel's token for Alertmanager and
+the outside watch URL on the backend, since the store is their source of
+truth. It keeps
+the other secret files of a `LoggingStack` already on a host, such as the
+SMTP password, so a new value of one of those does not reach the host through
+the deploy.
 
 ## Drift detection
 

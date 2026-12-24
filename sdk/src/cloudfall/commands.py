@@ -486,8 +486,9 @@ CLI_COMMANDS: tuple[CommandContract, ...] = (
         "cloudfall",
         "secrets input",
         CommandEffect.PROJECT,
-        "store one requirement secret a person types, sops-encrypted",
-        output=(_shape("status", "written"),),
+        "store one requirement secret a person types, sops-encrypted; "
+        "`--replace` rotates a stored one",
+        output=(_shape("status", "replaced:boolean", "written"),),
     ),
     CommandContract(
         "cloudfall",
