@@ -222,11 +222,14 @@ def main(argv):
             log.write(json.dumps(["queried", statement]) + "\n")
     else:
         statement = argv[argv.index("--query") + 1]
-    state = json.loads(STATE.read_text(encoding="utf-8"))
-    code = execute(state, statement)
-    if code == 0:
+    # A queries file may hold several statements, run in order until one fails
+    for part in [part for part in statement.split(";") if part.strip()]:
+        state = json.loads(STATE.read_text(encoding="utf-8"))
+        code = execute(state, part)
+        if code != 0:
+            return code
         STATE.write_text(json.dumps(state), encoding="utf-8")
-    return code
+    return 0
 
 
 sys.exit(main(sys.argv[1:]))
