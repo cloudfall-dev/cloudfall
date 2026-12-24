@@ -9,7 +9,10 @@ that finds the declared state changes nothing:
 
 - every declared database exists with the ``Replicated`` engine, at the same
   Keeper path on every replica, with Cloudfall's comment; one that exists
-  with another engine is refused, never converted
+  with another engine is refused, never converted, and so is one that exists
+  without Cloudfall's comment, never adopted
+- a declared owner that exists without Cloudfall's role is refused, never
+  taken over
 - every owner logs in from loopback with the salted SHA-256 hash the
   controller computed (D-9): only an owner whose hash differs from the one
   last stored gets a statement, staged in a file, never in the plan
@@ -161,12 +164,13 @@ def _owner_statements(
 ) -> list[str]:
     """Return what gives an owner its host, profile, grants and role, if any.
 
-    A new owner is created with its host and profile, so only its grants and
-    role follow; an owner with a grant on anything but its own database
+    A new owner is created with its host, profile and role, so only its
+    grants follow; an owner with a grant on anything but its own database
     loses every grant first.
     """
     statements: list[str] = []
-    if owner in server.users and not (
+    exists = owner in server.users
+    if exists and not (
         server.local_only(owner) and server.inherits(owner, profile)
     ):
         statements.append(f"ALTER USER {owner} HOST LOCAL SETTINGS PROFILE '{profile}'")
@@ -176,7 +180,7 @@ def _owner_statements(
         statements.append(f"REVOKE ALL ON *.* FROM {owner}")
     if elsewhere or database not in granted:
         statements.append(f"GRANT ALL ON {database}.* TO {owner}")
-    if (owner, managed_role) not in server.role_grants:
+    if exists and (owner, managed_role) not in server.role_grants:
         statements.append(f"GRANT {managed_role} TO {owner}")
     return statements
 
@@ -236,6 +240,36 @@ def replica_database_plan(
     return {"refused": refused, "create": creates}
 
 
+def _unmanaged_refusals(
+    server: _Server, declared: Mapping[str, str], comment: str, managed_role: str
+) -> list[str]:
+    """Return why a declared database or owner Cloudfall did not create is refused.
+
+    A declared ``Replicated`` database without Cloudfall's comment, or an
+    owner without its role, is one Cloudfall did not create, and is never
+    adopted; a database of another engine is refused by
+    :func:`_database_statements`.
+    """
+    refused = [
+        f"database {name} exists and Cloudfall did not create it: Cloudfall "
+        "never adopts it. Move its tables to a database Cloudfall creates "
+        "under another name, or remove it from the declaration. Nothing "
+        "changed"
+        for name in sorted(declared)
+        if name in server.databases
+        and server.databases[name].get("engine") == REPLICATED
+        and server.databases[name].get("comment") != comment
+    ]
+    refused.extend(
+        f"user {owner} exists and Cloudfall did not create it: Cloudfall never "
+        "takes it over as an owner. Declare an owner of another name, or remove "
+        "the database from the declaration. Nothing changed"
+        for owner in sorted(set(declared.values()))
+        if owner in server.users and (owner, managed_role) not in server.role_grants
+    )
+    return refused
+
+
 def account_plan(
     reads: Mapping[str, object], declaration: Mapping[str, object]
 ) -> dict[str, object]:
@@ -276,6 +310,7 @@ def account_plan(
     }
     owners = set(declared.values())
     refused, creates = _database_statements(server.databases, declared, path, comment)
+    refused.extend(_unmanaged_refusals(server, declared, comment, managed_role))
     before: list[str] = []
     if managed_role not in server.roles:
         before.append(f"CREATE ROLE {managed_role}")

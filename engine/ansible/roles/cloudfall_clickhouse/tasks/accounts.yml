@@ -60,8 +60,9 @@
       }}
 
 # A declared database Cloudfall did not create as Replicated would look
-# declared and not be copied (S-022, Access)
-- name: Refuse a declared database that is not Replicated
+# declared and not be copied, and a database or owner Cloudfall did not
+# create is never adopted (S-022, Access)
+- name: Refuse a declared database or owner Cloudfall did not create
   ansible.builtin.assert:
     that:
       - cloudfall_clickhouse_plan.refused | length == 0
