@@ -301,7 +301,9 @@ and their current status:
 - **Catalog breadth** — Elasticsearch, RabbitMQ, and Node runtime services
   following the PostgreSQL, Redis and MariaDB pattern: pinned installs,
   loopback-only binds, backup policies, audited evidence. MariaDB is built
-  ([spec 019](docs/specs/019-mariadb-service.md)); MySQL and Percona Server
+  ([spec 019](docs/specs/019-mariadb-service.md)), and so is RabbitMQ, one
+  node or a cluster of three, but for its queue audit and metrics
+  ([spec 023](docs/specs/023-rabbitmq-service.md)); MySQL and Percona Server
   as a kind of their own are not
 - **Multi-server assignment at scale** — components spread across many
   servers and moved by editing the config; the model exists, fleet-scale

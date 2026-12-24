@@ -184,8 +184,13 @@ routine and widen what it can carry, in rough priority order:
   loopback-only binds, backup policies, audited evidence (Redis ✔ with RDB
   backups, restore checks, and Alloy metrics; MariaDB ✔ with primary and
   replica pairs, promotion, dumps that record their GTID position, restore
-  drills, and metrics ([spec 019](docs/specs/019-mariadb-service.md)); MySQL
-  and Percona Server as a kind of their own, and the rest, pending)
+  drills, and metrics ([spec 019](docs/specs/019-mariadb-service.md));
+  RabbitMQ ✔ with one node or a cluster of three, quorum queues, rolling
+  version changes, replacing a lost node, and definitions backups with
+  restore drills ([spec 023](docs/specs/023-rabbitmq-service.md),
+  [guide](docs/rabbitmq-service-guide.md)), its queue audit and metrics
+  pending; MySQL and Percona Server as a kind of their own, and the rest,
+  pending)
 - **Render API import** ✔ — `cloudfall import render-api` maps a live
   workspace with real environment values and database-URL rewriting; cron
   jobs arrive with their schedules in the gap report, and modeling them as

@@ -1,0 +1,3 @@
+### Added
+
+- A RabbitMQ service guide (`docs/rabbitmq-service-guide.md`): it opens with what a backup does not hold (no message), then covers declaring one node, growing to three, what an application lists in its client, publisher confirms and manual acknowledgements, which queues are copied and which are not, a version change inside a series and to the next one, what a team sees while the cluster has no majority, replacing a lost node and a node that came back empty, the backup and restore drill, and restoring definitions from an export with `rabbitmqctl import_definitions`; ROADMAP.md and ARCHITECTURE.md name RabbitMQ as built but for its queue audit and metrics (#543)
