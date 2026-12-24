@@ -765,6 +765,22 @@ def test_a_rotated_password_sets_the_new_hash(tmp_path: Path) -> None:
     assert replica.writes()[-1].startswith("ALTER USER events IDENTIFIED WITH")
 
 
+@requires_ansible
+def test_unreadable_digests_stop_the_run_rather_than_reset_passwords(
+    tmp_path: Path,
+) -> None:
+    replica = Replica(tmp_path)
+    replica.converged(_service(EVENTS), {"events": PASSWORD})
+    writes = len(replica.writes())
+    digests = replica.host_state / "clickhouse-main-owners.json"
+    digests.chmod(0o000)
+
+    done, _ = replica.converge(_service(EVENTS), {"events": PASSWORD})
+
+    assert done.returncode != 0
+    assert len(replica.writes()) == writes
+
+
 # proves: S-022-6
 @requires_ansible
 def test_s022_6_only_a_hash_reaches_the_server_and_the_statement_is_gone(

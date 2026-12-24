@@ -22,12 +22,17 @@
   register: cloudfall_clickhouse_state_read
   changed_when: false
 
+# A first converge has none; any other failure to read them stops the run
+- name: Check for the digests of the owners' stored hashes
+  ansible.builtin.stat:
+    path: "{{ cloudfall_clickhouse_digests_path }}"
+  register: cloudfall_clickhouse_digests_file
+
 - name: Read the digests of the owners' stored hashes
   ansible.builtin.slurp:
     src: "{{ cloudfall_clickhouse_digests_path }}"
   register: cloudfall_clickhouse_digests_read
-  # A first converge has none
-  failed_when: false
+  when: cloudfall_clickhouse_digests_file.stat.exists
 
 - name: Plan the databases and owners
   ansible.builtin.set_fact:
