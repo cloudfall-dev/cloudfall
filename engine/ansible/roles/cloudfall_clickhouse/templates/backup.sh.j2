@@ -133,6 +133,13 @@ prune() {
 echo "service ${service} declares no database to back up" >&2
 exit 1
 {% else %}
+# A run in the same second as another finds its name taken: it stops, and
+# removes nothing of the other run's backup.
+if [ -e "${backup}" ] || [ -e "${counts}" ]; then
+  echo "backup ${name} of service ${service} exists already; nothing" \
+    "was backed up" >&2
+  exit 1
+fi
 part_backup="${backup}"
 answer="$(client --query "BACKUP {{
   cloudfall_clickhouse_service.clickhouse.databases
