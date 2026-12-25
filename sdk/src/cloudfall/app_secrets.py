@@ -8,6 +8,7 @@ from __future__ import annotations
 import getpass
 import sys
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from treaty import Arg, Ctx, Exit, Flag, Subprocess
@@ -17,6 +18,7 @@ from cloudfall.app import (
     Payload,
     ProjectArgs,
     SecretsRenderArgs,
+    _config_invalid,
     _inside_project,
     _sops_decrypt,
     _sops_encrypt,
@@ -26,6 +28,7 @@ from cloudfall.app import (
 # treaty reads the options' types at registration
 from cloudfall.domain import ResourceId  # noqa: TC001
 from cloudfall.elasticsearch import ElasticsearchAccount
+from cloudfall.requirement_plan import plan_observations, planned_states
 from cloudfall.requirements import (
     ELASTIC_PASSWORD_NAME,
     MARIADB_REPLICATION_PASSWORD_NAME,
@@ -39,7 +42,6 @@ from cloudfall.secret_store import (
     ERROR_KEY_EXISTS,
     SecretStore,
     needs_input,
-    requirement_states,
     secret_requirements,
 )
 from cloudfall.secrets import (
@@ -49,6 +51,7 @@ from cloudfall.secrets import (
     mariadb_replication_pairs,
     render_environment,
 )
+from cloudfall.validation import ConfigValidationError
 
 # requirements show
 
@@ -74,6 +77,24 @@ class SecretsDirArgs(ProjectArgs):
         _inside_project(self.secrets_dir, "secrets-dir")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RequirementsShowArgs(SecretsDirArgs):
+    """Options of ``requirements show``."""
+
+    observed: Path = Flag(
+        default=Path("tmp/observed"),
+        description=(
+            "Server snapshot directory host states are read from, as observe "
+            "writes it (default: tmp/observed)"
+        ),
+    )
+
+    def __post_init__(self) -> None:
+        """Keep relative paths inside the project."""
+        SecretsDirArgs.__post_init__(self)
+        _inside_project(self.observed, "observed")
+
+
 class RequirementsPayload(Payload):
     """``requirements show``: the host requirements, by server, with their states."""
 
@@ -85,8 +106,11 @@ class RequirementsPayload(Payload):
     description=(
         "Show the volumes, ports, secrets, certificates, DNS names and package "
         "pins each declared workload needs from its servers (S-011), each with "
-        "its state; data.missing lists the secrets a person must supply. Reads "
-        "the project only: secret states come from key names, never values"
+        "its state and what the state was read from; data.missing lists the "
+        "secrets a person must supply. Contacts no server: secret states come "
+        "from key names, never values, and host states from each server's last "
+        "observation, which each server names with its time and whether it "
+        "is stale"
     ),
     danger_level="safe",
     exit_codes=[
@@ -100,12 +124,20 @@ class RequirementsPayload(Payload):
     ],
 )
 def requirements_show(
-    args: SecretsDirArgs, ctx: Ctx, fleet: Fleet
+    args: RequirementsShowArgs, ctx: Ctx, fleet: Fleet
 ) -> RequirementsPayload:
     """Answer the requirements the project's workloads place on its servers."""
     store = _secret_store(args, ctx, fleet)
     try:
-        servers = requirement_states(requirements_of(fleet.inventory), store)
+        servers = planned_states(
+            fleet.inventory,
+            requirements_of(fleet.inventory),
+            store,
+            plan_observations(fleet.path(args.observed), args.schemas),
+            datetime.now(UTC),
+        )
+    except ConfigValidationError as error:
+        raise _config_invalid(error) from error
     except SecretsError as error:
         raise Exit.PRECONDITION(error.message, context={"code": error.code}) from error
     return RequirementsPayload(

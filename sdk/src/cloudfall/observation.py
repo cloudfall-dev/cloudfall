@@ -47,6 +47,11 @@ class ObservationSet:
     snapshots: tuple[ObservedServerSnapshot, ...]
     _index: Mapping[ResourceId, ObservedServerSnapshot]
 
+    @classmethod
+    def empty(cls) -> ObservationSet:
+        """Return a set with no snapshot: no server was observed yet."""
+        return cls(snapshots=(), _index={})
+
     def for_server(self, server_id: ResourceId) -> ObservedServerSnapshot | None:
         """Return the latest supplied observation for a server, if present."""
         return self._index.get(server_id)

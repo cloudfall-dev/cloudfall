@@ -28,6 +28,7 @@ import os
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -38,7 +39,9 @@ from cloudfall.application_receivers import (
     receiver_credentials,
 )
 from cloudfall.domain import OutsideWatchUrl, ResourceKind
+from cloudfall.observation import ObservationSet
 from cloudfall.pki import CertificateState
+from cloudfall.requirement_plan import planned_states
 from cloudfall.requirements import (
     OUTSIDE_WATCH_URL_NAME,
     CertificateRequirement,
@@ -228,18 +231,30 @@ def stack_requirements(
 
 
 def preview_logging_deploy(
-    inventory: PlatformInventory, store: SecretStore
+    inventory: PlatformInventory,
+    store: SecretStore,
+    observations: ObservationSet | None = None,
+    now: dt.datetime | None = None,
 ) -> dict[str, object]:
     """Return the plan: the stack, its servers, and each requirement's state.
 
-    ``channels`` says whether each receiver channel's token is stored, never
-    its value; an unstored one is in ``missing`` as the deploy names it, and
-    so is an unstored secret of an application's receiver. The plan reads key
-    names only, so it does not look at a stored token's prefix.
+    A state that needs the host's comes from its last observation, never from
+    the host (S-011-2); with no observations it is ``unchecked``, and ``now``
+    is the current time unless given. ``channels`` says whether each receiver channel's
+    token is stored, never its value; an unstored one is in ``missing`` as
+    the deploy names it, and so is an unstored secret of an application's
+    receiver. The plan reads key names only, so it does not look at a stored
+    token's prefix.
     """
     stack = declared_stack(inventory)
     servers = stack_requirements(inventory, stack)
-    answered = requirement_states(servers, store)
+    answered = planned_states(
+        inventory,
+        servers,
+        store,
+        ObservationSet.empty() if observations is None else observations,
+        datetime.now(UTC) if now is None else now,
+    )
     receivers = channel_receivers(inventory)
     bridged = bool(receiver_credentials(inventory, stack))
     to_generate = [

@@ -218,3 +218,15 @@ certificates; S-011-3, S-011-8 and S-011-10 rest on unit tests. Landed, slice by
   the gateway rule, so a deployed stack audits compliant and a removed rule is drift (S-011-7
   for certificates and ports; volumes come with their provider). Checked on observation fixtures
   and with the inspect tasks run on the controller; no Debian host yet
+- Plan states (cloudfall-dev/cloudfall#785): without `--yes`, `logging deploy` and `requirements
+  show` give every requirement a state and its `basis`, still contacting no server and writing
+  nothing. Secrets come from the store's key names (`project`); volumes, ports, certificates and
+  package pins from the server's last observation (`observation`, read from `--observed`,
+  default `tmp/observed`), in the deploy's words: a volume `will-create`, `will-grow` or `met`
+  (the `create`, `grow` and `keep` of `--yes`), a certificate `will-create`, `will-renew`, `met`
+  or `foreign`, judged by the stored CA's name as issuer (`--yes` checks the signature), a port
+  `met` when the observed ruleset already admits every source or there is nothing to open, a pin
+  `met` when that version is installed. Each server names its observation's file and time and
+  says `stale` past 24 hours. With no observation, or none of a type, a state is `unchecked`
+  (`unobserved`); the `dns-name` always is, since no observation reads the hosts file the DNS
+  provider writes (S-011-2)
