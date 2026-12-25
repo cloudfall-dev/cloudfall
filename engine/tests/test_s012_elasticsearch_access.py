@@ -692,7 +692,7 @@ def test_the_project_ca_signs_the_node_certificate_for_both_sides(
         "203.0.113.11",
         "10.0.0.2",
     }
-    assert ca.state(signed, requirement, now) is CertificateState.MET
+    assert ca.state(signed, requirement, now, request=request) is CertificateState.MET
 
 
 # proves: S-012-14
