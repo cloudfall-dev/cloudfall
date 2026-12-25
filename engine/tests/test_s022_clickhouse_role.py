@@ -511,22 +511,6 @@ def test_client_access_is_refused_for_now(tmp_path: Path) -> None:
     )
 
 
-def test_a_version_other_than_the_installed_one_is_refused(tmp_path: Path) -> None:
-    refuse = _task("Refuse a version other than the installed one", _tasks("main.yml"))
-    for stdout, holds in (
-        ("", True),
-        ("installed|26.8.37.168", True),
-        ("installed|26.8.36.1", False),
-    ):
-        installed = {"rc": 0 if stdout else 1, "stdout": stdout}
-        assert (
-            _holds(
-                refuse, _variables(tmp_path, cloudfall_clickhouse_installed=installed)
-            )
-            is holds
-        )
-
-
 # proves: S-022-6
 def test_s022_6_no_secret_reaches_ansible_output() -> None:
     main = _tasks("main.yml")

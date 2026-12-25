@@ -1,0 +1,74 @@
+---
+# A rolling change of version (S-022, Supported versions), run on the
+# service's home, which services.yml converges first: the voter that holds no
+# data, then the replica that is not the home, then the home, each through
+# delegation and one at a time (version_server.yml). main.yml refused a
+# downgrade and a skipped series on every server before any task changed a
+# host.
+- name: Change the version of each server, the voter first and the home last
+  ansible.builtin.include_tasks: version_server.yml
+  loop: "{{ cloudfall_clickhouse_version_order }}"
+  loop_control:
+    loop_var: cloudfall_clickhouse_version_server
+
+- name: Read the version every replica reports
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - SELECT version()
+  delegate_to: "{{ item }}"
+  loop: "{{ cloudfall_clickhouse_service.clickhouse.replicas }}"
+  register: cloudfall_clickhouse_replica_versions
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Read the Keeper package of the third voter
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - --showformat
+      - "${db:Status-Status}|${Version}"
+      - --show
+      - clickhouse-keeper
+  delegate_to: "{{ item }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_service.clickhouse.keeper.servers
+      | reject('in', cloudfall_clickhouse_service.clickhouse.replicas) | list
+    }}
+  register: cloudfall_clickhouse_voter_versions
+  changed_when: false
+  when: not ansible_check_mode
+
+# Every server of the service reports the new version (S-022-13): each
+# replica's server, and the third voter's installed Keeper
+- name: Require the declared version on every server
+  ansible.builtin.assert:
+    that:
+      - >-
+        cloudfall_clickhouse_reported.values() | list | unique
+        == [cloudfall_clickhouse_service.clickhouse.version]
+      - >-
+        cloudfall_clickhouse_reported.keys() | list | sort
+        == cloudfall_clickhouse_version_order | sort
+    fail_msg: >-
+      ClickHouse service {{ cloudfall_clickhouse_service.id }} declares
+      {{ cloudfall_clickhouse_service.clickhouse.version }}, and its servers
+      report {{ cloudfall_clickhouse_reported | to_json }}
+  vars:
+    cloudfall_clickhouse_reported: >-
+      {{
+        dict(
+          cloudfall_clickhouse_replica_versions.results
+          | map(attribute='item')
+          | zip(cloudfall_clickhouse_replica_versions.results
+                | map(attribute='stdout') | map('trim'))
+        )
+        | combine(
+            cloudfall_clickhouse_voter_versions.results
+            | cloudfall_clickhouse_installed_versions)
+      }}
+  when: not ansible_check_mode

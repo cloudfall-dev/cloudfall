@@ -144,7 +144,8 @@ cloudfall_clickhouse_allowed_listeners: >-
 cloudfall_clickhouse_series: >-
   {{ cloudfall_clickhouse_service.clickhouse.version.split('.')[:2] | join('.') }}
 # The LTS series Cloudfall installs, the same table as
-# cloudfall.clickhouse.SUPPORTED_SERIES (a test compares them).
+# cloudfall.clickhouse.SUPPORTED_SERIES (a test compares them); a version
+# change takes its next accepted series from here too.
 cloudfall_clickhouse_supported_series:
   - "26.3"
   - "26.8"
@@ -226,6 +227,62 @@ cloudfall_clickhouse_installed_version: >-
     if cloudfall_clickhouse_installed.rc == 0
     and cloudfall_clickhouse_installed.stdout.startswith('installed|')
     else ''
+  }}
+# A change of version is rolling (S-022, Supported versions), run from the
+# service's home, which services.yml converges first: one server at a time,
+# the voter that holds no data first, then the replica that is not the home,
+# then the home. One replica is its own only step.
+cloudfall_clickhouse_version_order: >-
+  {{
+    (cloudfall_clickhouse_service.clickhouse.keeper.servers
+     | reject('in', cloudfall_clickhouse_service.clickhouse.replicas) | list)
+    + (cloudfall_clickhouse_service.clickhouse.replicas
+       | reject('equalto', cloudfall_clickhouse_service.server) | list)
+    + [cloudfall_clickhouse_service.server]
+  }}
+# The installed version of each server of the service, by server id, as the
+# home read it before any host changed: '' for none, None for a server the
+# read could not reach. Only the home reads it.
+cloudfall_clickhouse_service_versions: >-
+  {{
+    cloudfall_clickhouse_service_packages.results
+    | cloudfall_clickhouse_installed_versions
+    if cloudfall_clickhouse_service_packages is defined
+    and cloudfall_clickhouse_service_packages.results is defined
+    else {}
+  }}
+# Why the declared version can't replace one a server of the service has
+# installed (a downgrade, a skipped series); empty when it can.
+cloudfall_clickhouse_version_refused: >-
+  {{
+    cloudfall_clickhouse_service_versions
+    | cloudfall_clickhouse_known_versions
+    | cloudfall_clickhouse_version_refusal(
+        cloudfall_clickhouse_service.clickhouse.version,
+        cloudfall_clickhouse_supported_series)
+  }}
+# The change is due on the home when a server of the service has another
+# version installed; the other servers find the declared one on their turn.
+cloudfall_clickhouse_version_change: >-
+  {{
+    cloudfall_clickhouse_home | bool
+    and cloudfall_clickhouse_service_versions
+    | cloudfall_clickhouse_version_due(cloudfall_clickhouse_service.clickhouse.version)
+  }}
+# In a dry run the home only previews the turn of each other server, which
+# still holds the package the change would move: it is left as it is there,
+# unless the change could not move it (a downgrade, a skipped series).
+cloudfall_clickhouse_version_previewed: >-
+  {{
+    ansible_check_mode
+    and not cloudfall_clickhouse_home | bool
+    and cloudfall_clickhouse_installed_version
+      not in ['', cloudfall_clickhouse_package_version]
+    and [cloudfall_clickhouse_installed_version]
+      | cloudfall_clickhouse_version_refusal(
+          cloudfall_clickhouse_service.clickhouse.version,
+          cloudfall_clickhouse_supported_series)
+      | length == 0
   }}
 # What accounts.yml reads before it changes anything, one JSON row a line.
 cloudfall_clickhouse_state_queries:
