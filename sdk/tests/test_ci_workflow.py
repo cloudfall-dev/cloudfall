@@ -123,6 +123,7 @@ def test_d30_the_suite_runs_in_shards_only_with_both_plugins_locked(
 def test_d30_a_step_is_skipped_only_on_an_explicit_answer() -> None:
     supported = "steps.python.outputs.supported != 'false'"
     some = "steps.suite.outputs.suite != 'none'"
+    sharded = f"{supported} && {some} && steps.suite.outputs.suite != 'whole'"
     checks = {}
     for job in ("tests", "static"):
         steps = _steps(job)
@@ -142,7 +143,8 @@ def test_d30_a_step_is_skipped_only_on_an_explicit_answer() -> None:
     } == {
         "Check the tree can run in shards": supported,
         "Install dependencies": f"{supported} && {some}",
-        "Test": f"{supported} && {some} && steps.suite.outputs.suite != 'whole'",
+        "Install promtool": sharded,
+        "Test": sharded,
         "Test in one process": "steps.suite.outputs.suite == 'whole'",
     }
     assert tests["Test"]["run"] == SHARDED
@@ -152,8 +154,26 @@ def test_d30_a_step_is_skipped_only_on_an_explicit_answer() -> None:
     names = list(static)
     after = names[names.index("Check the tree supports this Python") + 1 :]
     assert after[0] == "Install dependencies"
+    bridge = "Receivers bridge on Python 3.11"
+    assert static[bridge]["if"] == f"{supported} && matrix.python == '3.14'"
+    assert static[bridge]["env"]["REF"] == "${{ inputs.ref }}"
     for name in after:
-        assert static[name]["if"] == supported, name
+        if name != bridge:
+            assert static[name]["if"] == supported, name
+
+
+# 0.7.x has no receivers bridge; on main its test file must not go missing unnoticed
+@pytest.mark.parametrize(("ref", "code"), [("a-release", 0), ("", 1)])
+def test_d30_only_a_release_tree_may_lack_the_receivers_bridge(
+    ref: str, code: int, tmp_path: Path
+) -> None:
+    script = _steps("static")["Receivers bridge on Python 3.11"]["run"]
+
+    done, _ = _run(["/bin/bash", "-e", "-c", script], tmp_path, {"REF": ref})
+
+    assert done.returncode == code, done.stderr
+    assert ("::notice::" in done.stdout) == (code == 0)
+    assert ("::error::" in done.stdout) == (code == 1)
 
 
 # GitHub's expressions differ from Jinja's only in the operators, for what this file
