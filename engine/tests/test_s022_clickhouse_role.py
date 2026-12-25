@@ -796,7 +796,8 @@ def test_s022_6_only_a_hash_reaches_the_server_and_the_statement_is_gone(
     assert queried == [
         (
             f"CREATE USER events IDENTIFIED WITH sha256_hash BY '{hashed}' "
-            f"SALT '{salt}' HOST LOCAL SETTINGS PROFILE '{OWNER_PROFILE}'"
+            f"SALT '{salt}' HOST LOCAL SETTINGS PROFILE '{OWNER_PROFILE}'; "
+            f"GRANT {MANAGED_ROLE} TO events"
         )
     ]
     # The staged statement is removed; only the digests of the hashes stay
@@ -961,6 +962,87 @@ def test_a_declared_database_that_is_not_replicated_is_refused(
     assert "database events exists with the Atomic engine" in done.stdout
     assert replica.writes() == []
     assert replica.state == state
+
+
+@requires_ansible
+def test_a_declared_replicated_database_cloudfall_did_not_create_is_refused(
+    tmp_path: Path,
+) -> None:
+    state = fresh_state()
+    databases = cast("list[dict[str, object]]", state["databases"])
+    databases.append(
+        {
+            "name": "events",
+            "engine": "Replicated",
+            "comment": "",
+            "path": "/elsewhere/events",
+        }
+    )
+    replica = Replica(tmp_path, state)
+
+    done, _ = replica.converge(_service(EVENTS), {"events": PASSWORD})
+
+    assert done.returncode != 0
+    assert "database events exists and Cloudfall did not create it" in done.stdout
+    assert replica.writes() == []
+    assert replica.state == state
+
+
+@requires_ansible
+def test_a_declared_owner_cloudfall_did_not_create_is_refused(
+    tmp_path: Path,
+) -> None:
+    state = fresh_state()
+    users = cast("list[dict[str, object]]", state["users"])
+    users.append(
+        {
+            "name": "events",
+            "host_ip": [],
+            "host_names": ["localhost"],
+            "host_names_regexp": [],
+            "host_names_like": [],
+            "auth": {"hash": sha256_password_hash("own-value", "00"), "salt": "00"},
+        }
+    )
+    replica = Replica(tmp_path, state)
+
+    done, _ = replica.converge(_service(EVENTS), {"events": PASSWORD})
+
+    assert done.returncode != 0
+    assert "user events exists and Cloudfall did not create it" in done.stdout
+    assert replica.writes() == []
+    assert replica.state == state
+    assert logs_in(replica.state, "events", "own-value")
+
+
+@requires_ansible
+def test_an_owner_created_holds_the_managed_role_before_the_next_step(
+    tmp_path: Path,
+) -> None:
+    replica = Replica(tmp_path)
+    accounts = tmp_path / "accounts.yml"
+    full = accounts.read_text(encoding="utf-8")
+    tasks = yaml.safe_load(full)
+    names = [task["name"] for task in tasks]
+    # A converge that stops right after the owners' hashes are set
+    cut = names.index("Set each owner's hash") + 1
+    accounts.write_text(yaml.safe_dump(tasks[:cut]), encoding="utf-8")
+
+    replica.converged(_service(EVENTS), {"events": PASSWORD})
+
+    assert logs_in(replica.state, "events", PASSWORD)
+    assert replica.state["role_grants"] == [
+        {"user_name": "events", "granted_role_name": MANAGED_ROLE}
+    ]
+    # The next, whole converge takes the owner as Cloudfall's, and finishes it
+    accounts.write_text(full, encoding="utf-8")
+    replica.converged(_service(EVENTS), {"events": PASSWORD})
+    assert [(row["user_name"], row["database"]) for row in replica.state["grants"]] == [
+        ("events", "events")
+    ]
+    assert replica.state["role_grants"] == [
+        {"user_name": "events", "granted_role_name": MANAGED_ROLE}
+    ]
 
 
 @requires_ansible

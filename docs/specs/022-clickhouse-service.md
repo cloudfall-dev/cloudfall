@@ -234,9 +234,9 @@ every account has a password.
   the user loses its right to log in, and `audit` lists both as undeclared. Users and
   databases Cloudfall did not create are left alone and listed as unmanaged. Dropping data is
   never a side effect of a converge
-- A database that Cloudfall did not create with the `Replicated` engine and that is then
-  declared is refused: it would look declared and not be copied. Moving its tables is the
-  team's step, and the guide gives it
+- A database or user that Cloudfall did not create and that is then declared is refused: it
+  would look declared and not be copied. Moving its tables is the team's step, and the guide
+  gives it
 
 Without `clientAccess`, each replica answers clients on loopback only, in plain text. With
 it, each replica also listens for clients on the IPv4 address its `Server` declares, over
