@@ -721,7 +721,8 @@ def test_s022_10_recovery_ends_before_another_voter_joins() -> None:
     # Only a voter that is alone on loopback ever recovers
     for running in (_held("h1"), _held("h1", "h2"), _held("h1", "h2", "h3")):
         assert not _plan("h1", running)["moves"]
-    with pytest.raises(ENSEMBLE.EnsembleError, match="no longer names"):
+    # A voter on loopback beside others is no lost voter that leaves
+    with pytest.raises(ENSEMBLE.EnsembleError, match="on loopback beside others"):
         _plan("h1", {**_held("h1", "h2"), 1: LOOPBACK})
 
 
@@ -769,9 +770,10 @@ def test_s022_10_a_reordered_declaration_keeps_every_running_voters_id(
         assert _texts(settings, "keeper_server/server_id") == [str(voter)]
 
 
-def test_a_voter_the_declaration_no_longer_names_stops_the_run() -> None:
-    with pytest.raises(ENSEMBLE.EnsembleError, match="no longer names"):
-        _plan("h1", _held("h1", "h2", "h3"), ("h1", "h2"))
+# proves: S-022-15
+def test_two_voters_the_declaration_no_longer_names_stop_the_run() -> None:
+    with pytest.raises(ENSEMBLE.EnsembleError, match="one voter at a time"):
+        _plan("h1", _held("h1", "h2", "h3"), ("h1",))
 
 
 # proves: S-022-10
@@ -1037,6 +1039,9 @@ def test_s022_4_one_replica_skips_every_task_of_the_ensemble(tmp_path: Path) -> 
         "Move the only Keeper voter off loopback at the next start",
         "Add this server to the running Keeper ensemble",
         "Wait until the Keeper ensemble holds this server",
+        "Remove the replaced voter from the Keeper ensemble after this replica",
+        "Let a replica that came back empty join again",
+        "Remove the registrations of replicas that are no longer declared",
     ]
     tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text(encoding="utf-8"))
     kept = [task for task in tasks if task["name"] in ensemble]

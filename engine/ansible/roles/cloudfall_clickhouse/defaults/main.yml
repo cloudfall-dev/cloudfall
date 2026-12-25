@@ -244,3 +244,30 @@ cloudfall_clickhouse_state_queries:
   profileElements: >-
     SELECT profile_name, user_name, setting_name, value, writability,
     inherit_profile FROM system.settings_profile_elements FORMAT JSONEachRow
+# The replica registrations of the declared databases in Keeper, read on a
+# replica that holds them, and whether Keeper sees each as active: a
+# database's from system.clusters, its tables' from system.replicas
+# (S-022-15, S-022-16).
+cloudfall_clickhouse_declared_names: >-
+  {{
+    "'" ~ (cloudfall_clickhouse_service.clickhouse.databases
+           | map(attribute='name') | join("', '")) ~ "'"
+  }}
+cloudfall_clickhouse_registration_queries:
+  databases: >-
+    SELECT cluster, database_shard_name, database_replica_name, is_active
+    FROM system.clusters WHERE cluster IN ({{ cloudfall_clickhouse_declared_names }})
+    FORMAT JSONEachRow
+  tables: >-
+    SELECT database, table, replica_is_active FROM system.replicas
+    WHERE database IN ({{ cloudfall_clickhouse_declared_names }})
+    FORMAT JSONEachRow
+# Every table a replica holds outside ClickHouse's own databases: one that
+# holds any is never emptied and never registered again (S-022-16).
+cloudfall_clickhouse_tables_query: >-
+  SELECT database, name FROM system.tables
+  WHERE database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')
+  FORMAT JSONEachRow
+# A replica that holds a table and can't attach stops the converge with this
+# code, which the services converge answers with PRECONDITION (S-022-16).
+cloudfall_clickhouse_not_attachable_code: service_clickhouse_replica_not_attachable

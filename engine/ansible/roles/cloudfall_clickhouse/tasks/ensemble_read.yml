@@ -193,7 +193,9 @@
 
 # A voter keeps the id the ensemble holds it under, found by its address, so
 # a reordered keeper.servers changes no id. The only voter of a service that
-# ran one replica is on loopback, and moves to the home's IPv4 now
+# ran one replica is on loopback, and moves to the home's IPv4 now. One named
+# instead of a lost one joins under an id of its own while the lost one stays
+# (S-022-15)
 - name: Decide the voters of this server's Keeper ensemble
   ansible.builtin.set_fact:
     cloudfall_clickhouse_ensemble_plan: >-

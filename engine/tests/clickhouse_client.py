@@ -6,6 +6,8 @@ would, refuses any other, and logs every argv and the content of every
 queries file, so a test can grep them for a password or a hash. It also holds
 what a test asks of a server it can't run here: whether a login, a table or a
 ``CREATE USER`` would be accepted, by ClickHouse's rules for what the role set.
+The replica registrations Keeper holds for a pair are one list in the state,
+read and removed as the server that runs the statement would.
 """
 
 from __future__ import annotations
@@ -88,6 +90,88 @@ def users(state):
     return {row["name"]: row for row in state["users"]}
 
 
+def registered(state, query):
+    # The replica registrations Keeper holds, as the server that runs the
+    # query reads them: "registrations" rows of database, table (None for the
+    # database's own), replica and active; "shard" is the service's
+    text = query
+    rows = state.get("registrations", [])
+    found = re.fullmatch(
+        r"SELECT cluster, database_shard_name, database_replica_name, is_active "
+        r"FROM system\.clusters WHERE cluster IN \(((?:'\w+'(?:, )?)+)\) "
+        r"FORMAT JSONEachRow",
+        text,
+    )
+    if found:
+        databases = re.findall(r"'(\w+)'", found[1])
+        return "".join(
+            json.dumps({"cluster": row["database"],
+                        "database_shard_name": state.get("shard", "clickhouse-main"),
+                        "database_replica_name": row["replica"],
+                        "is_active": row["active"]}) + "\n"
+            for row in rows
+            if row["table"] is None and row["database"] in databases
+        )
+    found = re.fullmatch(
+        r"SELECT database, table, replica_is_active FROM system\.replicas "
+        r"WHERE database IN \(((?:'\w+'(?:, )?)+)\) FORMAT JSONEachRow",
+        text,
+    )
+    if found:
+        databases = re.findall(r"'(\w+)'", found[1])
+        tables = {}
+        for row in rows:
+            if row["table"] is not None and row["database"] in databases:
+                tables.setdefault((row["database"], row["table"]), {})[
+                    row["replica"]
+                ] = row["active"]
+        return "".join(
+            json.dumps({"database": database, "table": table,
+                        "replica_is_active": states}) + "\n"
+            for (database, table), states in sorted(tables.items())
+        )
+    if text == (
+        "SELECT database, name FROM system.tables WHERE database NOT IN "
+        "('system', 'information_schema', 'INFORMATION_SCHEMA') FORMAT JSONEachRow"
+    ):
+        return "".join(
+            json.dumps({"database": database, "name": table["name"]}) + "\n"
+            for database, tables in sorted(state.get("tables", {}).items())
+            for table in tables
+        )
+    return None
+
+
+def drop_replica(state, text):
+    # ClickHouse removes no registration Keeper sees as active
+    found = re.fullmatch(
+        f"SYSTEM DROP REPLICA '([a-z0-9-]+)' FROM DATABASE {NAME}", text
+    ) or re.fullmatch(
+        f"SYSTEM DROP DATABASE REPLICA '([a-z0-9-]+)' FROM SHARD '[a-z0-9-]+' "
+        f"FROM DATABASE {NAME}",
+        text,
+    )
+    if not found:
+        return None
+    tables = text.startswith("SYSTEM DROP REPLICA")
+    chosen = [
+        row
+        for row in state.get("registrations", [])
+        if row["replica"] == found[1]
+        and row["database"] == found[2]
+        and (row["table"] is not None) == tables
+    ]
+    if not chosen:
+        return fail(225, f"there is no replica {found[1]} in {found[2]}")
+    if any(row["active"] != 0 for row in chosen):
+        return fail(305, f"can't drop replica {found[1]}, because it's active")
+    state["registrations"] = [
+        row for row in state["registrations"] if row not in chosen
+    ]
+    state.setdefault("dropped", []).append(text)
+    return 0
+
+
 def unhealthy(state, query):
     found = re.fullmatch(
         r"SELECT database, table, is_readonly, absolute_delay, queue_oldest_time "
@@ -130,6 +214,13 @@ def execute(state, statement):
         if found[1] not in [row["name"] for row in state["databases"]]:
             return fail(81, f"database {found[1]} does not exist")
         return 0
+    answer = registered(state, text)
+    if answer is not None:
+        sys.stdout.write(answer)
+        return 0
+    code = drop_replica(state, text)
+    if code is not None:
+        return code
     answer = select(state, text)
     if answer is not None:
         sys.stdout.write(answer)
@@ -172,11 +263,30 @@ def execute(state, statement):
     if found:
         if found[1] in [row["name"] for row in state["databases"]]:
             return fail(82, f"database {found[1]} already exists")
+        # A server that knows its replica name (state "replica") meets what
+        # Keeper holds at the path: its own old registration refuses the
+        # database, and otherwise the tables there come with their rows
+        replica = state.get("replica")
+        if replica is not None and any(
+            row["database"] == found[1] and row["replica"] == replica
+            for row in state.get("registrations", [])
+        ):
+            return fail(253, f"replica {replica} of database {found[1]} already exists")
         state["databases"].append(
             {"name": found[1], "engine": "Replicated", "comment": found[3],
              "path": found[2]}
         )
-        state.setdefault("tables", {})[found[1]] = []
+        state.setdefault("tables", {})[found[1]] = [
+            dict(table) for table in state.get("keeperTables", {}).get(found[2], [])
+        ]
+        if replica is not None:
+            state.setdefault("registrations", []).extend(
+                {"database": found[1], "table": table, "replica": replica,
+                 "active": 1}
+                for table in [None] + [
+                    table["name"] for table in state["tables"][found[1]]
+                ]
+            )
         return 0
     identified = f"IDENTIFIED WITH sha256_hash BY '{HEX}' SALT '{HEX}'"
     found = re.fullmatch(

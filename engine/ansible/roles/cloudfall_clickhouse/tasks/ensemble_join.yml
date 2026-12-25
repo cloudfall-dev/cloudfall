@@ -16,7 +16,9 @@
 # adds this server, which starts afterwards with the same configuration. So
 # a new voter never starts with a majority of its own, and the ensemble never
 # has two leaders (S-022-10). A voter the ensemble already holds finds every
-# file as it is: nothing changes.
+# file as it is: nothing changes. A lost voter the declaration no longer
+# names stays in the configuration, on no host of its own, until this one is
+# held (S-022-15).
 - name: Give every voter of the ensemble the configuration that names this server
   ansible.builtin.template:
     src: "{{ cloudfall_clickhouse_ensemble_file }}.j2"
@@ -35,6 +37,7 @@
     {{
       cloudfall_clickhouse_ensemble_voters
       | rejectattr('server', 'equalto', cloudfall_server_id)
+      | rejectattr('leaving', 'defined')
       | list
     }}
   loop_control:
