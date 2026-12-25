@@ -245,3 +245,11 @@ Status on 2026-11-15: partly built. component.service.j2 sets only User, Group, 
 - Why: a 0.7.x hotfix runs main's after_stamp against release/0.7, which has neither the script nor sdk/src/cloudfall/schema-changelog.json, so it could never ship; backporting both would seed a changelog that 0.7's CLI never reads, and the 0.7 line never recorded interface changes, so the hotfix ships without one as 0.7.0 did; the same shape as D-28
 - Applies to: .github/shipmill.toml, CONTRIBUTING.md, scripts/restore_interface_snapshot.py
 - Enforced by: review
+
+## D-30: CI skips a Python an older tree excludes, and runs its suite whole when it has no shards
+
+- Decided: 2026-12-24, in cloudfall-dev/cloudfall#780
+- Rule: each test and static job of ci.yml reads the checked-out tree's requires-python; when it excludes the job's Python, the job passes with a notice and runs nothing, save for 3.14, which every release line must run, so a tree that excludes it fails; only a run given a ref (a release or a publish) skips, so on main and its pull requests an excluded Python still fails; the suite runs in shards only when the tree's uv.lock has pytest-split and pytest-xdist, and otherwise shard 1 runs the whole suite in one process and the other shards pass with a notice
+- Why: release.yml runs main's ci.yml on the release commit, so a 0.7.x hotfix, which refuses Python 3.15 and predates the shards, could never pass; backporting the shards would still leave the 3.15 jobs failing; such a release ships with its suite run on 3.14 alone, as its line supports; the same shape as D-28 and D-29; decided by `@romamo` on #780 (option 1)
+- Applies to: .github/workflows/ci.yml, .github/workflows/release.yml, .github/workflows/publish.yml
+- Enforced by: sdk/tests/test_ci_workflow.py

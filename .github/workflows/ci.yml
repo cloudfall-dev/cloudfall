@@ -38,13 +38,74 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
+      # A release or publish run brings a release line's tree to main's copy of this
+      # file. A line that excludes this Python (0.7.x refuses 3.15) passes with a
+      # notice, and no step below runs. 3.14 is never skipped, so no tree passes with
+      # nothing tested, and a push or pull request, which has no ref, skips nothing.
+      # The conditions below skip only on an explicit answer, so a lost output runs
+      # the steps (D-30, #780)
+      - name: Check the tree supports this Python
+        id: python
+        shell: uv run --no-project --with packaging==26.2 python {0}
+        env:
+          MATRIX_PYTHON: ${{ matrix.python }}
+          REF: ${{ inputs.ref }}
+        run: |
+          import os
+          import platform
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          from packaging.specifiers import SpecifierSet
+
+          project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          requires = project["project"]["requires-python"]
+          running = platform.python_version()
+          supported = SpecifierSet(requires).contains(running, prereleases=True)
+          if not supported:
+              skipped = f"this tree requires Python {requires}, which excludes {running}"
+              if os.environ["MATRIX_PYTHON"] == "3.14" or not os.environ["REF"]:
+                  sys.exit(f"{skipped}; only a release line may skip one, never 3.14 (D-30)")
+              print(f"::notice::{skipped}, so nothing runs on it (D-30)")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"supported={str(supported).lower()}\n")
+
+      # A tree whose lock predates the shards (0.7.x) runs its whole suite in the
+      # first shard, and the other shards pass with a notice (D-30)
+      - name: Check the tree can run in shards
+        id: suite
+        if: steps.python.outputs.supported != 'false'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          test -f uv.lock
+          if grep -qx 'name = "pytest-split"' uv.lock && grep -qx 'name = "pytest-xdist"' uv.lock; then
+            suite=sharded
+          elif [ "${SHARD}" = 1 ]; then
+            echo "::notice::no pytest-split and pytest-xdist in this tree's lock, so this shard runs the whole suite (D-30)"
+            suite=whole
+          else
+            echo "::notice::no pytest-split and pytest-xdist in this tree's lock, so shard 1 runs the whole suite and this one nothing (D-30)"
+            suite=none
+          fi
+          echo "suite=${suite}" >> "${GITHUB_OUTPUT}"
+
       - name: Install dependencies
+        if: steps.python.outputs.supported != 'false' && steps.suite.outputs.suite != 'none'
         run: uv sync --locked
 
       - name: Test
+        if: >-
+          steps.python.outputs.supported != 'false'
+          && steps.suite.outputs.suite != 'none' && steps.suite.outputs.suite != 'whole'
         run: >-
           uv run pytest -n auto --splits 4 --group ${{ matrix.shard }}
           --splitting-algorithm least_duration
+
+      - name: Test in one process
+        if: steps.suite.outputs.suite == 'whole'
+        run: uv run pytest
 
   # Lint, types, the demo and the Ansible checks, beside the test shards
   static:
@@ -66,16 +127,53 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
+      # A release or publish run brings a release line's tree to main's copy of this
+      # file. A line that excludes this Python (0.7.x refuses 3.15) passes with a
+      # notice, and no step below runs. 3.14 is never skipped, so no tree passes with
+      # nothing tested, and a push or pull request, which has no ref, skips nothing.
+      # The conditions below skip only on an explicit answer, so a lost output runs
+      # the steps (D-30, #780)
+      - name: Check the tree supports this Python
+        id: python
+        shell: uv run --no-project --with packaging==26.2 python {0}
+        env:
+          MATRIX_PYTHON: ${{ matrix.python }}
+          REF: ${{ inputs.ref }}
+        run: |
+          import os
+          import platform
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          from packaging.specifiers import SpecifierSet
+
+          project = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          requires = project["project"]["requires-python"]
+          running = platform.python_version()
+          supported = SpecifierSet(requires).contains(running, prereleases=True)
+          if not supported:
+              skipped = f"this tree requires Python {requires}, which excludes {running}"
+              if os.environ["MATRIX_PYTHON"] == "3.14" or not os.environ["REF"]:
+                  sys.exit(f"{skipped}; only a release line may skip one, never 3.14 (D-30)")
+              print(f"::notice::{skipped}, so nothing runs on it (D-30)")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"supported={str(supported).lower()}\n")
+
       - name: Install dependencies
+        if: steps.python.outputs.supported != 'false'
         run: uv sync --locked
 
       - name: Lint
+        if: steps.python.outputs.supported != 'false'
         run: uv run ruff check .
 
       - name: Type-check
+        if: steps.python.outputs.supported != 'false'
         run: uv run mypy
 
       - name: Demo
+        if: steps.python.outputs.supported != 'false'
         working-directory: demo
         run: |
           uv sync --locked
@@ -83,14 +181,17 @@ jobs:
           uv run pytest
 
       - name: Validate example state
+        if: steps.python.outputs.supported != 'false'
         run: uv run cloudfall config validate --project config/examples
 
       - name: Render Ansible inventory
+        if: steps.python.outputs.supported != 'false'
         run: >-
           uv run cloudfall-engine inventory render --project config/examples
           --output tmp/ansible-inventory.json
 
       - name: Ansible syntax checks
+        if: steps.python.outputs.supported != 'false'
         env:
           ANSIBLE_CONFIG: engine/ansible/ansible.cfg
         run: |
@@ -101,6 +202,7 @@ jobs:
           done
 
       - name: Ansible lint
+        if: steps.python.outputs.supported != 'false'
         env:
           ANSIBLE_CONFIG: engine/ansible/ansible.cfg
         run: uv run ansible-lint engine/ansible
