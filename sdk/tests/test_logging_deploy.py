@@ -29,7 +29,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
-from examples_project import copy_examples
+from examples_project import copy_examples, without_telemetry
 
 ROOT = Path(__file__).parents[2]
 EXAMPLES = ROOT / "config" / "examples"
@@ -199,8 +199,12 @@ def _data(envelope: dict[str, object]) -> dict[str, object]:
 
 
 def _single_host_project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
-    """Cut the examples to h1 as backend and only collector, migration ``none``."""
+    """Cut the examples to h1 as backend and only collector, migration ``none``.
+
+    The example application's telemetry needs its server h2 collected, so it goes too.
+    """
     project, environment = _project(tmp_path)
+    without_telemetry(project)
     stack = project / "logging-stacks" / "operations.yaml"
     lines = stack.read_text(encoding="utf-8").splitlines(keepends=True)
     kept = [line for line in lines if line.strip() != "- h2"]
