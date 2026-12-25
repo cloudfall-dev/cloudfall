@@ -1109,7 +1109,9 @@ def clickhouse_account_passwords(
             else None
         )
         found.append(
-            ClickhouseAccountPassword(service.resource_id, reference, value, interserver)
+            ClickhouseAccountPassword(
+                service.resource_id, reference, value, interserver
+            )
         )
     return tuple(found)
 
