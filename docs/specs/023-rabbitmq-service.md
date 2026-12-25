@@ -565,8 +565,9 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
 - D-9: an owner password reaches the server only as a hash computed on the controller;
   stated for PostgreSQL, applied here to RabbitMQ users
 - D-14: a change after which a validating config stops validating is Breaking; refusing
-  three nodes without `profile: cluster` is not, because no release of Cloudfall has
-  carried the RabbitMQ kind yet
+  three nodes without `profile: cluster` is not, because no stable release carries the
+  RabbitMQ kind: it ships first in 0.8.0, and a config written against a 0.8.0 release
+  candidate adds `profile: cluster`
 - D-18: a mirrored volume meets an expendable requirement
 - D-25: a password hash converges by reusing the stored salt; stated for PostgreSQL, applied
   here to RabbitMQ's salted hash
