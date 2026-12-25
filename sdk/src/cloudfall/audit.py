@@ -24,11 +24,10 @@ from cloudfall.clickhouse import SYSTEM_DATABASES as CLICKHOUSE_SYSTEM_DATABASES
 from cloudfall.dashboards import bundled_dashboards
 from cloudfall.domain import ResourceKind, Sha256Digest
 from cloudfall.elasticsearch import supported_line
+from cloudfall.host_firewall import host_firewall_rules
 from cloudfall.inventory import (
     MariadbOwnedDatabase,
     firewall_rules_for_server,
-    logging_gateway_rules_for_server,
-    remote_access_rules_for_server,
     service_remote_access,
 )
 from cloudfall.kibana import EDIT_ROLE as KIBANA_EDIT_ROLE
@@ -40,17 +39,10 @@ from cloudfall.mariadb import SYSTEM_DATABASES as MARIADB_SYSTEM_DATABASES
 from cloudfall.mariadb import MariadbReplicationRole
 from cloudfall.mariadb import account_host as mariadb_account_host
 from cloudfall.mariadb import supported_series as mariadb_supported_series
-from cloudfall.mariadb_replication import replication_rules_for_server
 from cloudfall.pki import RENEW_BEFORE, certificate_names
 from cloudfall.rabbitmq import GUEST_USER as RABBITMQ_GUEST_USER
 from cloudfall.rabbitmq import MANAGED_TAG as RABBITMQ_MANAGED_TAG
 from cloudfall.rabbitmq import OWNER_TAG_PREFIX as RABBITMQ_OWNER_TAG_PREFIX
-from cloudfall.rabbitmq_access import (
-    client_access_rules_for_server as rabbitmq_client_access_rules_for_server,
-)
-from cloudfall.rabbitmq_cluster import (
-    cluster_rules_for_server as rabbitmq_cluster_rules_for_server,
-)
 from cloudfall.rabbitmq_cluster import is_cluster as is_rabbitmq_cluster
 from cloudfall.rabbitmq_cluster import node_name as rabbitmq_node_name
 from cloudfall.requirements import (
@@ -279,7 +271,7 @@ def audit_inventory(
             ),
             environment_receipts=receipts,
             snapshot=observations.for_server(server.resource_id),
-            gateway_rules=_gateway_rules(server, inventory),
+            source_restricted_rules=_source_restricted_rules(server, inventory),
             certificates=certificates.get(server.resource_id.value, ()),
             volumes=volumes.get(server.resource_id.value, ()),
             logging_packages=logging_packages.get(server.resource_id.value, ()),
@@ -326,7 +318,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     components: tuple[ComponentInventory, ...],
     environment_receipts: Mapping[str, str],
     snapshot: ObservedServerSnapshot | None,
-    gateway_rules: tuple[SourceRestrictedFirewallRule, ...] = (),
+    source_restricted_rules: tuple[SourceRestrictedFirewallRule, ...] = (),
     certificates: tuple[CertificateRequirement, ...] = (),
     volumes: tuple[VolumeRequirement, ...] = (),
     logging_packages: tuple[PackageRequirement, ...] = (),
@@ -372,7 +364,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     if baseline.firewall is not None:
         checks.extend(
             _audit_firewall(
-                server, baseline.firewall, services, gateway_rules, snapshot
+                server, baseline.firewall, source_restricted_rules, snapshot
             )
         )
     checks.extend(_audit_certificates(certificates, snapshot))
@@ -645,8 +637,7 @@ class _ObservedFirewallTable:
 def _audit_firewall(
     server: ServerInventory,
     firewall: FirewallRequirement,
-    services: tuple[ServiceInventory, ...],
-    gateway_rules: tuple[SourceRestrictedFirewallRule, ...],
+    source_restricted_rules: tuple[SourceRestrictedFirewallRule, ...],
     snapshot: ObservedServerSnapshot,
 ) -> tuple[AuditCheck, ...]:
     evidence = _mapping(snapshot.spec, "firewall")
@@ -664,10 +655,7 @@ def _audit_firewall(
         ]
         + [
             (rule.protocol.value, rule.port.value, source.value)
-            for rule in (
-                *remote_access_rules_for_server(server, services),
-                *gateway_rules,
-            )
+            for rule in source_restricted_rules
             for source in rule.sources
         ]
     )
@@ -701,32 +689,14 @@ def _audit_firewall(
     )
 
 
-def _gateway_rules(
+def _source_restricted_rules(
     server: ServerInventory, inventory: PlatformInventory
 ) -> tuple[SourceRestrictedFirewallRule, ...]:
-    """Return the source-restricted rules the engine renders for ``server``.
-
-    Those are the logging gateway's (S-011), a MariaDB primary's port,
-    opened to its replicas' servers (S-019), and a RabbitMQ node's TLS
-    client port, opened to its ``clientAccess`` sources (S-023).
-    """
+    """Return the source-restricted rules the engine renders for ``server``."""
     baseline = inventory.baseline(server.baseline_id)
     if baseline.firewall is None:
         return ()
-    open_ports = frozenset(
-        (rule.port.value, rule.protocol)
-        for rule in firewall_rules_for_server(baseline.firewall, server.ssh_port)
-    )
-    return (
-        *logging_gateway_rules_for_server(
-            server, inventory.servers, inventory.logging_stacks, open_ports
-        ),
-        *replication_rules_for_server(server, inventory.servers, inventory.services),
-        *rabbitmq_client_access_rules_for_server(server, inventory.services),
-        *rabbitmq_cluster_rules_for_server(
-            server, inventory.servers, inventory.services
-        ),
-    )
+    return host_firewall_rules(server, baseline.firewall, inventory).all
 
 
 def _audit_certificates(

@@ -10,28 +10,23 @@ from cloudfall.application_receivers import (
     declared_bridge,
     receivers_variable,
 )
-from cloudfall.elasticsearch_cluster import (
-    transport_for_server,
-    transport_rules_for_server,
-)
+from cloudfall.elasticsearch_cluster import transport_for_server
 from cloudfall.host_down import (
     HOST_DOWN_VARIABLE,
     declared_host_down,
     host_down_variable,
 )
+from cloudfall.host_firewall import host_firewall_rules
 from cloudfall.inventory import (
     DomainStaticRoute,
     firewall_rules_for_server,
     logging_gateway_address,
-    logging_gateway_rules_for_server,
-    remote_access_rules_for_server,
 )
 from cloudfall.logging_deploy import alertmanager_token_path
 from cloudfall.mariadb import MariadbReplicationRole
 from cloudfall.mariadb_replication import (
     LINKS_VARIABLE,
     replication_links_for_server,
-    replication_rules_for_server,
 )
 from cloudfall.rabbitmq_access import (
     CLIENT_ACCESS_VARIABLE as RABBITMQ_CLIENT_ACCESS_VARIABLE,
@@ -39,17 +34,11 @@ from cloudfall.rabbitmq_access import (
 from cloudfall.rabbitmq_access import (
     client_access_for_server as rabbitmq_client_access_for_server,
 )
-from cloudfall.rabbitmq_access import (
-    client_access_rules_for_server as rabbitmq_client_access_rules_for_server,
-)
 from cloudfall.rabbitmq_cluster import (
     CLUSTER_VARIABLE as RABBITMQ_CLUSTER_VARIABLE,
 )
 from cloudfall.rabbitmq_cluster import (
     cluster_for_server as rabbitmq_cluster_for_server,
-)
-from cloudfall.rabbitmq_cluster import (
-    cluster_rules_for_server as rabbitmq_cluster_rules_for_server,
 )
 from cloudfall.rabbitmq_cluster import is_cluster as is_rabbitmq_cluster
 from cloudfall.requirements import (
@@ -447,43 +436,33 @@ def _host_firewall(
     baseline: BaselineInventory,
     inventory: PlatformInventory,
 ) -> dict[str, object]:
-    remote_access = remote_access_rules_for_server(server, inventory.services)
-    transport = transport_rules_for_server(
-        server, inventory.servers, inventory.services
-    )
-    replication = replication_rules_for_server(
-        server, inventory.servers, inventory.services
-    )
-    clients = rabbitmq_client_access_rules_for_server(server, inventory.services)
-    broker = rabbitmq_cluster_rules_for_server(
-        server, inventory.servers, inventory.services
-    )
+    opened = host_firewall_rules(server, baseline.firewall, inventory)
     if baseline.firewall is None:
-        if clients:
+        if opened.rabbitmq_clients:
             message = (
                 "a RabbitMQ node with clientAccess needs a firewall on its "
                 f"server: {server.resource_id.value}"
             )
             raise ValueError(message)
-        if broker:
+        if opened.rabbitmq_cluster:
             message = (
                 "a node of a RabbitMQ cluster needs a firewall on its server: "
                 f"{server.resource_id.value}"
             )
             raise ValueError(message)
-        if replication:
+        if opened.replication:
             message = (
                 "a MariaDB primary with replicas needs a firewall on its server: "
                 f"{server.resource_id.value}"
             )
             raise ValueError(message)
-        if remote_access:
+        if opened.remote_access:
             message = (
                 "remoteAccess needs a firewall on its server: "
                 f"{server.resource_id.value}"
             )
             raise ValueError(message)
-        if transport:
+        if opened.transport:
             message = (
                 "an Elasticsearch transport needs a firewall on its server: "
                 f"{server.resource_id.value}"
@@ -491,23 +470,12 @@ def _host_firewall(
             raise ValueError(message)
         return {}
     rules = firewall_rules_for_server(baseline.firewall, server.ssh_port)
-    gateway = logging_gateway_rules_for_server(
-        server,
-        inventory.servers,
-        inventory.logging_stacks,
-        frozenset((rule.port.value, rule.protocol) for rule in rules),
-    )
     return {
         "cloudfall_firewall": {
             "policy": baseline.firewall.policy.value,
             "allowedInbound": [
                 *(rule.as_dict() for rule in rules),
-                *(rule.as_dict() for rule in remote_access),
-                *(rule.as_dict() for rule in gateway),
-                *(rule.as_dict() for rule in transport),
-                *(rule.as_dict() for rule in replication),
-                *(rule.as_dict() for rule in clients),
-                *(rule.as_dict() for rule in broker),
+                *(rule.as_dict() for rule in opened.all),
             ],
         }
     }
