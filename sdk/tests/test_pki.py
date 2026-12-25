@@ -154,24 +154,38 @@ def test_a_request_that_is_not_a_csr_is_refused(tmp_path: Path) -> None:
 
 
 def test_the_state_of_a_held_certificate(tmp_path: Path) -> None:
+    """Judged against the host's request: a certificate for another key is not held.
+
+    Another CA's certificate (proves: S-011-10) is ``met`` on the same terms
+    as the project CA's; when it fails them it stays ``foreign``, never
+    re-signed over a file provided by hand.
+    """
     ca, _ = load_or_create_ca(_store(tmp_path), PRODUCTION, NOW)
-    other_ca, _ = load_or_create_ca(_store(tmp_path / "other"), PRODUCTION, NOW)
+    operator_ca, _ = load_or_create_ca(
+        _store(tmp_path / "operator"), ResourceId("operator"), NOW
+    )
     requirement = _requirement()
-    fresh = ca.sign(_csr(), requirement, NOW)
-    expiring = ca.sign(_csr(), requirement, NOW - dt.timedelta(days=70))
-    renamed = ca.sign(_csr(), _requirement(names=("old.example.internal",)), NOW)
-    client = ca.sign(_csr(), _requirement(CertificateUsage.CLIENT), NOW)
-    foreign = other_ca.sign(_csr(), requirement, NOW)
+    renamed_requirement = _requirement(names=("old.example.internal",))
+    request = _csr()
+    other_request = _csr()
+    expired = NOW - dt.timedelta(days=70)
+    signed = {
+        "fresh": ca.sign(request, requirement, NOW),
+        "expiring": ca.sign(request, requirement, expired),
+        "renamed": ca.sign(request, renamed_requirement, NOW),
+        "client": ca.sign(request, _requirement(CertificateUsage.CLIENT), NOW),
+        "rekeyed": ca.sign(other_request, requirement, NOW),
+        "foreign": operator_ca.sign(request, requirement, NOW),
+        "foreign-expiring": operator_ca.sign(request, requirement, expired),
+        "foreign-renamed": operator_ca.sign(request, renamed_requirement, NOW),
+        "foreign-rekeyed": operator_ca.sign(other_request, requirement, NOW),
+    }
 
     states = {
-        label: ca.state(pem, requirement, NOW)
+        label: ca.state(pem, requirement, NOW, request=request)
         for label, pem in (
             ("missing", None),
-            ("fresh", fresh),
-            ("expiring", expiring),
-            ("renamed", renamed),
-            ("client", client),
-            ("foreign", foreign),
+            *signed.items(),
             ("garbage", "not a certificate"),
         )
     }
@@ -182,6 +196,10 @@ def test_the_state_of_a_held_certificate(tmp_path: Path) -> None:
         "expiring": CertificateState.WILL_RENEW,
         "renamed": CertificateState.WILL_RENEW,
         "client": CertificateState.WILL_RENEW,
-        "foreign": CertificateState.FOREIGN,
+        "rekeyed": CertificateState.WILL_RENEW,
+        "foreign": CertificateState.MET,
+        "foreign-expiring": CertificateState.FOREIGN,
+        "foreign-renamed": CertificateState.FOREIGN,
+        "foreign-rekeyed": CertificateState.FOREIGN,
         "garbage": CertificateState.WILL_RENEW,
     }

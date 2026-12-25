@@ -12,10 +12,22 @@ import sys
 from pathlib import Path
 
 import pytest
+from cloudfall.domain import AbsolutePath, Hostname, ResourceId, ResourceKind
+from cloudfall.logging_deploy import HeldCertificate, certificate_files
+from cloudfall.pki import load_or_create_ca
+from cloudfall.requirements import (
+    CertificateRequirement,
+    CertificateUsage,
+    Requirement,
+    RequirementName,
+    RequirementOwner,
+    ServerRequirements,
+)
+from cloudfall.secret_store import SecretStore
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from examples_project import copy_examples
 
 ROOT = Path(__file__).parents[2]
@@ -672,3 +684,108 @@ def test_a_refused_volume_stops_the_deploy_before_any_host_change(
     assert "vg_data does not exist" in error["context"]["reason"]
     assert not (tmp_path / "record.json.requests").exists()
     assert not (tmp_path / "record.json").exists()
+
+
+_GATEWAY_NAME = "logs.example.internal"
+
+
+def _operator_certificate(
+    host_key: ec.EllipticCurvePrivateKey,
+    now: dt.datetime,
+    *,
+    names: tuple[str, ...] = (_GATEWAY_NAME,),
+    days_left: int = 80,
+) -> str:
+    """Sign ``host_key`` with the operator's own CA, as a hand-made PKI would."""
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Operator CA")])
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])])
+    return (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(host_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=10))
+        .not_valid_after(now + dt.timedelta(days=days_left))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(name) for name in names]),
+            critical=False,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .sign(ca_key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.PEM)
+        .decode()
+    )
+
+
+# proves: S-011-10
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("accepted", "met"),
+        ("expiring", "foreign"),
+        ("other-names", "foreign"),
+        ("other-key", "foreign"),
+    ],
+)
+def test_s011_10_a_hand_provided_certificate_reads_met_when_the_spec_accepts_it(
+    tmp_path: Path, case: str, expected: str
+) -> None:
+    """Another CA's certificate for the names, usage and key is ``met``; never staged.
+
+    One that is expiring, for other names, or for a key the host does not
+    hold stays ``foreign``: flagged, and kept as it is too.
+    """
+    now = dt.datetime(2026, 11, 13, 12, 0, tzinfo=dt.UTC)
+    host_key = ec.generate_private_key(ec.SECP256R1())
+    request = (
+        x509.CertificateSigningRequestBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "h1")]))
+        .sign(host_key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.PEM)
+        .decode()
+    )
+    held_pem = {
+        "accepted": lambda: _operator_certificate(host_key, now),
+        "expiring": lambda: _operator_certificate(host_key, now, days_left=10),
+        "other-names": lambda: _operator_certificate(
+            host_key, now, names=("old.example.internal",)
+        ),
+        "other-key": lambda: _operator_certificate(
+            ec.generate_private_key(ec.SECP256R1()), now
+        ),
+    }[case]()
+    requirement = CertificateRequirement(
+        RequirementName("logging-gateway"),
+        CertificateUsage.SERVER,
+        (Hostname(_GATEWAY_NAME),),
+        AbsolutePath("/etc/cloudfall/logging/server.crt"),
+        AbsolutePath("/etc/cloudfall/logging/server.key"),
+        AbsolutePath("/etc/cloudfall/logging/client-ca.crt"),
+    )
+    owner = RequirementOwner(ResourceKind.LOGGING_STACK, ResourceId("operations"))
+    servers = (
+        ServerRequirements(ResourceId("h1"), (Requirement(owner, requirement),)),
+    )
+    store = SecretStore(
+        tmp_path / "secrets",
+        decrypt=lambda source: source.read_text(encoding="utf-8"),
+        encrypt=lambda _target, plaintext: plaintext,
+    )
+    ca, _ = load_or_create_ca(store, ResourceId("production"), now)
+
+    files, outcomes = certificate_files(
+        servers,
+        {("h1", "logging-gateway"): HeldCertificate(request, held_pem)},
+        ca,
+        now,
+    )
+
+    assert [item.as_dict() for item in outcomes] == [
+        {"server": "h1", "name": "logging-gateway", "state": expected}
+    ]
+    assert files == []
