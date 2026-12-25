@@ -5,10 +5,15 @@
      service's shard. -->
 <clickhouse>
     <keeper_server>
+{% if cloudfall_clickhouse_pair | bool %}
+        <tcp_port_secure>{{ cloudfall_clickhouse_node.keeperPort }}</tcp_port_secure>
+{% else %}
         <tcp_port>{{ cloudfall_clickhouse_keeper_port }}</tcp_port>
+{% endif %}
         <server_id>{{ cloudfall_clickhouse_keeper_server_id }}</server_id>
         <log_storage_path>{{ cloudfall_clickhouse_data_path }}/coordination/log</log_storage_path>
         <snapshot_storage_path>{{ cloudfall_clickhouse_data_path }}/coordination/snapshots</snapshot_storage_path>
+{% if not cloudfall_clickhouse_pair | bool %}
         <raft_configuration>
 {% for voter in cloudfall_clickhouse_service.clickhouse.keeper.servers %}
             <server>
@@ -18,13 +23,16 @@
             </server>
 {% endfor %}
         </raft_configuration>
+{% endif %}
     </keeper_server>
+{% if not cloudfall_clickhouse_pair | bool %}
     <zookeeper>
         <node>
             <host>127.0.0.1</host>
             <port>{{ cloudfall_clickhouse_keeper_port }}</port>
         </node>
     </zookeeper>
+{% endif %}
     <macros>
         <shard>{{ cloudfall_clickhouse_service.id }}</shard>
         <replica>{{ cloudfall_server_id }}</replica>

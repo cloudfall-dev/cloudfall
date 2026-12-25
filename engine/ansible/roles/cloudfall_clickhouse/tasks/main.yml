@@ -1,8 +1,10 @@
 ---
-# One replica of a ClickHouse service (S-022). Every refusal comes before the
-# first task that changes the host (S-022-4). One replica is configured as a
-# pair that waits for its second: Keeper runs inside the server, the replica
-# and shard names are set, and every declared database is Replicated.
+# A replica or the third voter of a ClickHouse service (S-022). Every refusal
+# comes before the first task that changes a host (S-022-4). One replica is
+# configured as a pair that waits for its second: Keeper runs inside the
+# server, the replica and shard names are set, and every declared database is
+# Replicated. A pair's servers meet on their IPv4 over TLS, and its Keeper
+# ensemble grows one voter at a time from the home, which converges first.
 - name: Validate ClickHouse service target and declaration
   ansible.builtin.assert:
     that:
@@ -10,43 +12,68 @@
       - ansible_facts["distribution_major_version"] | string == "13"
       - ansible_facts["service_mgr"] == "systemd"
       - cloudfall_clickhouse_service.serviceKind == "clickhouse"
-      - cloudfall_server_id in cloudfall_clickhouse_service.clickhouse.replicas
+      - >-
+        cloudfall_server_id in cloudfall_clickhouse_service.clickhouse.replicas
+        or cloudfall_server_id
+        in cloudfall_clickhouse_service.clickhouse.keeper.servers
       - >-
         cloudfall_clickhouse_service.server
         in cloudfall_clickhouse_service.clickhouse.replicas
       - cloudfall_clickhouse_service.bind.address == "127.0.0.1"
     fail_msg: >-
       ClickHouse service {{ cloudfall_clickhouse_service.id }} needs a Debian
-      13 replica that it declares, and a loopback-only bind address. Nothing
-      changed
+      13 replica or Keeper voter that it declares, and a loopback-only bind
+      address. Nothing changed
 
-# Two replicas with three Keeper voters (#571) and clientAccess over TLS
-# (#570) are converged by later releases; this one never half-builds them
-- name: Refuse a service of two replicas or with client access
+# clientAccess over TLS (#570) is converged by a later release; this one
+# never half-builds it
+- name: Refuse a service with client access
   ansible.builtin.assert:
     that:
-      - cloudfall_clickhouse_service.clickhouse.replicas | length == 1
-      - >-
-        cloudfall_clickhouse_service.clickhouse.keeper.servers
-        == cloudfall_clickhouse_service.clickhouse.replicas
       - cloudfall_clickhouse_service.clickhouse.clientAccess is not defined
     fail_msg: >-
       ClickHouse service {{ cloudfall_clickhouse_service.id }} declares
-      {{ cloudfall_clickhouse_service.clickhouse.replicas | length }}
-      replicas, Keeper voters
-      {{ cloudfall_clickhouse_service.clickhouse.keeper.servers | join(', ') }}{{
-        ' and clientAccess'
-        if cloudfall_clickhouse_service.clickhouse.clientAccess is defined else ''
-      }}: this release converges one replica, its own only voter, without
-      clientAccess. Nothing changed
+      clientAccess: this release converges its replicas without it. Nothing
+      changed
+
+# The inventory gives each server of a pair its IPv4, the voters and its
+# certificate (cloudfall_clickhouse_cluster), and cloudfall stages the
+# replication password; without them a pair can't meet
+- name: Require what a server of a pair meets the others with
+  ansible.builtin.assert:
+    that:
+      - >-
+        not cloudfall_clickhouse_pair | bool
+        or (
+          cloudfall_clickhouse_service.clickhouse.keeper.servers | length == 3
+          and cloudfall_clickhouse_node.address is defined
+          and (
+            not cloudfall_clickhouse_replica | bool
+            or cloudfall_clickhouse_files.interserverPassword is defined
+          )
+        )
+      - >-
+        cloudfall_clickhouse_pair | bool
+        or cloudfall_clickhouse_service.clickhouse.keeper.servers
+        == cloudfall_clickhouse_service.clickhouse.replicas
+    fail_msg: >-
+      ClickHouse service {{ cloudfall_clickhouse_service.id }} on
+      {{ cloudfall_server_id }}: a pair needs three Keeper voters, the
+      server's entry of cloudfall_clickhouse_cluster from the rendered
+      inventory and, on a replica, the staged replication password; one
+      replica is its own only voter. Converge it through cloudfall
+      (converge_services or operator approve). Nothing changed
+    quiet: true
 
 # services.yml refuses it before any service role too; checked again here,
-# the role is safe to include on its own
+# the role is safe to include on its own. The third voter holds no data, so
+# the limit is no concern of it
 - name: Refuse a memory limit above nine tenths of the server's memory
   ansible.builtin.assert:
     that:
       - >-
-        (cloudfall_clickhouse_service.clickhouse.maxServerMemoryMb | int) * 10
+        not cloudfall_clickhouse_replica | bool
+        or (cloudfall_clickhouse_service.clickhouse.maxServerMemoryMb | int) * 10
         <= (ansible_facts['memtotal_mb'] | int) * 9
     fail_msg: >-
       maxServerMemoryMb
@@ -83,6 +110,7 @@
       changed
     quiet: true
 
+# clickhouse-server on a replica, clickhouse-keeper on the third voter
 - name: Read the installed ClickHouse server package
   ansible.builtin.command:
     argv:
@@ -90,7 +118,7 @@
       - --showformat
       - "${db:Status-Status}|${Version}"
       - --show
-      - clickhouse-server
+      - "{{ cloudfall_clickhouse_installed_package }}"
   register: cloudfall_clickhouse_installed
   # rc 1: dpkg knows no such package
   failed_when: cloudfall_clickhouse_installed.rc not in [0, 1]
@@ -110,6 +138,56 @@
       {{ cloudfall_clickhouse_service.id }} declares
       {{ cloudfall_clickhouse_service.clickhouse.version }}: this release
       changes no installed version. Nothing changed
+
+# The third voter holds no table data, and clickhouse-keeper conflicts with
+# clickhouse-server (S-022, Keeper)
+- name: Read whether the third voter holds a ClickHouse server
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - --showformat
+      - "${db:Status-Status}"
+      - --show
+      - clickhouse-server
+  register: cloudfall_clickhouse_voter_server
+  failed_when: cloudfall_clickhouse_voter_server.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+  when: not cloudfall_clickhouse_replica | bool
+
+- name: Refuse a third voter that holds a ClickHouse server
+  ansible.builtin.assert:
+    that:
+      - >-
+        cloudfall_clickhouse_replica | bool
+        or cloudfall_clickhouse_voter_server.stdout | trim != 'installed'
+    fail_msg: >-
+      {{ cloudfall_server_id }} votes in the Keeper ensemble of ClickHouse
+      service {{ cloudfall_clickhouse_service.id }} and holds no replica, but
+      clickhouse-server is installed there: the third voter runs Keeper
+      alone. Remove it, or declare the server a replica. Nothing changed
+
+# Read before any host changes: a running ensemble without a leader, or one
+# that holds a voter no longer declared, stops the run here
+- name: Read the running Keeper ensemble
+  ansible.builtin.import_tasks: ensemble_read.yml
+  when: cloudfall_clickhouse_pair | bool
+
+# A voter the ensemble does not hold yet is added to the configuration of
+# every voter it holds before it starts, so it never has a majority of its
+# own and the ensemble never has two leaders (S-022-10)
+- name: Add this server to the running Keeper ensemble
+  ansible.builtin.import_tasks: ensemble_join.yml
+  when: cloudfall_clickhouse_pair | bool
+
+- name: Converge the third voter's Keeper
+  ansible.builtin.include_tasks: keeper.yml
+  when: not cloudfall_clickhouse_replica | bool
+
+# Everything below is a replica's: the third voter holds no ClickHouse server
+- name: Leave the role on the third voter
+  ansible.builtin.meta: end_role
+  when: not cloudfall_clickhouse_replica | bool
 
 - name: Install ClickHouse's repository
   ansible.builtin.import_tasks: package.yml
@@ -159,6 +237,10 @@
     - config.d
     - users.d
 
+- name: Install the server's certificate
+  ansible.builtin.import_tasks: tls.yml
+  when: cloudfall_clickhouse_pair | bool
+
 - name: Install the managed server settings
   ansible.builtin.template:
     src: "{{ item }}.j2"
@@ -166,8 +248,40 @@
     owner: root
     group: clickhouse
     mode: "0640"
-  loop: "{{ cloudfall_clickhouse_managed_config_files }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_managed_config_files
+      + (cloudfall_clickhouse_pair_config_files
+         if cloudfall_clickhouse_pair | bool else [])
+    }}
   notify: Restart ClickHouse
+
+# The server reads its replication credentials again by itself: no restart
+- name: Install the replication credentials
+  ansible.builtin.template:
+    src: "{{ cloudfall_clickhouse_interserver_file }}.j2"
+    dest: >-
+      {{ cloudfall_clickhouse_config_directory }}/config.d/{{
+        cloudfall_clickhouse_interserver_file }}
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  no_log: true
+  when: cloudfall_clickhouse_pair | bool
+
+# Keeper reads its ensemble again without a restart (S-022-10)
+- name: Install the Keeper ensemble
+  ansible.builtin.template:
+    src: "{{ cloudfall_clickhouse_ensemble_file }}.j2"
+    dest: >-
+      {{ cloudfall_clickhouse_config_directory }}/config.d/{{
+        cloudfall_clickhouse_ensemble_file }}
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  vars:
+    cloudfall_clickhouse_ensemble_target: "{{ cloudfall_clickhouse_node }}"
+  when: cloudfall_clickhouse_pair | bool
 
 # The server reads users.d again by itself when it changes: no restart. The
 # file holds the SHA-256 of the cloudfall password, never shown
@@ -235,22 +349,41 @@
   changed_when: false
   when: not ansible_check_mode
 
-# Nothing of ClickHouse or of its Keeper listens outside loopback (S-022-3)
+# Nothing of ClickHouse or of its Keeper listens outside loopback (S-022-3),
+# but a pair's ports on the server's IPv4
 - name: Refuse a listener of ClickHouse or Keeper outside loopback
   ansible.builtin.assert:
     that:
       - cloudfall_clickhouse_public | length == 0
     fail_msg: >-
       {{ cloudfall_server_id }} has ClickHouse or Keeper listening outside
-      loopback: {{ cloudfall_clickhouse_public | join(', ') }}; a listen_host
-      of a configuration file of its own opens it
+      loopback on an address the declaration does not name:
+      {{ cloudfall_clickhouse_public | join(', ') }}; a listen_host of a
+      configuration file of its own opens it
   vars:
     cloudfall_clickhouse_public: >-
-      {{ cloudfall_clickhouse_sockets.stdout | cloudfall_clickhouse_public_listeners }}
+      {{
+        cloudfall_clickhouse_sockets.stdout
+        | cloudfall_clickhouse_public_listeners(cloudfall_clickhouse_allowed_listeners)
+      }}
   when: not ansible_check_mode
+
+- name: Wait until the Keeper ensemble holds this server
+  ansible.builtin.import_tasks: ensemble_wait.yml
+  when:
+    - cloudfall_clickhouse_pair | bool
+    - not ansible_check_mode
 
 - name: Converge the databases and their owners on the service's home
   ansible.builtin.import_tasks: accounts.yml
   when:
     - cloudfall_clickhouse_home | bool
+    - not ansible_check_mode
+
+# The second replica joins the home's databases and copies their tables
+- name: Join the declared databases on the other replica
+  ansible.builtin.import_tasks: replica_join.yml
+  when:
+    - cloudfall_clickhouse_pair | bool
+    - not cloudfall_clickhouse_home | bool
     - not ansible_check_mode

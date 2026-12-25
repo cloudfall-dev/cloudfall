@@ -1,8 +1,39 @@
 <?xml version="1.0"?>
 <!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+{% if cloudfall_clickhouse_pair | bool %}
+     Clients on loopback only, in plain text: the native port and HTTP. The
+     replication port, Keeper's client port and Raft over TLS on the
+     server's IPv4, which the firewall opens to the other servers of the
+     pair alone; no other port of the server listens there. -->
+<clickhouse>
+    <listen_host>127.0.0.1</listen_host>
+    <listen_host>{{ cloudfall_clickhouse_node.address }}</listen_host>
+    <tcp_port remove="remove"/>
+    <http_port remove="remove"/>
+    <mysql_port remove="remove"/>
+    <postgresql_port remove="remove"/>
+    <interserver_http_port remove="remove"/>
+    <protocols>
+        <tcp>
+            <type>tcp</type>
+            <host>127.0.0.1</host>
+            <port>{{ cloudfall_clickhouse_service.bind.port }}</port>
+        </tcp>
+        <http>
+            <type>http</type>
+            <host>127.0.0.1</host>
+            <port>{{ cloudfall_clickhouse_http_port }}</port>
+        </http>
+    </protocols>
+    <interserver_listen_host>{{ cloudfall_clickhouse_node.address }}</interserver_listen_host>
+    <interserver_https_port>{{ cloudfall_clickhouse_node.replicationPort }}</interserver_https_port>
+    <interserver_http_host>{{ cloudfall_clickhouse_node.address }}</interserver_http_host>
+</clickhouse>
+{% else %}
      Clients on loopback only, in plain text: the native port and HTTP. -->
 <clickhouse>
     <listen_host>127.0.0.1</listen_host>
     <tcp_port>{{ cloudfall_clickhouse_service.bind.port }}</tcp_port>
     <http_port>{{ cloudfall_clickhouse_http_port }}</http_port>
 </clickhouse>
+{% endif %}

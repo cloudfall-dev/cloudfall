@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+     The third voter: Keeper alone, holding no table data. Its client port
+     and Raft over TLS on the server's IPv4, which the firewall opens to the
+     replicas and the other voters alone; nothing plain listens. -->
+<clickhouse>
+    <listen_host replace="replace">{{ cloudfall_clickhouse_node.address }}</listen_host>
+    <interserver_listen_host>{{ cloudfall_clickhouse_node.address }}</interserver_listen_host>
+    <keeper_server>
+        <tcp_port remove="remove"/>
+        <tcp_port_secure>{{ cloudfall_clickhouse_node.keeperPort }}</tcp_port_secure>
+        <server_id>{{ cloudfall_clickhouse_keeper_server_id }}</server_id>
+        <log_storage_path>{{ cloudfall_clickhouse_keeper_data_path }}/coordination/log</log_storage_path>
+        <snapshot_storage_path>{{ cloudfall_clickhouse_keeper_data_path }}/coordination/snapshots</snapshot_storage_path>
+    </keeper_server>
+</clickhouse>

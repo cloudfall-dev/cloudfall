@@ -1,0 +1,53 @@
+---
+# Each voter the running ensemble holds gets the configuration that names
+# this server too, and reads it again without a restart; its leader then
+# adds this server, which starts afterwards with the same configuration. So
+# a new voter never starts with a majority of its own, and the ensemble never
+# has two leaders (S-022-10). A voter the ensemble already holds finds every
+# file as it is: nothing changes.
+- name: Give every voter of the ensemble the configuration that names this server
+  ansible.builtin.template:
+    src: "{{ cloudfall_clickhouse_ensemble_file }}.j2"
+    dest: >-
+      {{
+        cloudfall_clickhouse_config_directory ~ '/config.d'
+        if item.replica else cloudfall_clickhouse_keeper_config_directory
+      }}/{{ cloudfall_clickhouse_ensemble_file }}
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  vars:
+    cloudfall_clickhouse_ensemble_target: "{{ item }}"
+  delegate_to: "{{ item.server }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_ensemble_voters
+      | rejectattr('server', 'equalto', cloudfall_server_id)
+      | list
+    }}
+  loop_control:
+    label: "{{ item.server }}"
+  register: cloudfall_clickhouse_ensemble_grown
+
+# A replica's Keeper runs inside its server, which reads the file again at
+# once on this; the third voter's Keeper reads its own when it changes
+- name: Have each replica given the new configuration read it again
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - SYSTEM RELOAD CONFIG
+  delegate_to: "{{ item.item.server }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_ensemble_grown.results
+      | selectattr('changed')
+      | selectattr('item.replica')
+      | list
+    }}
+  loop_control:
+    label: "{{ item.item.server }}"
+  changed_when: true
+  when: not ansible_check_mode

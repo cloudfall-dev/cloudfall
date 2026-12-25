@@ -47,6 +47,7 @@ from cloudfall.inventory import (
 from cloudfall.kibana import KibanaEncryptionKey
 from cloudfall.mariadb import MariadbReplicationRole, mysql_native_password_hash
 from cloudfall.requirements import (
+    clickhouse_interserver_reference,
     clickhouse_password_reference,
     elasticsearch_account_reference,
     kibana_key_reference,
@@ -59,7 +60,11 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
 
     from cloudfall.clickhouse import ClickhouseDatabaseName, ClickhouseUserName
-    from cloudfall.inventory import ComponentInventory, SecretReference
+    from cloudfall.inventory import (
+        ComponentInventory,
+        SecretReference,
+        ServiceInventory,
+    )
     from cloudfall.lifecycle import EngineContext
     from cloudfall.mariadb import MariadbAuthentication, MariadbUserName
     from cloudfall.rabbitmq import RabbitmqUserName, RabbitmqVhostName
@@ -1064,12 +1069,14 @@ class ClickhouseAccountPassword:
 
     Each replica keeps it in its 0600 client configuration and only its
     SHA-256 in ``users.d``; it reaches no output, inventory or receipt
-    (S-022-6).
+    (S-022-6). A pair's replication password, which each replica presents to
+    the other, rides along as ``interserver``, held the same way.
     """
 
     service: ResourceId
     reference: SecretValueReference
     value: str = field(repr=False)
+    interserver: str | None = field(default=None, repr=False)
 
 
 def clickhouse_account_passwords(
@@ -1077,8 +1084,9 @@ def clickhouse_account_passwords(
 ) -> tuple[ClickhouseAccountPassword, ...]:
     """Decrypt the ``cloudfall`` password of every ClickHouse service.
 
-    ``cloudfall secrets generate`` makes it; one that is missing fails naming
-    the file and the key, never a value, before any playbook.
+    A pair's replication password comes with it. ``cloudfall secrets
+    generate`` makes both; one that is missing fails naming the file and the
+    key, never a value, before any playbook.
     """
     found: list[ClickhouseAccountPassword] = []
     for service in inventory.services:
@@ -1087,17 +1095,39 @@ def clickhouse_account_passwords(
         reference = clickhouse_password_reference(
             service.environment, service.resource_id
         )
-        try:
-            value = provider.fetch_value(reference)
-        except SecretsError as error:
-            message = (
-                f"{error.message}; it is the cloudfall password of ClickHouse "
-                f"service {service.resource_id.value}, which cloudfall secrets "
-                "generate makes"
+        value = _clickhouse_secret(provider, reference, "cloudfall password", service)
+        interserver = (
+            _clickhouse_secret(
+                provider,
+                clickhouse_interserver_reference(
+                    service.environment, service.resource_id
+                ),
+                "replication password",
+                service,
             )
-            raise SecretsError(error.code, message) from error
-        found.append(ClickhouseAccountPassword(service.resource_id, reference, value))
+            if len(service.clickhouse.replicas) > 1
+            else None
+        )
+        found.append(
+            ClickhouseAccountPassword(service.resource_id, reference, value, interserver)
+        )
     return tuple(found)
+
+
+def _clickhouse_secret(
+    provider: SopsSecretProvider,
+    reference: SecretValueReference,
+    description: str,
+    service: ServiceInventory,
+) -> str:
+    try:
+        return provider.fetch_value(reference)
+    except SecretsError as error:
+        message = (
+            f"{error.message}; it is the {description} of ClickHouse service "
+            f"{service.resource_id.value}, which cloudfall secrets generate makes"
+        )
+        raise SecretsError(error.code, message) from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -1203,7 +1233,8 @@ CLICKHOUSE_FILES_VARIABLE = "cloudfall_services_clickhouse_files"
 Each service maps ``cloudfallPassword``, the password each replica keeps in
 its 0600 client configuration, and ``owners``: each owner's name to a file
 holding ``<hash>:<salt>``, the salted SHA-256 ClickHouse stores, never the
-password (S-022, D-9).
+password (S-022, D-9). A pair also maps ``interserverPassword``, the
+replication password each replica keeps in its 0640 settings file.
 """
 
 
@@ -1401,6 +1432,10 @@ def _stage_clickhouse(
         _write_private(path, account.value)
         staged[account.service.value] = {"cloudfallPassword": str(path), "owners": {}}
         salt_keys[account.service] = account.value
+        if account.interserver is not None:
+            interserver = root / f"{account.service.value}-interserver.password"
+            _write_private(interserver, account.interserver)
+            staged[account.service.value]["interserverPassword"] = str(interserver)
     for owner in owners:
         salt_key = salt_keys.get(owner.service)
         if salt_key is None:

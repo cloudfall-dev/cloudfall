@@ -1,0 +1,39 @@
+---
+# The server converged when the home's Keeper holds it as a voter: the
+# leader added it and it caught up. The next server of the run joins only
+# then, one voter at a time (S-022, Keeper); a later converge resumes a join
+# that ran out of time.
+- name: Wait until the home's Keeper holds this server as a voter
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "{{ cloudfall_clickhouse_ensemble_query }}"
+  delegate_to: "{{ cloudfall_clickhouse_service.server }}"
+  register: cloudfall_clickhouse_ensemble_now
+  changed_when: false
+  failed_when: false
+  retries: "{{ cloudfall_clickhouse_join_retries }}"
+  delay: "{{ cloudfall_clickhouse_join_delay }}"
+  until: >-
+    cloudfall_clickhouse_ensemble_now.rc == 0
+    and (cloudfall_clickhouse_keeper_server_id | int)
+    in (cloudfall_clickhouse_ensemble_now.stdout
+        | cloudfall_clickhouse_keeper_members)
+
+- name: Stop when the Keeper ensemble does not hold this server
+  ansible.builtin.assert:
+    that:
+      - cloudfall_clickhouse_ensemble_now.rc == 0
+      - >-
+        (cloudfall_clickhouse_keeper_server_id | int)
+        in (cloudfall_clickhouse_ensemble_now.stdout
+            | cloudfall_clickhouse_keeper_members)
+    fail_msg: >-
+      {{ cloudfall_server_id }} did not join the Keeper ensemble of ClickHouse
+      service {{ cloudfall_clickhouse_service.id }} within
+      {{ (cloudfall_clickhouse_join_retries | int)
+         * (cloudfall_clickhouse_join_delay | int) }} seconds; converge again
+      to resume, once its Keeper reaches the other voters

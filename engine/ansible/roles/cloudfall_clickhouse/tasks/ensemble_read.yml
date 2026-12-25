@@ -1,0 +1,75 @@
+---
+# The running Keeper ensemble is what the home's Keeper holds at
+# /keeper/config, read as cloudfall on the home, which converges first. The
+# home's own first converge finds no ClickHouse there: the ensemble starts
+# with it alone (S-022-10). A dry run changes no host, so it reads nothing.
+- name: Read the running Keeper ensemble on the home
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "{{ cloudfall_clickhouse_ensemble_query }}"
+  delegate_to: "{{ cloudfall_clickhouse_service.server }}"
+  register: cloudfall_clickhouse_ensemble_read
+  failed_when: false
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - >-
+      not (cloudfall_clickhouse_home | bool
+           and cloudfall_clickhouse_installed_version == '')
+
+# A voter is added only to an ensemble with a leader (S-022, Keeper)
+- name: Refuse a running ensemble without a leader
+  ansible.builtin.assert:
+    that:
+      - >-
+        cloudfall_clickhouse_ensemble_read is skipped
+        or cloudfall_clickhouse_ensemble_read.rc == 0
+    fail_msg: >-
+      ClickHouse service {{ cloudfall_clickhouse_service.id }}: the home
+      {{ cloudfall_clickhouse_service.server }} answers no Keeper ensemble
+      ({{ cloudfall_clickhouse_ensemble_read.stderr | default('') | trim }}):
+      Keeper has no leader, or the home's server is down. A voter joins an
+      ensemble with a leader only; bring the voters back and converge again.
+      Nothing changed
+
+- name: Decide the voters of this server's Keeper ensemble
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_ensemble_members: >-
+      {{
+        []
+        if cloudfall_clickhouse_ensemble_read is skipped
+        else cloudfall_clickhouse_ensemble_read.stdout
+        | cloudfall_clickhouse_keeper_members
+      }}
+    cloudfall_clickhouse_ensemble_voters: >-
+      {{
+        cloudfall_clickhouse_node.voters
+        | cloudfall_clickhouse_keeper_ensemble(
+            []
+            if cloudfall_clickhouse_ensemble_read is skipped
+            else cloudfall_clickhouse_ensemble_read.stdout
+            | cloudfall_clickhouse_keeper_members,
+            cloudfall_server_id)
+      }}
+
+# The home started the ensemble as its first voter; keeper.servers that
+# names it in another place would give it another voter's id
+- name: Refuse an ensemble the home does not vote in under its declared id
+  ansible.builtin.assert:
+    that:
+      - >-
+        cloudfall_clickhouse_ensemble_members | length == 0
+        or (cloudfall_clickhouse_service.clickhouse.keeper.servers
+            .index(cloudfall_clickhouse_service.server) + 1)
+        in cloudfall_clickhouse_ensemble_members
+    fail_msg: >-
+      ClickHouse service {{ cloudfall_clickhouse_service.id }}: the running
+      Keeper ensemble holds voters
+      {{ cloudfall_clickhouse_ensemble_members | join(', ') }}, and not the
+      home {{ cloudfall_clickhouse_service.server }} under its place in
+      keeper.servers; keep the home where keeper.servers named it when the
+      ensemble started. Nothing changed
