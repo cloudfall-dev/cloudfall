@@ -67,12 +67,17 @@ class CertificateState(StrEnum):
     """What a certificate already on a host needs."""
 
     MET = "met"
+    """For the requirement's names and usage, more than 30 days left, and the
+    key the host holds; signed by the project CA or, provided by hand, by
+    another CA (S-011-10). Kept as it is."""
     WILL_CREATE = "will-create"
     """No certificate at the path yet."""
     WILL_RENEW = "will-renew"
-    """Signed by the project CA, but expiring, or for other names or usage."""
+    """Signed by the project CA, but expiring, for other names or usage, or for
+    a key the host does not hold."""
     FOREIGN = "foreign"
-    """Valid, but not signed by the project CA: provided by hand, kept as it is."""
+    """Another CA's, and expiring, for other names or usage, or for a key the
+    host does not hold: provided by hand, so kept as it is, but not met."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,21 +100,7 @@ class ProjectCa:
         now: dt.datetime,
     ) -> str:
         """Sign the public key of ``csr_pem`` for exactly what ``requirement`` says."""
-        try:
-            request = x509.load_pem_x509_csr(csr_pem.encode())
-        except ValueError as error:
-            message = f"{requirement.name.value}: not a PEM certificate request"
-            raise PkiError(ERROR_CSR_INVALID, message) from error
-        if not request.is_signature_valid:
-            message = (
-                f"{requirement.name.value}: the request's signature does not match "
-                "its key"
-            )
-            raise PkiError(ERROR_CSR_INVALID, message)
-        public_key = request.public_key()
-        if not isinstance(public_key, ec.EllipticCurvePublicKey | rsa.RSAPublicKey):
-            message = f"{requirement.name.value}: only EC and RSA keys are signed"
-            raise PkiError(ERROR_CSR_INVALID, message)
+        public_key = _request_key(csr_pem, requirement)
         names = [name.value.removesuffix(".") for name in requirement.subject_names]
         usages = _EXTENDED_USAGES[requirement.usage]
         certificate = (
@@ -159,16 +150,20 @@ class ProjectCa:
         certificate_pem: str | None,
         requirement: CertificateRequirement,
         now: dt.datetime,
+        *,
+        request: str,
     ) -> CertificateState:
-        """Return what the certificate a host holds at the requirement's path needs."""
+        """Return what the certificate a host holds at the requirement's path needs.
+
+        ``request`` is the host's signing request, made from the key at the
+        requirement's key path: a certificate for any other key is not met.
+        """
         if certificate_pem is None:
             return CertificateState.WILL_CREATE
         try:
             held = x509.load_pem_x509_certificate(certificate_pem.encode())
         except ValueError:
             return CertificateState.WILL_RENEW
-        if not self._issued(held):
-            return CertificateState.FOREIGN
         names = {
             name.value.removesuffix(".").lower() for name in requirement.subject_names
         }
@@ -176,8 +171,13 @@ class ProjectCa:
             held.not_valid_after_utc - now > RENEW_BEFORE
             and certificate_names(held) == names
             and _usage(held) is requirement.usage
+            and held.public_key() == _request_key(request, requirement)
         )
-        return CertificateState.MET if current else CertificateState.WILL_RENEW
+        if current:
+            return CertificateState.MET
+        if self._issued(held):
+            return CertificateState.WILL_RENEW
+        return CertificateState.FOREIGN
 
     def _issued(self, held: x509.Certificate) -> bool:
         if held.issuer != self.certificate.subject:
@@ -187,6 +187,27 @@ class ProjectCa:
         except ValueError, TypeError, InvalidSignature:
             return False
         return True
+
+
+def _request_key(
+    csr_pem: str, requirement: CertificateRequirement
+) -> ec.EllipticCurvePublicKey | rsa.RSAPublicKey:
+    """Return the public key of a host's signing request, or refuse the request."""
+    try:
+        request = x509.load_pem_x509_csr(csr_pem.encode())
+    except ValueError as error:
+        message = f"{requirement.name.value}: not a PEM certificate request"
+        raise PkiError(ERROR_CSR_INVALID, message) from error
+    if not request.is_signature_valid:
+        message = (
+            f"{requirement.name.value}: the request's signature does not match its key"
+        )
+        raise PkiError(ERROR_CSR_INVALID, message)
+    public_key = request.public_key()
+    if not isinstance(public_key, ec.EllipticCurvePublicKey | rsa.RSAPublicKey):
+        message = f"{requirement.name.value}: only EC and RSA keys are signed"
+        raise PkiError(ERROR_CSR_INVALID, message)
+    return public_key
 
 
 def ca_reference(environment: ResourceId) -> SecretValueReference:

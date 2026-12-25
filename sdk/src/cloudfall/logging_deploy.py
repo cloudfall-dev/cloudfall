@@ -572,14 +572,15 @@ def certificate_files(
 ) -> tuple[list[StagedFile], list[CertificateOutcome]]:
     """Sign the missing and due certificates; stage each with the CA beside it.
 
-    A ``met`` certificate and a ``foreign`` one (another CA's, provided by
-    hand) are left as they are, and so is the CA file next to them.
+    A ``met`` certificate, the project CA's or one provided by hand that the
+    requirement accepts (S-011-10), and a ``foreign`` one (another CA's that it
+    does not accept) are left as they are, and so is the CA file next to them.
     """
     files: list[StagedFile] = []
     outcomes: list[CertificateOutcome] = []
     for server, spec in _certificates(servers):
         report = held[(server.value, spec.name.value)]
-        state = ca.state(report.certificate, spec, now)
+        state = ca.state(report.certificate, spec, now, request=report.request)
         outcomes.append(CertificateOutcome(server, spec.name.value, state))
         if state not in {CertificateState.WILL_CREATE, CertificateState.WILL_RENEW}:
             continue
