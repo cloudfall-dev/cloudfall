@@ -10,6 +10,12 @@ from cloudfall.application_receivers import (
     declared_bridge,
     receivers_variable,
 )
+from cloudfall.clickhouse_access import (
+    CLIENT_ACCESS_VARIABLE as CLICKHOUSE_CLIENT_ACCESS_VARIABLE,
+)
+from cloudfall.clickhouse_access import (
+    client_access_for_server as clickhouse_client_access_for_server,
+)
 from cloudfall.clickhouse_cluster import (
     CLUSTER_VARIABLE as CLICKHOUSE_CLUSTER_VARIABLE,
 )
@@ -296,6 +302,17 @@ def _host_variables(inventory: PlatformInventory) -> dict[str, object]:
                 )
                 else {}
             ),
+            # A ClickHouse replica with clientAccess: the IPv4 and ports it
+            # takes clients at over TLS, and its certificate (S-022)
+            **(
+                {CLICKHOUSE_CLIENT_ACCESS_VARIABLE: reachable}
+                if (
+                    reachable := clickhouse_client_access_for_server(
+                        server, inventory.services
+                    )
+                )
+                else {}
+            ),
             "cloudfall_domains": [
                 _host_domain(domain, components_by_id)
                 for domain in inventory.domains
@@ -463,6 +480,12 @@ def _host_firewall(
             message = (
                 "a server of a ClickHouse pair needs a firewall on its server: "
                 f"{server.resource_id.value}"
+            )
+            raise ValueError(message)
+        if opened.clickhouse_clients:
+            message = (
+                "a ClickHouse replica with clientAccess needs a firewall on its "
+                f"server: {server.resource_id.value}"
             )
             raise ValueError(message)
         if opened.rabbitmq_clients:

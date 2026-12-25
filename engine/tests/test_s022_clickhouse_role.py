@@ -79,8 +79,8 @@ EVENTS: dict[str, object] = {
 # task that changes the host
 REFUSALS = (
     "Validate ClickHouse service target and declaration",
-    "Refuse a service with client access",
     "Require what a server of a pair meets the others with",
+    "Require where a replica with client access takes its clients",
     "Refuse a memory limit above nine tenths of the server's memory",
     "Refuse a series Cloudfall does not install",
     "Require the staged cloudfall password and every owner's hash",
@@ -498,17 +498,10 @@ def test_s022_4_the_managed_files_render_the_same_every_time(tmp_path: Path) -> 
     }
 
 
-def test_client_access_is_refused_for_now(tmp_path: Path) -> None:
-    refuse = _task("Refuse a service with client access", _tasks("main.yml"))
-    assert _holds(refuse, _variables(tmp_path))
-    pair = _service(
-        EVENTS, replicas=["h1", "h2"], keeper={"servers": ["h1", "h2", "h3"]}
-    )
-    assert _holds(refuse, _variables(tmp_path, cloudfall_clickhouse_service=pair))
-    reachable = _service(EVENTS, clientAccess={"allowedSources": ["10.0.0.0/24"]})
-    assert not _holds(
-        refuse, _variables(tmp_path, cloudfall_clickhouse_service=reachable)
-    )
+def test_neither_a_pair_nor_client_access_is_refused_any_longer() -> None:
+    names = {task["name"] for task in _tasks("main.yml")}
+    assert "Refuse a service of two replicas" not in names
+    assert "Refuse a service with client access" not in names
 
 
 def test_a_version_other_than_the_installed_one_is_refused(tmp_path: Path) -> None:

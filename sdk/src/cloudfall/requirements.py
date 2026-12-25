@@ -20,10 +20,10 @@ from ipaddress import ip_address
 from typing import TYPE_CHECKING
 
 from cloudfall.application_receivers import receiver_credentials
-from cloudfall.clickhouse_cluster import CA_PATH as CLICKHOUSE_CA_PATH
-from cloudfall.clickhouse_cluster import CERTIFICATE_PATH as CLICKHOUSE_CERTIFICATE_PATH
+from cloudfall.clickhouse_access import CA_PATH as CLICKHOUSE_CA_PATH
+from cloudfall.clickhouse_access import CERTIFICATE_PATH as CLICKHOUSE_CERTIFICATE_PATH
+from cloudfall.clickhouse_access import KEY_PATH as CLICKHOUSE_KEY_PATH
 from cloudfall.clickhouse_cluster import KEEPER_CLIENT_PORT as CLICKHOUSE_KEEPER_PORT
-from cloudfall.clickhouse_cluster import KEY_PATH as CLICKHOUSE_KEY_PATH
 from cloudfall.clickhouse_cluster import RAFT_PORT as CLICKHOUSE_RAFT_PORT
 from cloudfall.clickhouse_cluster import (
     REPLICATION_PORT as CLICKHOUSE_REPLICATION_PORT,
@@ -1054,10 +1054,13 @@ def _clickhouse_requirements(
     A pair adds the third voter's ``clickhouse-keeper`` package and its
     expendable Keeper volume, the replication port on each replica from the
     other, the Keeper client port on each voter from the replicas, the Raft
-    port on each voter from the other voters, one certificate per server
-    from the project CA, usage server and client, and on each replica the
-    replication password Cloudfall generates. The ports and certificates of
-    ``clientAccess`` come with it (#570).
+    port on each voter from the other voters, and on each replica the
+    replication password Cloudfall generates. A pair, or ``clientAccess``,
+    gives each of its servers one certificate from the project CA, usage
+    server and client, naming its hostname and addresses: every server of a
+    pair, and each replica of one with ``clientAccess``, whose clients verify
+    it. The TLS client ports of ``clientAccess`` are opened to
+    ``allowedSources``, networks rather than servers, by the firewall alone.
     """
     clickhouse = service.clickhouse
     if clickhouse is None:
@@ -1098,13 +1101,40 @@ def _clickhouse_requirements(
         placed.extend((replica, Requirement(owner, spec)) for spec in specs)
     if len(clickhouse.replicas) > 1:
         placed.extend(_clickhouse_pair_requirements(service, inventory))
+    elif clickhouse.client_access is not None:
+        placed.extend(
+            (
+                replica,
+                Requirement(owner, _clickhouse_certificate(servers[replica])),
+            )
+            for replica in clickhouse.replicas
+        )
     return placed
+
+
+def _clickhouse_certificate(server: ServerInventory) -> CertificateRequirement:
+    """Return the one certificate a ClickHouse server needs from the project CA.
+
+    A server of a pair and a replica with ``clientAccess`` share it: a
+    server holds one ``clickhouse`` certificate, never two (S-022).
+    """
+    return CertificateRequirement(
+        CLICKHOUSE_REQUIREMENT_NAME,
+        CertificateUsage.SERVER_AND_CLIENT,
+        elasticsearch_node_names(server),
+        CLICKHOUSE_CERTIFICATE_PATH,
+        CLICKHOUSE_KEY_PATH,
+        CLICKHOUSE_CA_PATH,
+    )
 
 
 def _clickhouse_pair_requirements(
     service: ServiceInventory, inventory: PlatformInventory
 ) -> list[tuple[ResourceId, Requirement]]:
-    """Place what a pair adds to each of its servers (S-022, What each server needs)."""
+    """Place what a pair adds to each of its servers (S-022, What each server needs).
+
+    Each server's certificate serves ``clientAccess`` too, on a replica.
+    """
     clickhouse = service.clickhouse
     if clickhouse is None:
         return []
@@ -1168,14 +1198,7 @@ def _clickhouse_pair_requirements(
                     NetworkProtocol.TCP,
                     tuple(item for item in voters if item != server_id),
                 ),
-                CertificateRequirement(
-                    CLICKHOUSE_REQUIREMENT_NAME,
-                    CertificateUsage.SERVER_AND_CLIENT,
-                    elasticsearch_node_names(servers[server_id]),
-                    CLICKHOUSE_CERTIFICATE_PATH,
-                    CLICKHOUSE_KEY_PATH,
-                    CLICKHOUSE_CA_PATH,
-                ),
+                _clickhouse_certificate(servers[server_id]),
             )
         )
         placed.extend((server_id, Requirement(owner, spec)) for spec in specs)

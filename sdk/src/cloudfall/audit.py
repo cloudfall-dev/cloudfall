@@ -96,6 +96,9 @@ _MANAGED_FIREWALL_INPUT_POLICY = "drop"
 _LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1"})
 # An inbound rule without a saddr match accepts every source.
 _ANY_SOURCE = ""
+_ONE_PORT = ""
+"""The port set of a rule that admits one port, as ``_Inbound`` holds it."""
+_MAX_PORT = 65535
 _MINIMUM_SOCKET_FIELDS = 5
 ELASTICSEARCH_UNIT = "elasticsearch.service"
 MARIADB_UNIT = "mariadb.service"
@@ -648,12 +651,22 @@ def _audit_services(
     return tuple(checks)
 
 
+type _Inbound = tuple[str, int, str, str]
+"""An accepted inbound rule: protocol, port, source, and its port set.
+
+The set is ``""`` for a rule of one port, and for a rule over an nftables
+set its ports as rendered, ``8443, 9440``, with ``port`` the first of them
+(S-022-20). A set of any other shape is kept as its raw JSON, so it can
+never match a declared rule and shows up as drift.
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class ObservedFirewallTable:
     """Managed nftables table facts parsed from observation evidence."""
 
     input_policy: str | None
-    allowed_inbound: tuple[tuple[str, int, str], ...]
+    allowed_inbound: tuple[_Inbound, ...]
 
 
 def _audit_firewall(
@@ -670,13 +683,18 @@ def _audit_firewall(
         if nft_available and isinstance(raw_table, str)
         else None
     )
-    expected_rules = sorted(
+    expected_rules: list[_Inbound] = sorted(
         [
-            (rule.protocol.value, rule.port.value, _ANY_SOURCE)
+            (rule.protocol.value, rule.port.value, _ANY_SOURCE, _ONE_PORT)
             for rule in firewall_rules_for_server(firewall, server.ssh_port)
         ]
         + [
-            (rule.protocol.value, rule.port.value, source.value)
+            (
+                rule.protocol.value,
+                rule.port.value,
+                source.value,
+                _port_set_text([item.value for item in rule.ports]),
+            )
             for rule in source_restricted_rules
             for source in rule.sources
         ]
@@ -1015,12 +1033,24 @@ def _audit_certificate(
     )
 
 
-def _inbound_label(rule: tuple[str, int, str]) -> str:
-    """Render ``tcp/22``, or ``tcp/5432 from 10.0.0.0/24`` for a source rule."""
-    protocol, port, source = rule
+def _inbound_label(rule: _Inbound) -> str:
+    """Render ``tcp/22``, or ``tcp/5432 from 10.0.0.0/24`` for a source rule.
+
+    A rule over a port set renders it as nftables does:
+    ``tcp/{ 8443, 9440 } from 10.0.0.0/24``.
+    """
+    protocol, port, source, ports = rule
+    endpoint = (
+        f"{protocol}/{port}" if ports == _ONE_PORT else f"{protocol}/{{ {ports} }}"
+    )
     if source == _ANY_SOURCE:
-        return f"{protocol}/{port}"
-    return f"{protocol}/{port} from {source}"
+        return endpoint
+    return f"{endpoint} from {source}"
+
+
+def _port_set_text(ports: list[int]) -> str:
+    """Return a rule's port set as rendered, ``8443, 9440``, or ``""`` for none."""
+    return ", ".join(str(port) for port in ports)
 
 
 def parse_managed_firewall_table(raw: str) -> ObservedFirewallTable | None:
@@ -1034,7 +1064,7 @@ def parse_managed_firewall_table(raw: str) -> ObservedFirewallTable | None:
         return None
     entries = _mapping_values_sequence(document.get("nftables"))
     input_policy: str | None = None
-    allowed: list[tuple[str, int, str]] = []
+    allowed: list[_Inbound] = []
     table_present = False
     for entry in entries:
         table = _optional_mapping(entry.get("table"))
@@ -1067,9 +1097,9 @@ def parse_managed_firewall_table(raw: str) -> ObservedFirewallTable | None:
 
 def _accepted_inbound_endpoint(
     rule: Mapping[str, object],
-) -> tuple[str, int, str] | None:
+) -> _Inbound | None:
     expressions = _mapping_values_sequence(rule.get("expr"))
-    endpoint: tuple[str, int] | None = None
+    endpoint: tuple[str, int, str] | None = None
     source = _ANY_SOURCE
     accepts = False
     for expression in expressions:
@@ -1090,7 +1120,17 @@ def _accepted_inbound_endpoint(
             and isinstance(port, int)
             and not isinstance(port, bool)
         ):
-            endpoint = (cast("str", payload.get("protocol")), port)
+            endpoint = (cast("str", payload.get("protocol")), port, _ONE_PORT)
+        elif (
+            payload.get("field") == "dport"
+            and payload.get("protocol") in ("tcp", "udp")
+            and _optional_mapping(port) is not None
+            and "set" in cast("Mapping[str, object]", port)
+        ):
+            endpoint = (
+                cast("str", payload.get("protocol")),
+                *_observed_port_set(match),
+            )
         elif payload.get("field") == "saddr" and payload.get("protocol") in (
             "ip",
             "ip6",
@@ -1098,7 +1138,39 @@ def _accepted_inbound_endpoint(
             source = _observed_source(match)
     if not accepts or endpoint is None:
         return None
-    return (*endpoint, source)
+    protocol, port, ports = endpoint
+    return (protocol, port, source, ports)
+
+
+def _observed_port_set(match: Mapping[str, object]) -> tuple[int, str]:
+    """Return a dport set's first port and its ports as rendered, ``8443, 9440``.
+
+    ``nft -j`` prints ``tcp dport { 8443, 9440 }`` as ``{"set": [8443, 9440]}``.
+    Only an equality on two or more distinct ports, each an integer port,
+    reads as a set Cloudfall renders; any other shape (a range, a
+    negation, one element, a repeated or non-integer element) is kept as its
+    raw JSON with port 0, so it can never match a declared rule and shows up
+    as drift.
+    """
+    right = cast("Mapping[str, object]", match.get("right"))
+    elements = right.get("set")
+    raw = json.dumps(dict(match), sort_keys=True)
+    if (
+        match.get("op") != "=="
+        or len(right) != 1
+        or not isinstance(elements, list)
+        or len(elements) < 2  # noqa: PLR2004 - a set of one is a single port
+        or not all(
+            isinstance(item, int)
+            and not isinstance(item, bool)
+            and 0 < item <= _MAX_PORT
+            for item in elements
+        )
+        or len(set(elements)) != len(elements)
+    ):
+        return 0, raw
+    ports = sorted(cast("list[int]", elements))
+    return ports[0], _port_set_text(ports)
 
 
 def _observed_source(match: Mapping[str, object]) -> str:

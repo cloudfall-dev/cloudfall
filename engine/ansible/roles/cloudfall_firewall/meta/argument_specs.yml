@@ -34,6 +34,13 @@ argument_specs:
                 description: >-
                   CIDRs the rule is restricted to, one rule per source; an
                   entry without sources accepts every address
+              ports:
+                type: list
+                elements: int
+                description: >-
+                  With sources, the ports one rule admits as an nftables set,
+                  in ascending order, the first of them the entry's port
+                  (S-022-20); an entry without ports admits its port alone
       cloudfall_firewall_configuration_path:
         type: path
         default: /etc/nftables.conf

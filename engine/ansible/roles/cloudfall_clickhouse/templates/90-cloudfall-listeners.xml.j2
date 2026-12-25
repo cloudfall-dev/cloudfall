@@ -1,10 +1,19 @@
 <?xml version="1.0"?>
 <!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
 {% if cloudfall_clickhouse_pair | bool %}
+{% if cloudfall_clickhouse_reachable | bool %}
+     Clients on loopback in plain text: the native port and HTTP. With
+     clientAccess, the same two over TLS alone on the server's IPv4, which
+     the firewall opens to allowedSources only. The replication port,
+     Keeper's client port and Raft over TLS on the server's IPv4, which the
+     firewall opens to the other servers of the pair alone; no other port of
+     the server listens there. -->
+{% else %}
      Clients on loopback only, in plain text: the native port and HTTP. The
      replication port, Keeper's client port and Raft over TLS on the
      server's IPv4, which the firewall opens to the other servers of the
      pair alone; no other port of the server listens there. -->
+{% endif %}
 <clickhouse>
     <listen_host>127.0.0.1</listen_host>
     <listen_host>{{ cloudfall_clickhouse_node.address }}</listen_host>
@@ -24,10 +33,47 @@
             <host>127.0.0.1</host>
             <port>{{ cloudfall_clickhouse_http_port }}</port>
         </http>
+{% if cloudfall_clickhouse_reachable | bool %}
+        <native_tls>
+            <type>tls</type>
+            <impl>tcp</impl>
+            <host>{{ cloudfall_clickhouse_access.address }}</host>
+            <port>{{ cloudfall_clickhouse_access.nativePort }}</port>
+        </native_tls>
+        <https>
+            <type>tls</type>
+            <impl>http</impl>
+            <host>{{ cloudfall_clickhouse_access.address }}</host>
+            <port>{{ cloudfall_clickhouse_access.httpsPort }}</port>
+        </https>
+{% endif %}
     </protocols>
     <interserver_listen_host>{{ cloudfall_clickhouse_node.address }}</interserver_listen_host>
     <interserver_https_port>{{ cloudfall_clickhouse_node.replicationPort }}</interserver_https_port>
     <interserver_http_host>{{ cloudfall_clickhouse_node.address }}</interserver_http_host>
+</clickhouse>
+{% elif cloudfall_clickhouse_reachable | bool %}
+     Clients on loopback in plain text: the native port and HTTP. With
+     clientAccess, the same two over TLS alone on the server's IPv4, which
+     the firewall opens to allowedSources only. -->
+<clickhouse>
+    <listen_host>127.0.0.1</listen_host>
+    <tcp_port>{{ cloudfall_clickhouse_service.bind.port }}</tcp_port>
+    <http_port>{{ cloudfall_clickhouse_http_port }}</http_port>
+    <protocols>
+        <native_tls>
+            <type>tls</type>
+            <impl>tcp</impl>
+            <host>{{ cloudfall_clickhouse_access.address }}</host>
+            <port>{{ cloudfall_clickhouse_access.nativePort }}</port>
+        </native_tls>
+        <https>
+            <type>tls</type>
+            <impl>http</impl>
+            <host>{{ cloudfall_clickhouse_access.address }}</host>
+            <port>{{ cloudfall_clickhouse_access.httpsPort }}</port>
+        </https>
+    </protocols>
 </clickhouse>
 {% else %}
      Clients on loopback only, in plain text: the native port and HTTP. -->

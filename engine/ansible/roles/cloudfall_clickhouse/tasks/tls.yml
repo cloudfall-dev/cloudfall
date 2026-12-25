@@ -1,12 +1,14 @@
 ---
 # The server's one certificate from the project CA (S-022): the replicas,
-# Keeper's clients and the voters meet over TLS with it, and the side that
-# connects verifies the other's against the project CA. The server made its
-# key and never let it leave; the services converge had the project CA sign
-# its certificate, and stages it with the CA only when it is missing or due.
+# Keeper's clients and the voters of a pair meet over TLS with it, and the
+# clients of clientAccess verify a replica's on 9440 and 8443 (S-022-20); the
+# side that connects verifies the other's against the project CA. The server
+# made its key and never let it leave; the services converge had the project
+# CA sign its certificate, and stages it with the CA only when it is missing
+# or due.
 - name: Create the directory of the server's certificate
   ansible.builtin.file:
-    path: "{{ cloudfall_clickhouse_node.certificatePath | dirname }}"
+    path: "{{ cloudfall_clickhouse_certificate.certificatePath | dirname }}"
     state: directory
     owner: root
     group: root
@@ -30,9 +32,9 @@
     follow: true
     get_checksum: false
   loop:
-    - "{{ cloudfall_clickhouse_node.certificatePath }}"
-    - "{{ cloudfall_clickhouse_node.keyPath }}"
-    - "{{ cloudfall_clickhouse_node.caPath }}"
+    - "{{ cloudfall_clickhouse_certificate.certificatePath }}"
+    - "{{ cloudfall_clickhouse_certificate.keyPath }}"
+    - "{{ cloudfall_clickhouse_certificate.caPath }}"
   register: cloudfall_clickhouse_tls_files
 
 - name: Require the server certificate before it serves TLS
@@ -42,11 +44,12 @@
       - item.stat.isreg
     fail_msg: >-
       {{ item.item }} is missing on {{ cloudfall_server_id }}: ClickHouse
-      service {{ cloudfall_clickhouse_service.id }} meets its other servers
-      over TLS with the server's certificate from the project CA
-      (requirement clickhouse). Converge the service through cloudfall,
-      which has the server make its key and the project CA sign its
-      certificate; this converge stops here, before any setting names the file
+      service {{ cloudfall_clickhouse_service.id }} serves TLS with the
+      server's certificate from the project CA (requirement clickhouse), to
+      its other servers or the clients of clientAccess. Converge the service
+      through cloudfall, which has the server make its key and the project CA
+      sign its certificate; this converge stops here, before any setting
+      names the file
   loop: "{{ cloudfall_clickhouse_tls_files.results }}"
   loop_control:
     label: "{{ item.item }}"
@@ -56,7 +59,7 @@
 # ClickHouse and Keeper run as clickhouse, and nobody else reads the key
 - name: Let the server alone read its key
   ansible.builtin.file:
-    path: "{{ cloudfall_clickhouse_node.keyPath }}"
+    path: "{{ cloudfall_clickhouse_certificate.keyPath }}"
     state: file
     owner: clickhouse
     group: clickhouse
@@ -71,6 +74,6 @@
     group: root
     mode: "0644"
   loop:
-    - "{{ cloudfall_clickhouse_node.certificatePath }}"
-    - "{{ cloudfall_clickhouse_node.caPath }}"
+    - "{{ cloudfall_clickhouse_certificate.certificatePath }}"
+    - "{{ cloudfall_clickhouse_certificate.caPath }}"
   when: not ansible_check_mode
