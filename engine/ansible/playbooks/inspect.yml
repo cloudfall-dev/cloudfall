@@ -78,3 +78,16 @@
           | selectattr('server', 'equalto', cloudfall_server_id)
           | list
         }}
+      # A ClickHouse pair is read from each of its replicas, so one reports
+      # the other, and Keeper, while either is down (S-022-11, S-022-12). Only a
+      # pair has an entry in cloudfall_clickhouse_cluster
+      cloudfall_inspect_clickhouse_pairs: >-
+        {{
+          cloudfall_services | default([])
+          | selectattr('serviceKind', 'equalto', 'clickhouse')
+          | selectattr('clickhouse.replicas', 'contains', cloudfall_server_id)
+          | selectattr('id', 'in', cloudfall_clickhouse_cluster | default({}) | list)
+          | list
+        }}
+      cloudfall_inspect_clickhouse_cluster: >-
+        {{ cloudfall_clickhouse_cluster | default({}) }}

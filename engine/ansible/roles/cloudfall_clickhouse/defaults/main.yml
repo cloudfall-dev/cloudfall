@@ -53,16 +53,17 @@ cloudfall_clickhouse_recovery_file: 97-cloudfall-keeper-recovery.xml
 # with Keeper's own client from the server's package: system.zookeeper never
 # lists the node. A pair's Keeper answers over TLS on the home's IPv4; that of
 # a service of one replica, which has not grown yet, on loopback.
+cloudfall_clickhouse_ensemble_address: >-
+  {{
+    cloudfall_clickhouse_node.voters
+    | selectattr('server', 'equalto', cloudfall_clickhouse_service.server)
+    | map(attribute='address') | first
+  }}
 cloudfall_clickhouse_ensemble_command:
   - /usr/bin/clickhouse
   - keeper-client
   - --host
-  - >-
-    {{
-      cloudfall_clickhouse_node.voters
-      | selectattr('server', 'equalto', cloudfall_clickhouse_service.server)
-      | map(attribute='address') | first
-    }}
+  - "{{ cloudfall_clickhouse_ensemble_address }}"
   - --port
   - "{{ cloudfall_clickhouse_node.keeperPort | string }}"
   - --secure
@@ -89,6 +90,20 @@ cloudfall_clickhouse_ensemble_voter: >-
     cloudfall_clickhouse_ensemble_voters
     | selectattr('server', 'equalto', cloudfall_server_id) | first
   }}
+# Where the role reports a converge it refused while Keeper has no quorum, a
+# controller directory the services converge reads ('' reports nothing): the
+# refusal turns into PRECONDITION (S-022-11).
+cloudfall_clickhouse_report_directory: ""
+cloudfall_clickhouse_no_quorum_code: service_clickhouse_keeper_no_quorum
+cloudfall_clickhouse_no_quorum_message: >-
+  ClickHouse service {{ cloudfall_clickhouse_service.id }} has no Keeper
+  quorum: no voter answers a read, so every replicated table is read-only and
+  reads still work. Nothing of the service on {{ cloudfall_server_id }} changed
+  and no replica was restarted; start the stopped voters of
+  {{ cloudfall_clickhouse_service.clickhouse.keeper.servers | join(', ') }},
+  and inserts work again with no converge. The home
+  {{ cloudfall_clickhouse_service.server }} answered:
+  {{ cloudfall_clickhouse_ensemble_read.stderr | default('') | trim | truncate(300) }}
 # A new voter joins within this, or the converge stops; a later converge
 # resumes it.
 cloudfall_clickhouse_join_retries: 60
