@@ -15,6 +15,7 @@ unverified on two live hosts.
 
 from __future__ import annotations
 
+import copy
 import errno
 import importlib.util
 import json
@@ -51,6 +52,7 @@ from mariadb_project import (
     replica_service,
     write_project,
 )
+from moved_tree import copy_moved, moved
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -197,6 +199,27 @@ class Pair:
         self.declarations = 0
         self.inventory: PlatformInventory | None = None
         self.sources: tuple[MariadbSourceLogin, ...] = ()
+        self.seed: Run | None = None
+
+    def copy_to(self, tmp_path: Path) -> Pair:
+        """Return this pair as it is now, moved to ``tmp_path`` (``copy_moved``)."""
+        source = self.tmp_path
+        copy_moved(source, tmp_path)
+        pair = copy.copy(self)
+        pair.tmp_path = tmp_path
+        pair.network = moved(self.network, source, tmp_path)
+        pair.ca = moved(self.ca, source, tmp_path)
+        pair.tasks = moved(self.tasks, source, tmp_path)
+        pair.hosts = {
+            host: {name: moved(path, source, tmp_path) for name, path in paths.items()}
+            for host, paths in self.hosts.items()
+        }
+        if self.declarations:
+            project = tmp_path / f"project-{self.declarations}"
+            pair.inventory = PlatformInventory.from_state(
+                validate_config(project, SCHEMAS)
+            )
+        return pair
 
     def declare(
         self, *services: dict[str, object], files: dict[str, str] | None = None
@@ -487,18 +510,55 @@ def _primary_with_data(pair: Pair) -> None:
     )
 
 
-def _declared_pair(tmp_path: Path, *, read_only_enum: bool = False) -> Pair:
+def _declared_pair(
+    tmp_path: Path, *, locked_flag: str = "true", read_only_enum: bool = False
+) -> Pair:
     """Return h1 holding data, declared primary, and an empty h2, its replica."""
-    pair = Pair(tmp_path, read_only_enum=read_only_enum)
+    pair = Pair(tmp_path, locked_flag, read_only_enum=read_only_enum)
     _primary_with_data(pair)
     pair.declare(_primary(), replica_service())
     return pair
 
 
+class Seeds:
+    """The declared pair's first converge, run once and copied into each test.
+
+    The seed is the same for every test that starts from it: one converge of
+    each kind of server, per module and per xdist worker, rather than one per
+    test. A test gets a copy in its own ``tmp_path``, never the seeded pair.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        """Keep the seeded pairs in ``directory``, one folder each."""
+        self.directory = directory
+        self.pairs: dict[tuple[str, bool], Pair] = {}
+
+    def copy(
+        self, tmp_path: Path, *, locked_flag: str = "true", read_only_enum: bool = False
+    ) -> Pair:
+        """Return the declared pair, h2 seeded from h1, copied to ``tmp_path``."""
+        key = (locked_flag, read_only_enum)
+        if key not in self.pairs:
+            directory = self.directory / f"seed-{len(self.pairs)}"
+            directory.mkdir()
+            seeded = _declared_pair(
+                directory, locked_flag=locked_flag, read_only_enum=read_only_enum
+            )
+            _seeded(seeded)
+            self.pairs[key] = seeded
+        return self.pairs[key].copy_to(tmp_path)
+
+
+@pytest.fixture(scope="module")
+def seeds(tmp_path_factory: pytest.TempPathFactory) -> Seeds:
+    """Return the module's seeded pairs, built on first use."""
+    return Seeds(tmp_path_factory.mktemp("seeds"))
+
+
 @pytest.fixture
-def pair(tmp_path: Path) -> Pair:
-    """Return h1 holding data, declared primary, and an empty h2, its replica."""
-    return _declared_pair(tmp_path)
+def pair(seeds: Seeds, tmp_path: Path) -> Pair:
+    """Return h1 holding data, declared primary, and h2, its replica, seeded."""
+    return seeds.copy(tmp_path)
 
 
 # How a server reports read_only in the role's state query: 1 on the older
@@ -513,9 +573,11 @@ SERIES = pytest.mark.parametrize(
 
 
 def _seeded(pair: Pair) -> Run:
-    first = pair.converge()
-    assert first.outcomes["mariadb-replica"].outcome == "seed"
-    return first
+    """Return the first converge, which seeded h2: run now, unless a copy holds it."""
+    if pair.seed is None:
+        pair.seed = pair.converge()
+    assert pair.seed.outcomes["mariadb-replica"].outcome == "seed"
+    return pair.seed
 
 
 def _assert_follows(pair: Pair, host: str, primary: str) -> None:
@@ -662,10 +724,11 @@ def test_s019_12_the_managed_files_hold_the_binary_log_and_read_only() -> None:
 # proves: S-019-13
 @SERIES
 def test_s019_13_a_second_converge_changes_nothing_and_does_not_seed_again(
+    seeds: Seeds,
     tmp_path: Path,
     read_only_enum: bool,  # noqa: FBT001 - the parametrized series
 ) -> None:
-    pair = _declared_pair(tmp_path, read_only_enum=read_only_enum)
+    pair = seeds.copy(tmp_path, read_only_enum=read_only_enum)
     _seeded(pair)
     before = pair.state("h2")
 
@@ -691,21 +754,12 @@ LOCKED_FLAGS = pytest.mark.parametrize(
 )
 
 
-def _locked_pair(tmp_path: Path, locked_flag: str) -> Pair:
-    """Return the fixture's pair, seeded, whose servers read the flag so."""
-    pair = Pair(tmp_path, locked_flag)
-    _primary_with_data(pair)
-    pair.declare(_primary(), replica_service())
-    _seeded(pair)
-    return pair
-
-
 # proves: S-019-13
 @LOCKED_FLAGS
 def test_s019_13_a_replicas_locked_replication_account_is_unlocked(
-    tmp_path: Path, locked_flag: str
+    seeds: Seeds, tmp_path: Path, locked_flag: str
 ) -> None:
-    pair = _locked_pair(tmp_path, locked_flag)
+    pair = seeds.copy(tmp_path, locked_flag=locked_flag)
     # Its account was locked while h2 was no replica of h1 (it was the
     # primary, say): its link is refused the login
     account = f"cloudfall_repl@{ADDRESSES['h2']}"
@@ -724,9 +778,9 @@ def test_s019_13_a_replicas_locked_replication_account_is_unlocked(
 # proves: S-019-13
 @LOCKED_FLAGS
 def test_s019_13_the_account_of_a_server_that_left_the_pair_is_locked_once(
-    tmp_path: Path, locked_flag: str
+    seeds: Seeds, tmp_path: Path, locked_flag: str
 ) -> None:
-    pair = _locked_pair(tmp_path, locked_flag)
+    pair = seeds.copy(tmp_path, locked_flag=locked_flag)
     # A former replica, no server of the pair now, kept its account
     gone = "cloudfall_repl@198.51.100.9"
     users = pair.state("h1")["users"]
@@ -1062,11 +1116,12 @@ def test_s019_14_an_undeclared_source_is_probed_from_the_replicas_server(
 @SERIES
 @pytest.mark.parametrize("order", ["inventory", "reverse_inventory"])
 def test_s019_15_a_role_swap_ends_within_two_converges_with_no_row_lost(
+    seeds: Seeds,
     tmp_path: Path,
     order: str,
     read_only_enum: bool,  # noqa: FBT001 - the parametrized series
 ) -> None:
-    pair = _declared_pair(tmp_path, read_only_enum=read_only_enum)
+    pair = seeds.copy(tmp_path, read_only_enum=read_only_enum)
     _seeded(pair)
     assert pair.write("h1", "billing", "invoices", 4)
     rows = pair.state("h1")["databases"]
