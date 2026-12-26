@@ -235,7 +235,11 @@ def logging_deploy_command(
             str(error),
             context={
                 "code": "INPUT_REQUIRED",
-                "missing": [str(item["name"]) for item in error.missing],
+                "missing": [item.name for item in error.inputs],
+                "inputs": [
+                    {"name": item.name, "command": item.command}
+                    for item in error.inputs
+                ],
             },
             suggestion=(
                 "a person runs `cloudfall secrets input <name> --owner <owner>` "

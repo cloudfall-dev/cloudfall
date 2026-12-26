@@ -169,7 +169,9 @@ certificates; S-011-3, S-011-8 and S-011-10 rest on unit tests. Landed, slice by
   S-011-2 and S-011-9
 - `cloudfall logging deploy`: without `--yes` the plan, with each requirement's state; with
   `--yes` it generates the missing generated secrets, stops with exit 4 and
-  `error.context.code` `INPUT_REQUIRED` while an input secret is missing (S-011-3), then runs
+  `error.context.code` `INPUT_REQUIRED` while an input secret is missing (S-011-3), with
+  `error.context.inputs` giving each missing name beside the `cloudfall secrets input <name>
+  --owner <owner>` call that supplies it (cloudfall-dev/cloudfall#786), then runs
   `logging.yml` with each stored value staged in a `0600` file on the controller; the backend
   role copies it to its host path and keeps a file already there (S-011-10 for secrets). The
   role's delivery tasks ran for real on the controller; the full stack has not run against a

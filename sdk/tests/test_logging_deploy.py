@@ -304,6 +304,49 @@ def test_a_missing_channel_token_refuses_before_any_secret_is_generated(
     assert not (tmp_path / "record.json").exists()
 
 
+def test_s011_3_off_a_terminal_the_refusal_names_each_input_and_its_command(
+    tmp_path: Path,
+) -> None:
+    project, environment = _project(tmp_path)
+    _add_channel_receiver(project)
+    expected = [
+        {
+            "name": "smtp-password-operations-email",
+            "command": (
+                "cloudfall secrets input smtp-password-operations-email "
+                "--owner operations"
+            ),
+        },
+        {
+            "name": "telegram-bot-token of operations",
+            "command": "cloudfall secrets input telegram-bot-token --owner operations",
+        },
+    ]
+
+    code, envelope = _cloudfall(project, environment, "logging", "deploy", "--yes")
+
+    assert code == 4
+    error = envelope["error"]
+    assert isinstance(error, dict)
+    assert error["context"]["code"] == "INPUT_REQUIRED"
+    assert error["context"]["missing"] == [item["name"] for item in expected]
+    assert error["context"]["inputs"] == expected
+    # Each command is the CLI's own spelling: run as named, it supplies the input
+    for item in expected:
+        program, *argv = item["command"].split()
+        assert program == "cloudfall"
+        code, _ = _cloudfall(
+            project,
+            environment,
+            *argv,
+            "--value-from-env",
+            "CLOUDFALL_TEST_SMTP",
+        )
+        assert code == 0
+    code, envelope = _cloudfall(project, environment, "logging", "deploy")
+    assert _data(envelope)["missing"] == []
+
+
 def test_the_deploy_generates_stages_and_removes_each_secret(
     tmp_path: Path,
 ) -> None:
