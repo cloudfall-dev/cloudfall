@@ -251,6 +251,13 @@ cloudfall_clickhouse_service_versions: >-
     and cloudfall_clickhouse_service_packages.results is defined
     else {}
   }}
+# The servers that had a package when the home read them, which the change
+# moves; a server with none installs the declared version on its own turn.
+cloudfall_clickhouse_version_servers: >-
+  {{
+    cloudfall_clickhouse_service_versions | dict2items
+    | selectattr('value') | map(attribute='key') | list
+  }}
 # Why the declared version can't replace one a server of the service has
 # installed (a downgrade, a skipped series); empty when it can.
 cloudfall_clickhouse_version_refused: >-

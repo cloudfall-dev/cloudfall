@@ -460,6 +460,9 @@ def test_s022_13_every_server_reports_the_new_version(
             "cloudfall_clickhouse_voter_versions": {
                 "results": [{"item": "h3", **_installed(voter)}]
             },
+            "cloudfall_clickhouse_service_packages": _packages(
+                dict.fromkeys(SERVERS, OLD)
+            ),
         },
     )
     assert (done.returncode == 0) is ok, done.stdout + done.stderr
@@ -500,6 +503,9 @@ def test_s022_13_the_role_reads_each_replicas_version_from_the_stand_in(
             "cloudfall_clickhouse_voter_versions": {
                 "results": [{"item": "h3", **_installed(NEW)}]
             },
+            "cloudfall_clickhouse_service_packages": _packages(
+                dict.fromkeys(SERVERS, OLD)
+            ),
         },
     )
 
@@ -507,6 +513,39 @@ def test_s022_13_the_role_reads_each_replicas_version_from_the_stand_in(
     queried = [json.loads(line) for line in log.read_text("utf-8").splitlines() if line]
     # The turn's answer, then one read for each of the two replicas
     assert [call[-1] for call in queried] == ["SELECT version()"] * (3 if ok else 2)
+
+
+# proves: S-022-13
+@requires_ansible
+def test_s022_13_a_server_with_no_package_yet_is_not_read_after_the_change(
+    tmp_path: Path,
+) -> None:
+    """A pair grown in the same converge: h2 and h3 install on their own turn."""
+    client, _, log = write_client(tmp_path / "replica", fresh_state(NEW))
+    config = tmp_path / "replica" / "cloudfall-client.xml"
+    config.write_text("<config/>\n", encoding="utf-8")
+    version = _plain("version.yml")
+    tasks = [
+        _task("Read the version every replica reports", version),
+        _task("Read the Keeper package of the third voter", version),
+        _task("Require the declared version on every server", version),
+    ]
+
+    done = _play(
+        tmp_path / "play",
+        tasks,
+        {
+            "cloudfall_clickhouse_client": str(client),
+            "cloudfall_clickhouse_client_config_path": str(config),
+            "cloudfall_clickhouse_service_packages": _packages(
+                {"h3": "", "h2": "", "h1": OLD}
+            ),
+        },
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    queried = [json.loads(line) for line in log.read_text("utf-8").splitlines() if line]
+    assert [call[-1] for call in queried] == ["SELECT version()"]
 
 
 # proves: S-022-13

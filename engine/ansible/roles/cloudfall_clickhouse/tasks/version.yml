@@ -20,7 +20,11 @@
       - --query
       - SELECT version()
   delegate_to: "{{ item }}"
-  loop: "{{ cloudfall_clickhouse_service.clickhouse.replicas }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_service.clickhouse.replicas
+      | select('in', cloudfall_clickhouse_version_servers) | list
+    }}
   register: cloudfall_clickhouse_replica_versions
   changed_when: false
   when: not ansible_check_mode
@@ -37,14 +41,15 @@
   loop: >-
     {{
       cloudfall_clickhouse_service.clickhouse.keeper.servers
-      | reject('in', cloudfall_clickhouse_service.clickhouse.replicas) | list
+      | reject('in', cloudfall_clickhouse_service.clickhouse.replicas)
+      | select('in', cloudfall_clickhouse_version_servers) | list
     }}
   register: cloudfall_clickhouse_voter_versions
   changed_when: false
   when: not ansible_check_mode
 
-# Every server of the service reports the new version (S-022-13): each
-# replica's server, and the third voter's installed Keeper
+# Every server of the service the change moved reports the new version
+# (S-022-13): each replica's server, and the third voter's installed Keeper
 - name: Require the declared version on every server
   ansible.builtin.assert:
     that:
@@ -53,7 +58,7 @@
         == [cloudfall_clickhouse_service.clickhouse.version]
       - >-
         cloudfall_clickhouse_reported.keys() | list | sort
-        == cloudfall_clickhouse_version_order | sort
+        == cloudfall_clickhouse_version_servers | sort
     fail_msg: >-
       ClickHouse service {{ cloudfall_clickhouse_service.id }} declares
       {{ cloudfall_clickhouse_service.clickhouse.version }}, and its servers
