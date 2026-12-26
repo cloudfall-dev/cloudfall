@@ -125,19 +125,37 @@
   changed_when: false
   check_mode: false
 
-# A change of version is rolling and comes with a later release (#576)
+# A change of version is rolling, from the service's home (version.yml), and
+# never goes back to an older version nor skips a series (S-022-14)
 - name: Refuse a version other than the installed one
   ansible.builtin.assert:
     that:
       - >-
         cloudfall_clickhouse_installed_version
         in ['', cloudfall_clickhouse_package_version]
+        or cloudfall_clickhouse_version_previewed | bool
+        or (
+          cloudfall_clickhouse_home | bool
+          and [cloudfall_clickhouse_installed_version]
+            | cloudfall_clickhouse_version_refusal(
+                cloudfall_clickhouse_service.clickhouse.version,
+                cloudfall_clickhouse_supported_series)
+            | length == 0
+        )
     fail_msg: >-
       {{ cloudfall_server_id }} runs ClickHouse
       {{ cloudfall_clickhouse_installed_version }}, and service
       {{ cloudfall_clickhouse_service.id }} declares
-      {{ cloudfall_clickhouse_service.clickhouse.version }}: this release
-      changes no installed version. Nothing changed
+      {{ cloudfall_clickhouse_service.clickhouse.version }}:
+      {{
+        [cloudfall_clickhouse_installed_version]
+        | cloudfall_clickhouse_version_refusal(
+            cloudfall_clickhouse_service.clickhouse.version,
+            cloudfall_clickhouse_supported_series)
+        or 'the version of every server changes from the home of the service, '
+           ~ cloudfall_clickhouse_service.server
+           ~ ', one server at a time; converge it with this server'
+      }}. Nothing changed
 
 # The third voter holds no table data, and clickhouse-keeper conflicts with
 # clickhouse-server (S-022, Keeper)
@@ -175,6 +193,82 @@
   ansible.builtin.include_tasks: ensemble_read.yml
   when: cloudfall_clickhouse_pair | bool
 
+# The home, which converges first, reads the package of every server of the
+# service before any host changes: a change one of them can't make stops the
+# run here, on every server (S-022-14). A server the read can't reach stops
+# only a change of version; a converge without one goes on.
+- name: Read the installed ClickHouse package of every server of the service
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - --showformat
+      - "${db:Status-Status}|${Version}"
+      - --show
+      - >-
+        {{
+          'clickhouse-server'
+          if item in cloudfall_clickhouse_service.clickhouse.replicas
+          else 'clickhouse-keeper'
+        }}
+  delegate_to: "{{ item }}"
+  loop: "{{ cloudfall_clickhouse_version_order }}"
+  register: cloudfall_clickhouse_service_packages
+  ignore_unreachable: true
+  # rc 1: dpkg knows no such package
+  failed_when: >-
+    not (cloudfall_clickhouse_service_packages.unreachable | default(false))
+    and cloudfall_clickhouse_service_packages.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+  when: cloudfall_clickhouse_home | bool
+
+# And the build each of them runs: a turn that installed a server's package
+# and stopped before its restart left it on the old build, so the change is
+# due until it runs the declared one (S-022-13). A replica that does not
+# answer, or a stopped Keeper, runs none; its own converge starts it.
+- name: Read the build every server of the service runs
+  ansible.builtin.command:
+    argv: >-
+      {{
+        [cloudfall_clickhouse_client, '--config-file',
+         cloudfall_clickhouse_client_config_path, '--query', 'SELECT version()']
+        if item in cloudfall_clickhouse_service.clickhouse.replicas
+        else cloudfall_clickhouse_keeper_running_command
+      }}
+  delegate_to: "{{ item }}"
+  loop: "{{ cloudfall_clickhouse_version_servers }}"
+  register: cloudfall_clickhouse_service_running
+  ignore_unreachable: true
+  # A replica's server that does not answer runs nothing the change waits on
+  failed_when: >-
+    not (cloudfall_clickhouse_service_running.unreachable | default(false))
+    and item not in cloudfall_clickhouse_service.clickhouse.replicas
+    and cloudfall_clickhouse_service_running.rc != 0
+  changed_when: false
+  check_mode: false
+  when: cloudfall_clickhouse_home | bool
+
+- name: Refuse a version change a server of the service can't make
+  ansible.builtin.assert:
+    that:
+      - cloudfall_clickhouse_version_refused | length == 0
+      - >-
+        not cloudfall_clickhouse_version_change | bool
+        or cloudfall_clickhouse_service_versions
+        | cloudfall_clickhouse_unreached | length == 0
+    fail_msg: >-
+      ClickHouse service {{ cloudfall_clickhouse_service.id }} declares
+      {{ cloudfall_clickhouse_service.clickhouse.version }}, and its servers
+      have installed {{ cloudfall_clickhouse_service_versions | to_json }}:
+      {{
+        cloudfall_clickhouse_version_refused
+        or 'a version change reaches every server of the service, and '
+           ~ (cloudfall_clickhouse_service_versions
+              | cloudfall_clickhouse_unreached | join(', '))
+           ~ ' could not be read'
+      }}. Nothing changed
+  when: cloudfall_clickhouse_home | bool
+
 - name: Converge the third voter's Keeper
   ansible.builtin.include_tasks: keeper.yml
   when: not cloudfall_clickhouse_replica | bool
@@ -195,6 +289,12 @@
 - name: Install ClickHouse's repository
   ansible.builtin.import_tasks: package.yml
 
+# One server at a time, the home last (S-022-13); nothing to change runs
+# nothing, so a service at its declared version converges as before
+- name: Change the ClickHouse version of every server one at a time
+  ansible.builtin.include_tasks: version.yml
+  when: cloudfall_clickhouse_version_change | bool
+
 # Mounted before the packages make their first files there
 - name: Prepare the data volume
   ansible.builtin.import_tasks: storage.yml
@@ -212,6 +312,15 @@
     # once, with the managed settings in place
     policy_rc_d: 101
   notify: Restart ClickHouse
+  # A dry run of a version change previewed it in version.yml, for the home
+  # and every other server; the packages are still held at the version they
+  # replace
+  when: >-
+    not (
+      ansible_check_mode
+      and (cloudfall_clickhouse_version_change | bool
+           or cloudfall_clickhouse_version_previewed | bool)
+    )
 
 - name: Hold the ClickHouse packages
   ansible.builtin.dpkg_selections:

@@ -1,0 +1,197 @@
+---
+# One server's turn in a rolling change of version (S-022, Supported
+# versions), run from the service's home and delegated to the server. A
+# server that already has the declared package and runs it, or has none yet,
+# is left alone: it installs the declared version on its own turn of
+# services.yml.
+# The third voter changes its Keeper package alone; a replica its server.
+- name: Read the ClickHouse package of {{ cloudfall_clickhouse_version_server }}
+  ansible.builtin.command:
+    argv:
+      - dpkg-query
+      - --showformat
+      - "${db:Status-Status}|${Version}"
+      - --show
+      - "{{ cloudfall_clickhouse_step_package }}"
+  register: cloudfall_clickhouse_step_installed
+  failed_when: cloudfall_clickhouse_step_installed.rc not in [0, 1]
+  changed_when: false
+  check_mode: false
+  delegate_to: "{{ cloudfall_clickhouse_version_server }}"
+  vars:
+    cloudfall_clickhouse_step_package: >-
+      {{
+        'clickhouse-server'
+        if cloudfall_clickhouse_version_server
+        in cloudfall_clickhouse_service.clickhouse.replicas
+        else 'clickhouse-keeper'
+      }}
+
+- name: Change the version of {{ cloudfall_clickhouse_version_server }}
+  delegate_to: "{{ cloudfall_clickhouse_version_server }}"
+  vars:
+    cloudfall_clickhouse_step_version: >-
+      {{
+        cloudfall_clickhouse_step_installed.stdout.split('|')[1]
+        if cloudfall_clickhouse_step_installed.rc == 0
+        and cloudfall_clickhouse_step_installed.stdout.startswith('installed|')
+        else ''
+      }}
+    cloudfall_clickhouse_step_replica: >-
+      {{
+        cloudfall_clickhouse_version_server
+        in cloudfall_clickhouse_service.clickhouse.replicas
+      }}
+    cloudfall_clickhouse_step_packages: >-
+      {{
+        cloudfall_clickhouse_packages
+        if cloudfall_clickhouse_step_replica | bool
+        else cloudfall_clickhouse_keeper_packages
+      }}
+    cloudfall_clickhouse_step_unit: >-
+      {{
+        'clickhouse-server.service'
+        if cloudfall_clickhouse_step_replica | bool
+        else cloudfall_clickhouse_keeper_unit
+      }}
+    # The replicas that run a server, which the gates read: one with no
+    # package yet installs on its own turn, after this change
+    cloudfall_clickhouse_step_running: >-
+      {{
+        cloudfall_clickhouse_service.clickhouse.replicas
+        | select('in', cloudfall_clickhouse_version_servers) | list
+      }}
+    # The replicas that answer clients while this server restarts
+    cloudfall_clickhouse_step_others: >-
+      {{
+        cloudfall_clickhouse_step_running
+        | reject('equalto', cloudfall_clickhouse_version_server) | list
+      }}
+    cloudfall_clickhouse_step_has_tables: >-
+      {{ cloudfall_clickhouse_service.clickhouse.databases | length > 0 }}
+  # A server whose earlier turn installed the declared package and stopped
+  # before the restart still runs the old build: its turn runs again
+  when:
+    - cloudfall_clickhouse_step_version | length > 0
+    - >-
+      cloudfall_clickhouse_step_version != cloudfall_clickhouse_package_version
+      or cloudfall_clickhouse_version_server in cloudfall_clickhouse_version_behind
+  block:
+    # The replica that takes the writes while this server restarts is
+    # healthy first: not read-only, nothing old in its queue, not behind
+    - name: Wait until the other replica is healthy before the server stops
+      ansible.builtin.command:
+        argv:
+          - "{{ cloudfall_clickhouse_client }}"
+          - --config-file
+          - "{{ cloudfall_clickhouse_client_config_path }}"
+          - --query
+          - "{{ cloudfall_clickhouse_unhealthy_query }}"
+      delegate_to: "{{ item }}"
+      loop: "{{ cloudfall_clickhouse_step_others }}"
+      register: cloudfall_clickhouse_before
+      changed_when: false
+      retries: "{{ cloudfall_clickhouse_healthy_retries }}"
+      delay: "{{ cloudfall_clickhouse_healthy_delay }}"
+      until: >-
+        cloudfall_clickhouse_before.rc == 0
+        and cloudfall_clickhouse_before.stdout | trim == ''
+      when:
+        - cloudfall_clickhouse_step_has_tables | bool
+        - not ansible_check_mode
+
+    # The packages are held so an unattended upgrade never restarts a
+    # server; the change releases the hold and holds the new version again,
+    # and holds the packages it found when the install fails. A turn that
+    # only restarts a server on the declared package leaves the packages alone
+    - name: Install the declared packages under a released hold
+      when: cloudfall_clickhouse_step_version != cloudfall_clickhouse_package_version
+      block:
+        - name: Release the hold of the ClickHouse packages
+          ansible.builtin.dpkg_selections:
+            name: "{{ item }}"
+            selection: install
+          loop: "{{ cloudfall_clickhouse_step_packages }}"
+
+        - name: Install the declared ClickHouse packages
+          ansible.builtin.apt:
+            name: >-
+              {{
+                cloudfall_clickhouse_step_packages
+                | map('regex_replace', '$', '=' ~ cloudfall_clickhouse_package_version)
+                | list
+              }}
+            state: present
+            update_cache: true
+            # A dry run, which releases no hold, previews it too
+            allow_change_held_packages: true
+            # The restart below is the only one
+            policy_rc_d: 101
+      always:
+        - name: Hold the ClickHouse packages again
+          ansible.builtin.dpkg_selections:
+            name: "{{ item }}"
+            selection: hold
+          loop: "{{ cloudfall_clickhouse_step_packages }}"
+
+    - name: Restart the server with the declared version
+      ansible.builtin.systemd_service:
+        name: "{{ cloudfall_clickhouse_step_unit }}"
+        state: restarted
+
+    - name: Wait until the replica answers with the declared version
+      ansible.builtin.command:
+        argv:
+          - "{{ cloudfall_clickhouse_client }}"
+          - --config-file
+          - "{{ cloudfall_clickhouse_client_config_path }}"
+          - --query
+          - SELECT version()
+      register: cloudfall_clickhouse_step_answer
+      changed_when: false
+      retries: 24
+      delay: 5
+      until: >-
+        cloudfall_clickhouse_step_answer.rc == 0
+        and cloudfall_clickhouse_step_answer.stdout | trim
+        == cloudfall_clickhouse_service.clickhouse.version
+      when:
+        - cloudfall_clickhouse_step_replica | bool
+        - not ansible_check_mode
+
+    # The third voter answers no client of ClickHouse: its Keeper listening
+    # again on its client port is what tells it runs
+    - name: Wait until the third voter's Keeper listens again
+      ansible.builtin.wait_for:
+        host: "{{ cloudfall_clickhouse_node.voters
+                  | selectattr('server', 'equalto', cloudfall_clickhouse_version_server)
+                  | map(attribute='address') | first }}"
+        port: "{{ cloudfall_clickhouse_node.keeperPort }}"
+        timeout: 120
+      when:
+        - not cloudfall_clickhouse_step_replica | bool
+        - not ansible_check_mode
+
+    # The next server stops only once every replica, this one included, is
+    # healthy again: the other replica is checked before and after each
+    # restart
+    - name: Wait until every replica is healthy before the next server
+      ansible.builtin.command:
+        argv:
+          - "{{ cloudfall_clickhouse_client }}"
+          - --config-file
+          - "{{ cloudfall_clickhouse_client_config_path }}"
+          - --query
+          - "{{ cloudfall_clickhouse_unhealthy_query }}"
+      delegate_to: "{{ item }}"
+      loop: "{{ cloudfall_clickhouse_step_running }}"
+      register: cloudfall_clickhouse_after
+      changed_when: false
+      retries: "{{ cloudfall_clickhouse_healthy_retries }}"
+      delay: "{{ cloudfall_clickhouse_healthy_delay }}"
+      until: >-
+        cloudfall_clickhouse_after.rc == 0
+        and cloudfall_clickhouse_after.stdout | trim == ''
+      when:
+        - cloudfall_clickhouse_step_has_tables | bool
+        - not ansible_check_mode

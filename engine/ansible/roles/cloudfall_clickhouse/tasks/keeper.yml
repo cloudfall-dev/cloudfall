@@ -24,6 +24,9 @@
     # with the managed settings in place
     policy_rc_d: 101
   notify: Restart ClickHouse Keeper
+  # A dry run of a version change previewed the third voter's turn from the
+  # home; its package is still held at the version it replaces
+  when: not (ansible_check_mode and cloudfall_clickhouse_version_previewed | bool)
 
 - name: Hold the ClickHouse Keeper package
   ansible.builtin.dpkg_selections:

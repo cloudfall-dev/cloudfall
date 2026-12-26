@@ -39,6 +39,18 @@ cloudfall_clickhouse_keeper_packages:
 cloudfall_clickhouse_keeper_data_path: /var/lib/clickhouse-keeper
 cloudfall_clickhouse_keeper_config_directory: /etc/clickhouse-keeper/keeper_config.d
 cloudfall_clickhouse_keeper_unit: clickhouse-keeper.service
+# What the third voter's Keeper runs: the kernel's link to the executable its
+# unit's main process started from. It names the installed file until a
+# package install replaces that file, then ends in ' (deleted)'; nothing is
+# printed while Keeper is stopped.
+cloudfall_clickhouse_keeper_running_command:
+  - /bin/sh
+  - -c
+  - >-
+    pid="$(systemctl show --property MainPID --value "$1")" || exit 1;
+    if [ "$pid" -gt 0 ]; then exec readlink "/proc/$pid/exe"; fi
+  - cloudfall-keeper-running
+  - "{{ cloudfall_clickhouse_keeper_unit }}"
 # The settings only a pair has: TLS with the server's certificate.
 cloudfall_clickhouse_pair_config_files:
   - 96-cloudfall-tls.xml
@@ -144,7 +156,8 @@ cloudfall_clickhouse_allowed_listeners: >-
 cloudfall_clickhouse_series: >-
   {{ cloudfall_clickhouse_service.clickhouse.version.split('.')[:2] | join('.') }}
 # The LTS series Cloudfall installs, the same table as
-# cloudfall.clickhouse.SUPPORTED_SERIES (a test compares them).
+# cloudfall.clickhouse.SUPPORTED_SERIES (a test compares them); a version
+# change takes its next accepted series from here too.
 cloudfall_clickhouse_supported_series:
   - "26.3"
   - "26.8"
@@ -226,6 +239,95 @@ cloudfall_clickhouse_installed_version: >-
     if cloudfall_clickhouse_installed.rc == 0
     and cloudfall_clickhouse_installed.stdout.startswith('installed|')
     else ''
+  }}
+# A change of version is rolling (S-022, Supported versions), run from the
+# service's home, which services.yml converges first: one server at a time,
+# the voter that holds no data first, then the replica that is not the home,
+# then the home. One replica is its own only step.
+cloudfall_clickhouse_version_order: >-
+  {{
+    (cloudfall_clickhouse_service.clickhouse.keeper.servers
+     | reject('in', cloudfall_clickhouse_service.clickhouse.replicas) | list)
+    + (cloudfall_clickhouse_service.clickhouse.replicas
+       | reject('equalto', cloudfall_clickhouse_service.server) | list)
+    + [cloudfall_clickhouse_service.server]
+  }}
+# The installed version of each server of the service, by server id, as the
+# home read it before any host changed: '' for none, None for a server the
+# read could not reach. Only the home reads it.
+cloudfall_clickhouse_service_versions: >-
+  {{
+    cloudfall_clickhouse_service_packages.results
+    | cloudfall_clickhouse_installed_versions
+    if cloudfall_clickhouse_service_packages is defined
+    and cloudfall_clickhouse_service_packages.results is defined
+    else {}
+  }}
+# The servers that had a package when the home read them, which the change
+# moves; a server with none installs the declared version on its own turn.
+cloudfall_clickhouse_version_servers: >-
+  {{
+    cloudfall_clickhouse_service_versions | dict2items
+    | selectattr('value') | map(attribute='key') | list
+  }}
+# Why the declared version can't replace one a server of the service has
+# installed (a downgrade, a skipped series); empty when it can.
+cloudfall_clickhouse_version_refused: >-
+  {{
+    cloudfall_clickhouse_service_versions
+    | cloudfall_clickhouse_known_versions
+    | cloudfall_clickhouse_version_refusal(
+        cloudfall_clickhouse_service.clickhouse.version,
+        cloudfall_clickhouse_supported_series)
+  }}
+# The build each server with a package runs, as the home read it before any
+# host changed: a replica's server answers it, the third voter's Keeper runs
+# its installed package's build until a package install replaced the file it
+# started from. '' for a server that runs none; only the home reads it.
+cloudfall_clickhouse_running_builds: >-
+  {{
+    cloudfall_clickhouse_service_running.results
+    | cloudfall_clickhouse_running_builds(
+        cloudfall_clickhouse_service.clickhouse.replicas,
+        cloudfall_clickhouse_service_versions)
+    if cloudfall_clickhouse_service_running is defined
+    and cloudfall_clickhouse_service_running.results is defined
+    else {}
+  }}
+# The servers still running another build than the declared one, such as one
+# whose turn installed the package and stopped before the restart: their turn
+# runs again, its restart inside the same health gates.
+cloudfall_clickhouse_version_behind: >-
+  {{
+    cloudfall_clickhouse_running_builds
+    | cloudfall_clickhouse_running_behind(cloudfall_clickhouse_service.clickhouse.version)
+  }}
+# The change is due on the home when a server of the service has another
+# version installed, or runs another build; the other servers find the
+# declared one on their turn.
+cloudfall_clickhouse_version_change: >-
+  {{
+    cloudfall_clickhouse_home | bool
+    and (
+      cloudfall_clickhouse_service_versions
+      | cloudfall_clickhouse_version_due(cloudfall_clickhouse_service.clickhouse.version)
+      or cloudfall_clickhouse_version_behind | length > 0
+    )
+  }}
+# In a dry run the home only previews the turn of each other server, which
+# still holds the package the change would move: it is left as it is there,
+# unless the change could not move it (a downgrade, a skipped series).
+cloudfall_clickhouse_version_previewed: >-
+  {{
+    ansible_check_mode
+    and not cloudfall_clickhouse_home | bool
+    and cloudfall_clickhouse_installed_version
+      not in ['', cloudfall_clickhouse_package_version]
+    and [cloudfall_clickhouse_installed_version]
+      | cloudfall_clickhouse_version_refusal(
+          cloudfall_clickhouse_service.clickhouse.version,
+          cloudfall_clickhouse_supported_series)
+      | length == 0
   }}
 # What accounts.yml reads before it changes anything, one JSON row a line.
 cloudfall_clickhouse_state_queries:
