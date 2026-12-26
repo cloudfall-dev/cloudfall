@@ -9,12 +9,11 @@ project's ``.sops.yaml``. A stored key is never overwritten, unless a
 person asks to replace it (``secrets input --replace``).
 
 Values live in memory only while they are written; what leaves this module
-is the reference and the value's SHA-256.
+is the reference, never the value or its digest.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
 import secrets
 import shutil
@@ -62,17 +61,19 @@ _STORE_MODE = 0o644
 
 @dataclass(frozen=True, slots=True)
 class StoredSecret:
-    """What may be said about a secret just written: never the value."""
+    """What may be said about a secret just written: never the value.
+
+    Nor its digest: an unsalted SHA-256 is enough to find a short or
+    guessable value by trying candidates (#778).
+    """
 
     reference: SecretValueReference
-    sha256: str
 
     def as_dict(self) -> dict[str, object]:
-        """Serialize the reference, its key and the value's SHA-256."""
+        """Serialize the reference and its key."""
         return {
             "reference": self.reference.as_dict(),
             "key": self.reference.key.value,
-            "sha256": self.sha256,
         }
 
 
@@ -122,9 +123,7 @@ class SecretStore:
             f"{name}={item}\n" for name, item in (*pairs, (reference.key.value, value))
         )
         _replace(source, self.encrypt(source, plaintext))
-        return StoredSecret(
-            reference, hashlib.sha256(value.encode("utf-8")).hexdigest()
-        )
+        return StoredSecret(reference)
 
     def replace(self, reference: SecretValueReference, value: str) -> StoredSecret:
         """Overwrite one stored key in place; refuse a key not stored yet (#706).
@@ -148,9 +147,7 @@ class SecretStore:
             for name, item in pairs
         )
         _replace(source, self.encrypt(source, plaintext))
-        return StoredSecret(
-            reference, hashlib.sha256(value.encode("utf-8")).hexdigest()
-        )
+        return StoredSecret(reference)
 
     def value(self, reference: SecretValueReference) -> str:
         """Decrypt and return one stored value; it stays in the caller's memory."""
