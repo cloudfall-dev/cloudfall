@@ -169,6 +169,39 @@ def test_s022_20_each_replica_needs_a_certificate_its_clients_verify(
     assert not any(isinstance(spec, PortRequirement) for spec in specs)
 
 
+# proves: S-022-20
+def test_s022_20_a_pair_with_client_access_has_one_certificate_per_server(
+    tmp_path: Path,
+) -> None:
+    # The spec's declaration: two replicas, a third voter, and clientAccess
+    project = write_project(tmp_path / "project", clickhouse_service())
+
+    certificates = {
+        server.server_id.value: [
+            item.spec
+            for item in server.requirements
+            if isinstance(item.spec, CertificateRequirement)
+            and item.spec.name.value == "clickhouse"
+        ]
+        for server in requirements_of(_inventory(project))
+    }
+
+    # The pair's certificate serves the clients of clientAccess too: one each
+    assert {server: len(specs) for server, specs in certificates.items()} == {
+        "h1": 1,
+        "h2": 1,
+        "h3": 1,
+    }
+    for server, (certificate,) in certificates.items():
+        assert certificate.usage is CertificateUsage.SERVER_AND_CLIENT
+        assert certificate.subject_names[0].value == f"{server}.example.internal"
+        assert (
+            certificate.certificate_path,
+            certificate.key_path,
+            certificate.ca_path,
+        ) == (CERTIFICATE_PATH, KEY_PATH, CA_PATH)
+
+
 # proves: S-022-3
 def test_s022_3_without_client_access_nothing_is_opened_or_issued(
     tmp_path: Path,
