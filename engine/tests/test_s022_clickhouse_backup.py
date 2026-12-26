@@ -906,6 +906,63 @@ def test_s022_18_a_second_run_in_the_same_second_deletes_no_backup(
     assert f"backup {backup.name} of service clickhouse-main exists" in done.stderr
 
 
+# proves: S-022-18
+def test_s022_18_a_run_racing_another_in_the_same_second_deletes_no_backup(
+    tmp_path: Path,
+) -> None:
+    home = Home(tmp_path)
+    clock = home.tools / "date"
+    clock.write_text("#!/bin/sh\necho 20261224T024000Z\n", encoding="utf-8")
+    clock.chmod(0o700)
+    # The first run holds its BACKUP until released: the second run starts
+    # after the first found the name free and before its BACKUP made it
+    client = home.tools / "clickhouse-client"
+    client.rename(home.tools / "clickhouse-client.real")
+    client.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *"BACKUP DATABASE"*)\n'
+        '    if [ -n "${CF_HOLD:-}" ]; then\n'
+        '      : > "${CF_HOLD}.waiting"\n'
+        '      while [ ! -e "${CF_HOLD}" ]; do sleep 0.05; done\n'
+        "    fi ;;\n"
+        "esac\n"
+        f'exec "{home.tools / "clickhouse-client.real"}" "$@"\n',
+        encoding="utf-8",
+    )
+    client.chmod(0o700)
+    release = tmp_path / "release"
+    first = subprocess.Popen(  # noqa: S603 - the rendered script under test.
+        [
+            "/usr/bin/env",
+            f"PATH={home.tools}:/usr/bin:/bin",
+            f"CF_HOLD={release}",
+            "bash",
+            str(tmp_path / "backup.sh"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 60
+    while not release.with_name("release.waiting").exists():
+        assert first.poll() is None, first.communicate()
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+    second = home.run("backup.sh")
+    release.touch()
+    first_out, first_err = first.communicate(timeout=60)
+
+    # One of the two backed up; whichever failed removed nothing of it
+    assert sorted([first.returncode == 0, second.returncode == 0]) == [False, True]
+    (backup,) = home.backups_made()
+    assert (backup / ".backup").is_file()
+    counts = backup.with_name(backup.name + ".counts")
+    assert counts.read_text("utf-8") == EXPECTED_COUNTS
+    assert "exists already" in first_err + second.stderr, (first_out, second.stdout)
+
+
 def test_a_service_without_databases_fails_both_scripts() -> None:
     service = _service(Path("/var/backups/cloudfall/clickhouse-main"))
 
