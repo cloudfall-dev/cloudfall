@@ -9,7 +9,6 @@ follow-up action in a structured gap report instead of guessing silently.
 from __future__ import annotations
 
 import re
-import shlex
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
@@ -35,6 +34,11 @@ _ERROR_PROJECT_INVALID = "import_application_invalid"
 _CATEGORY_UNSUPPORTED = "unsupported"
 _CATEGORY_ASSUMPTION = "assumption"
 _CATEGORY_ACTION = "action"
+_SHELL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_SHELL_BRACED_VARIABLE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_SHELL_SPECIAL_PARAMETERS = frozenset("0123456789@*#?-$!")
+_SHELL_OPERATORS = frozenset("|&;<>()")
+_SHELL_WHITESPACE = frozenset(" \t\n")
 
 
 class RenderImportError(RuntimeError):
@@ -340,6 +344,18 @@ def _import_component(  # noqa: PLR0913 - one boundary mapping, many inputs.
         )
         return
 
+    try:
+        command = _systemd_command(raw_start)
+    except _UncarriedShellSyntaxError as error:
+        state.gap(
+            _CATEGORY_ACTION,
+            name,
+            f"startCommand uses shell syntax systemd cannot run ({error.syntax}), "
+            "so no Component is written; start a script from the repository "
+            "instead, or declare the Component with an argv service command",
+        )
+        return
+
     component_id = _resource_slug(name)
     state.claim_id(component_id, f"service {name}")
     environment, resolved = _resolve_environment(raw_service, groups, name, state)
@@ -393,7 +409,7 @@ def _import_component(  # noqa: PLR0913 - one boundary mapping, many inputs.
             "service": {
                 "manager": "systemd",
                 "name": component_id,
-                "command": shlex.split(raw_start),
+                "command": command,
             },
             "healthCheck": _health_check(raw_service, port, name, state),
         },
@@ -402,6 +418,187 @@ def _import_component(  # noqa: PLR0913 - one boundary mapping, many inputs.
     if environment:
         state.environment_lines[component_id] = environment
     _import_domains(raw_service, component_id, port, targets, state)
+
+
+class _UncarriedShellSyntaxError(ValueError):
+    """A start command uses shell syntax that systemd's ExecStart cannot run."""
+
+    def __init__(self, syntax: str) -> None:
+        self.syntax = syntax
+        super().__init__(syntax)
+
+
+@dataclass(slots=True)
+class _ShellWord:
+    """One shell word and which of its ``$`` the shell expands.
+
+    Each character keeps the quoting segment it came from: a name ends at a quote.
+    """
+
+    characters: list[str] = field(default_factory=list)
+    expanding: set[int] = field(default_factory=set)
+    segments: list[int] = field(default_factory=list)
+
+    def add(self, character: str, segment: int, *, expands: bool = False) -> None:
+        if expands:
+            self.expanding.add(len(self.characters))
+        self.characters.append(character)
+        self.segments.append(segment)
+
+
+def _systemd_command(raw_start: str) -> list[str]:
+    """Split a Render start command into ExecStart words that keep its meaning.
+
+    Render runs ``startCommand`` in a shell, which expands ``$NAME`` anywhere in
+    a word; systemd expands a braceless ``$NAME`` only as a whole word and
+    ``${NAME}`` anywhere, so a ``$NAME`` inside a larger word is braced.
+    """
+    return [_systemd_word(word) for word in _ShellTokenizer(raw_start).words()]
+
+
+def _systemd_word(word: _ShellWord) -> str:
+    text = "".join(word.characters)
+    parts: list[str] = []
+    index = 0
+    while index < len(text):
+        if index not in word.expanding:
+            parts.append(text[index])
+            index += 1
+            continue
+        following = text[index + 1 : index + 2]
+        if following == "{":
+            braced = _SHELL_BRACED_VARIABLE.match(text, index)
+            if braced is None:
+                syntax = f"the parameter expansion in {text!r}"
+                raise _UncarriedShellSyntaxError(syntax)
+            parts.append(braced.group(0))
+            index = braced.end()
+            continue
+        if following and following in _SHELL_SPECIAL_PARAMETERS:
+            syntax = f"the special parameter ${following}"
+            raise _UncarriedShellSyntaxError(syntax)
+        bare = _SHELL_NAME.match(text, index + 1)
+        if bare is None:
+            parts.append("$")
+            index += 1
+            continue
+        end = next(
+            (
+                position
+                for position in range(index + 1, bare.end())
+                if word.segments[position] != word.segments[index]
+            ),
+            bare.end(),
+        )
+        name = text[index + 1 : end]
+        whole_word = index == 0 and end == len(text)
+        parts.append(f"${name}" if whole_word else f"${{{name}}}")
+        index = end
+    return "".join(parts)
+
+
+class _ShellTokenizer:
+    """Split a POSIX shell command line into words.
+
+    It refuses what ExecStart cannot carry: operators, redirects, subshells,
+    comments, and command substitution.
+    """
+
+    def __init__(self, raw: str) -> None:
+        self._raw = raw
+        self._index = 0
+        self._segment = 0
+
+    def words(self) -> list[_ShellWord]:
+        raw = self._raw
+        words: list[_ShellWord] = []
+        word: _ShellWord | None = None
+        while self._index < len(raw):
+            character = raw[self._index]
+            if character in _SHELL_WHITESPACE:
+                if word is not None:
+                    words.append(word)
+                    word = None
+                self._index += 1
+                continue
+            if raw.startswith("\\\n", self._index):
+                self._index += 2
+                continue
+            if character == "#" and word is None:
+                syntax = "a # comment"
+                raise _UncarriedShellSyntaxError(syntax)
+            if character in _SHELL_OPERATORS:
+                syntax = f"the {character} operator"
+                raise _UncarriedShellSyntaxError(syntax)
+            if word is None:
+                word = _ShellWord()
+            self._read(word)
+        if word is not None:
+            words.append(word)
+        return words
+
+    def _read(self, word: _ShellWord) -> None:
+        raw = self._raw
+        character = raw[self._index]
+        if character == "'":
+            end = raw.find("'", self._index + 1)
+            if end < 0:
+                raise self._unterminated()
+            self._segment += 1
+            for quoted in raw[self._index + 1 : end]:
+                word.add(quoted, self._segment)
+            self._segment += 1
+            self._index = end + 1
+        elif character == '"':
+            self._segment += 1
+            self._index += 1
+            self._read_double_quoted(word)
+            self._segment += 1
+        elif character == "\\":
+            if self._index + 1 >= len(raw):
+                detail = f"startCommand ends with a lone backslash: {raw!r}"
+                raise RenderImportError(_ERROR_BLUEPRINT_INVALID, detail)
+            self._segment += 1
+            word.add(raw[self._index + 1], self._segment)
+            self._segment += 1
+            self._index += 2
+        else:
+            self._add_unescaped(word)
+
+    def _read_double_quoted(self, word: _ShellWord) -> None:
+        raw = self._raw
+        while self._index < len(raw):
+            character = raw[self._index]
+            if character == '"':
+                self._index += 1
+                return
+            following = raw[self._index + 1 : self._index + 2]
+            if character == "\\" and following == "\n":
+                self._index += 2
+            elif character == "\\" and following and following in '$`"\\':
+                self._segment += 1
+                word.add(following, self._segment)
+                self._segment += 1
+                self._index += 2
+            else:
+                self._add_unescaped(word)
+        raise self._unterminated()
+
+    def _add_unescaped(self, word: _ShellWord) -> None:
+        raw = self._raw
+        character = raw[self._index]
+        if character == "`":
+            syntax = "a ` command substitution"
+            raise _UncarriedShellSyntaxError(syntax)
+        if raw.startswith("$(", self._index):
+            syntax = "a $( command substitution"
+            raise _UncarriedShellSyntaxError(syntax)
+        word.add(character, self._segment, expands=character == "$")
+        self._index += 1
+
+    def _unterminated(self) -> RenderImportError:
+        detail = f"startCommand has an unterminated quote: {self._raw!r}"
+        return RenderImportError(_ERROR_BLUEPRINT_INVALID, detail)
 
 
 def _repository(
