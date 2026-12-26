@@ -317,8 +317,9 @@ differences in its declaration:
 ```
 
 The arguments of `command:` reach the program as written, `%` and `\`
-included, except `$NAME` and `${NAME}`, which systemd fills from the
-release's environment file; write `$$` for a literal dollar sign.
+included. systemd fills variables from the release's environment file:
+`${NAME}` anywhere in an argument, `$NAME` only as a whole argument (a
+`$NAME` inside an argument stays as written). `$$` is a literal dollar sign.
 
 A task longer than 1800 seconds still dies on a deploy; such a task needs a
 queue that redelivers it, as Celery's `acks_late` does, and must be safe to
