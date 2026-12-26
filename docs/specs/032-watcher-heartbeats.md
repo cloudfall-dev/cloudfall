@@ -88,8 +88,8 @@ gains three things, all on its loopback port:
 
 - `POST /v1/heartbeat/<id>`: records the moment as the heartbeat's last check-in and answers
   `204`. The body is not read. An id the bridge's configuration does not list is `404`, another method
-  `405`. The bridge writes one journal line per heartbeat when it is late for the first time
-  and when it checks in again after that, and none per check-in
+  `405`. The bridge writes no journal line per check-in; a late heartbeat shows as the
+  `cloudfall_heartbeat_missed` alert
 - `GET /v1/metrics`: Prometheus' text format, one sample per declared heartbeat,
   `cloudfall_heartbeat_last_seconds{heartbeat="<id>"}`, the Unix time of its last check-in.
   A heartbeat the bridge has never heard from reports the moment the bridge first loaded it,

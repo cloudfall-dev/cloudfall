@@ -1,0 +1,20 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+route:
+  receiver: cloudfall
+  group_by:
+    - alertname
+    - environment
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: cloudfall
+    webhook_configs:
+      - url: "https://hooks.example.internal/cloudfall"
+    email_configs:
+      - to: "oncall@example.internal"
+        from: "alerts@example.internal"
+        smarthost: "smtp.example.internal:587"
+        auth_username: "alerts@example.internal"
+        auth_password_file: "/etc/cloudfall/logging/smtp-password"

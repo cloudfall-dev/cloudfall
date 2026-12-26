@@ -176,9 +176,12 @@ def receivers_config(
     is held to. It holds what the project declares and nothing else: where
     GitHub's API is called is the program's own default. It names each
     credential and holds no secret value. A stack without a bridge serves no
-    application, so its configuration lists none.
+    application, so its configuration lists none. ``heartbeats`` lists the
+    ids of the stack's heartbeats (S-032), in declared order, and is there
+    only when the stack declares any, so a stack without them builds the
+    configuration, and its digest, as before.
     """
-    return {
+    config: dict[str, object] = {
         "environment": stack.environment.value,
         "servers": [server.value for server in stack.collectors.server_ids],
         "applications": {
@@ -193,6 +196,10 @@ def receivers_config(
             for application in receiving_applications(inventory, stack)
         },
     }
+    heartbeats = None if stack.alerting is None else stack.alerting.heartbeats
+    if heartbeats is not None:
+        config["heartbeats"] = [item.resource_id.value for item in heartbeats]
+    return config
 
 
 def config_sha256(config: dict[str, object]) -> str:

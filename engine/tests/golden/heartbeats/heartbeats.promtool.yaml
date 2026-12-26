@@ -1,0 +1,89 @@
+# S-032-9, for `promtool test rules`: when cloudfall_heartbeat_missed fires.
+# The rule file beside it is what test_s032_heartbeat_render.py renders for
+# the application-receivers example with the spec's two heartbeats: operator
+# (periodSeconds 300, missedPeriods 3: a silence of 900 seconds, critical)
+# and crm-agent (900 and 2: 1800 seconds, warning). Prometheus evaluates it
+# at the stack's collection interval, 60 seconds, and each rule waits that
+# long too (for: 60s).
+#
+# The bridge's series carries the scrape job's target labels (job, instance,
+# environment, server), as Prometheus stores it; the alert carries heartbeat
+# and the rule's labels alone. Its value is the Unix time of the last
+# check-in, which is the series' own time here, the evaluation starting at 0.
+rule_files:
+  - cloudfall-rules.yaml
+evaluation_interval: 1m
+
+tests:
+  # operator checks in every minute until 9m30s (570), the bridge goes on
+  # reporting that moment, and operator checks in again at 30m
+  - name: a watcher that stopped checking in
+    interval: 1m
+    input_series:
+      - series: 'cloudfall_heartbeat_last_seconds{heartbeat="operator",job="cloudfall-receivers",instance="127.0.0.1:9095",environment="production",server="h1"}'
+        values: '0+60x9 570x19 1800x10'
+      - series: 'cloudfall_heartbeat_last_seconds{heartbeat="crm-agent",job="cloudfall-receivers",instance="127.0.0.1:9095",environment="production",server="h1"}'
+        values: '0+60x40'
+    alert_rule_test:
+      # 870 seconds after the last check-in: not late
+      - alertname: cloudfall_heartbeat_missed
+        eval_time: 24m
+      # 930 seconds: late, and pending for one interval; not sent
+      - alertname: cloudfall_heartbeat_missed
+        eval_time: 25m
+      # 990 seconds, past 900 and one interval: one alert, for operator alone
+      - alertname: cloudfall_heartbeat_missed
+        eval_time: 26m
+        exp_alerts:
+          - exp_labels:
+              heartbeat: operator
+              environment: production
+              severity: critical
+              kind: cause
+              measure: heartbeat
+              cloudfall_rule: heartbeat
+            exp_annotations:
+              summary: Heartbeat operator sent no check-in for 900 seconds
+      - alertname: cloudfall_heartbeat_missed
+        eval_time: 29m
+        exp_alerts:
+          - exp_labels:
+              heartbeat: operator
+              environment: production
+              severity: critical
+              kind: cause
+              measure: heartbeat
+              cloudfall_rule: heartbeat
+            exp_annotations:
+              summary: Heartbeat operator sent no check-in for 900 seconds
+      # operator checked in at 30m: the alert resolved
+      - alertname: cloudfall_heartbeat_missed
+        eval_time: 31m
+
+  # The bridge reports both heartbeats, checking in every minute, until 10m,
+  # and then Prometheus can scrape it no more: no series at all
+  - name: a bridge whose series is absent
+    interval: 1m
+    input_series:
+      - series: 'cloudfall_heartbeat_last_seconds{heartbeat="operator",job="cloudfall-receivers",instance="127.0.0.1:9095",environment="production",server="h1"}'
+        values: '0+60x10'
+      - series: 'cloudfall_heartbeat_last_seconds{heartbeat="crm-agent",job="cloudfall-receivers",instance="127.0.0.1:9095",environment="production",server="h1"}'
+        values: '0+60x10'
+    alert_rule_test:
+      # 840 seconds without a series: not yet
+      - alertname: cloudfall_heartbeat_missed
+        eval_time: 24m
+      # Over 900 seconds and one interval without one: operator fires, and
+      # crm-agent, whose silence is 1800 seconds, does not yet
+      - alertname: cloudfall_heartbeat_missed
+        eval_time: 28m
+        exp_alerts:
+          - exp_labels:
+              heartbeat: operator
+              environment: production
+              severity: critical
+              kind: cause
+              measure: heartbeat
+              cloudfall_rule: heartbeat
+            exp_annotations:
+              summary: Heartbeat operator sent no check-in for 900 seconds
