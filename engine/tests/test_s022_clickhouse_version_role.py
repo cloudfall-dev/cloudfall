@@ -45,6 +45,12 @@ NEW = "26.8.37.168"
 PREVIOUS_SERIES = "26.3.12.1"
 SERVERS = ("h1", "h2", "h3")
 STEP = "Change the version of {{ cloudfall_clickhouse_version_server }}"
+RUNNING_READ = "Read the build every server of the service runs"
+KEEPER_READ = "Read the build the third voter's Keeper runs"
+# The executable of the third voter's Keeper process as the kernel links it:
+# the installed file, or the one a package install replaced since it started
+KEEPER = "/usr/bin/clickhouse-keeper"
+REPLACED = f"{KEEPER} (deleted)"
 
 
 def _load() -> ModuleType:
@@ -80,6 +86,20 @@ def _packages(versions: dict[str, str | None]) -> dict[str, object]:
             for server, version in versions.items()
         ]
     }
+
+
+def _voter_runs(executable: str) -> dict[str, object]:
+    """Return what the role registers from the third voter's Keeper process."""
+    return {"results": [{"item": "h3", "rc": 0, "stdout": executable}]}
+
+
+def _keeper_reader(directory: Path, executable: str) -> Path:
+    """Write a stand-in of the voter's process read that prints ``executable``."""
+    directory.mkdir(parents=True, exist_ok=True)
+    reader = directory / "keeper-running"
+    reader.write_text(f"#!{sys.executable}\nprint({executable!r})\n", encoding="utf-8")
+    reader.chmod(0o755)
+    return reader
 
 
 def _play(
@@ -408,11 +428,20 @@ def test_s022_13_the_packages_are_released_installed_and_held_again(
         assert _template(restart["ansible.builtin.systemd_service"]["name"], scope) == (
             unit
         )
-    # Only a server whose package is not the declared one changes
+    # Only a server whose package is not the declared one changes, or one
+    # that still runs another build than the declared one
     assert step["when"] == [
         "cloudfall_clickhouse_step_version | length > 0",
-        "cloudfall_clickhouse_step_version != cloudfall_clickhouse_package_version",
+        (
+            "cloudfall_clickhouse_step_version != cloudfall_clickhouse_package_version"
+            " or cloudfall_clickhouse_version_server"
+            " in cloudfall_clickhouse_version_behind"
+        ),
     ]
+    # Its packages change only when they are not the declared ones
+    assert held["when"] == (
+        "cloudfall_clickhouse_step_version != cloudfall_clickhouse_package_version"
+    )
 
 
 # proves: S-022-13
@@ -501,6 +530,7 @@ def test_s022_13_every_server_reports_the_new_version(
             "cloudfall_clickhouse_voter_versions": {
                 "results": [{"item": "h3", **_installed(voter)}]
             },
+            "cloudfall_clickhouse_voter_running": _voter_runs(KEEPER),
             "cloudfall_clickhouse_service_packages": _packages(
                 dict.fromkeys(SERVERS, OLD)
             ),
@@ -544,6 +574,7 @@ def test_s022_13_the_role_reads_each_replicas_version_from_the_stand_in(
             "cloudfall_clickhouse_voter_versions": {
                 "results": [{"item": "h3", **_installed(NEW)}]
             },
+            "cloudfall_clickhouse_voter_running": _voter_runs(KEEPER),
             "cloudfall_clickhouse_service_packages": _packages(
                 dict.fromkeys(SERVERS, OLD)
             ),
@@ -569,6 +600,7 @@ def test_s022_13_a_server_with_no_package_yet_is_not_read_after_the_change(
     tasks = [
         _task("Read the version every replica reports", version),
         _task("Read the Keeper package of the third voter", version),
+        _task(KEEPER_READ, version),
         _task("Require the declared version on every server", version),
     ]
 
@@ -587,6 +619,221 @@ def test_s022_13_a_server_with_no_package_yet_is_not_read_after_the_change(
     assert done.returncode == 0, done.stdout + done.stderr
     queried = [json.loads(line) for line in log.read_text("utf-8").splitlines() if line]
     assert [call[-1] for call in queried] == ["SELECT version()"]
+
+
+# proves: S-022-4
+# proves: S-022-13
+@pytest.mark.parametrize(
+    ("replicas", "voter", "behind"),
+    [
+        pytest.param(OLD, KEEPER, ["h1", "h2"], id="a replica left on its old build"),
+        pytest.param(NEW, REPLACED, ["h3"], id="the voter left on its old Keeper"),
+        pytest.param(NEW, KEEPER, [], id="every server runs the declared build"),
+        pytest.param(None, "", [], id="no server running"),
+    ],
+)
+@requires_ansible
+def test_s022_13_an_interrupted_turn_makes_the_change_due_again(
+    tmp_path: Path, replicas: str | None, voter: str, behind: list[str]
+) -> None:
+    """Run 1 installed every new package and stopped before a server restarted."""
+    client, _, log = write_client(tmp_path / "replica", fresh_state(replicas or NEW))
+    config = tmp_path / "replica" / "cloudfall-client.xml"
+    if replicas is not None:
+        config.write_text("<config/>\n", encoding="utf-8")
+    reader = _keeper_reader(tmp_path / "voter", voter)
+    out = tmp_path / "out"
+    out.mkdir()
+    read = _task(RUNNING_READ, _plain("main.yml"))
+    decided = (
+        "{{ {'due': cloudfall_clickhouse_version_change | bool,"
+        " 'behind': cloudfall_clickhouse_version_behind} | to_json }}"
+    )
+    tasks = [
+        read,
+        {
+            "name": "Write what the home decided",
+            "ansible.builtin.copy": {
+                "content": decided,
+                "dest": str(out / "decided.json"),
+                "mode": "0600",
+            },
+        },
+    ]
+
+    done = _play(
+        tmp_path / "play",
+        tasks,
+        {
+            "cloudfall_clickhouse_client": str(client),
+            "cloudfall_clickhouse_client_config_path": str(config),
+            "cloudfall_clickhouse_keeper_running_command": [str(reader)],
+            "cloudfall_clickhouse_service_packages": _packages(
+                dict.fromkeys(SERVERS, NEW)
+            ),
+        },
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    found = json.loads((out / "decided.json").read_text("utf-8"))
+    # A build left running after its package changed makes the change due,
+    # and a service that runs its declared version changes nothing
+    assert found == {"due": bool(behind), "behind": behind}
+    queried = [json.loads(line) for line in log.read_text("utf-8").splitlines() if line]
+    # Each replica is asked the build its server runs
+    assert [call[-1] for call in queried] == ["SELECT version()"] * 2
+    # Read before any host changes, on the home alone, changing nothing
+    assert read["changed_when"] is False
+    assert read["check_mode"] is False
+    assert read["ignore_unreachable"] is True
+    assert read["when"] == "cloudfall_clickhouse_home | bool"
+    names = [task["name"] for task in _tasks("main.yml")]
+    assert names.index(RUNNING_READ) < names.index(
+        "Refuse a version change a server of the service can't make"
+    )
+
+
+# proves: S-022-13
+@pytest.mark.parametrize(
+    ("server", "turn"),
+    [
+        pytest.param("h3", True, id="the voter's Keeper"),
+        pytest.param("h2", True, id="the other replica's server"),
+        pytest.param("h1", False, id="the home, on the declared build"),
+    ],
+)
+@requires_ansible
+def test_s022_13_a_server_still_on_its_old_build_takes_its_turn_again(
+    tmp_path: Path, server: str, *, turn: bool
+) -> None:
+    """Every package is new; h3's Keeper and h2's server still run the old build."""
+    step = _task(STEP, _plain("version_server.yml"))
+    held = _task("Install the declared packages under a released hold", step["block"])
+    out = tmp_path / "out"
+    out.mkdir()
+    tasks = [
+        {
+            "name": name,
+            "vars": step["vars"],
+            "when": when,
+            "ansible.builtin.copy": {
+                "content": name,
+                "dest": str(out / name),
+                "mode": "0600",
+            },
+        }
+        for name, when in (
+            ("turn", step["when"]),
+            ("packages", [*step["when"], held["when"]]),
+        )
+    ]
+
+    done = _play(
+        tmp_path / "play",
+        tasks,
+        {
+            "cloudfall_clickhouse_version_server": server,
+            "cloudfall_clickhouse_step_installed": _installed(NEW),
+            "cloudfall_clickhouse_service_packages": _packages(
+                dict.fromkeys(SERVERS, NEW)
+            ),
+            "cloudfall_clickhouse_service_running": {
+                "results": [
+                    {"item": "h3", "rc": 0, "stdout": f"{REPLACED}\n"},
+                    {"item": "h2", "rc": 0, "stdout": f"{OLD}\n"},
+                    {"item": "h1", "rc": 0, "stdout": f"{NEW}\n"},
+                ]
+            },
+        },
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    # The turn restarts the server inside its health gates
+    assert (out / "turn").exists() is turn
+    # Its packages are the declared ones already: they are left as they are
+    assert not (out / "packages").exists()
+
+
+# proves: S-022-13
+@pytest.mark.parametrize(
+    ("executable", "reported"),
+    [
+        pytest.param(KEEPER, "", id="the installed Keeper"),
+        pytest.param(REPLACED, "a build replaced since it started", id="the old one"),
+        pytest.param("", "and its servers report", id="no Keeper running"),
+    ],
+)
+@requires_ansible
+def test_s022_13_the_change_reads_the_keeper_the_voter_runs(
+    tmp_path: Path, executable: str, reported: str
+) -> None:
+    """The voter's package is new; its Keeper may still run the build it replaced."""
+    reader = _keeper_reader(tmp_path / "voter", executable)
+    version = _plain("version.yml")
+    read = _task(KEEPER_READ, version)
+    tasks = [read, _task("Require the declared version on every server", version)]
+
+    done = _play(
+        tmp_path / "play",
+        tasks,
+        {
+            "cloudfall_clickhouse_keeper_running_command": [str(reader)],
+            "cloudfall_clickhouse_replica_versions": {
+                "results": [
+                    {"item": server, "rc": 0, "stdout": f"{NEW}\n"}
+                    for server in ("h1", "h2")
+                ]
+            },
+            "cloudfall_clickhouse_voter_versions": {
+                "results": [{"item": "h3", **_installed(NEW)}]
+            },
+            "cloudfall_clickhouse_service_packages": _packages(
+                dict.fromkeys(SERVERS, OLD)
+            ),
+        },
+    )
+    output = done.stdout + done.stderr
+
+    assert (done.returncode == 0) is (not reported), output
+    assert reported in output
+    assert read["delegate_to"] == "{{ item }}"
+    assert read["changed_when"] is False
+    # The kernel's link to the executable the unit's main process started from
+    command = _defaults()["cloudfall_clickhouse_keeper_running_command"]
+    assert isinstance(command, list)
+    assert "{{ cloudfall_clickhouse_keeper_unit }}" in command
+    assert "MainPID" in " ".join(command)
+    assert "/proc/$pid/exe" in " ".join(command)
+
+
+def test_running_builds_reads_each_server_strictly() -> None:
+    builds = VERSION.running_builds
+    replicas = ["h1", "h2"]
+    installed: dict[str, str | None] = {"h1": NEW, "h2": NEW, "h3": NEW}
+    assert builds(
+        [
+            {"item": "h1", "rc": 0, "stdout": f"{NEW}\n"},
+            {"item": "h2", "rc": 210, "stdout": ""},
+            {"item": "h3", "rc": 0, "stdout": f"{REPLACED}\n"},
+        ],
+        replicas,
+        installed,
+    ) == {"h1": NEW, "h2": "", "h3": VERSION.REPLACED_BUILD}
+    assert builds([{"item": "h3", "rc": 0, "stdout": KEEPER}], replicas, installed) == {
+        "h3": NEW
+    }
+    assert builds([{"item": "h3", "unreachable": True}], replicas, installed) == {}
+    for broken, packages in (
+        ([{"rc": 0, "stdout": NEW}], installed),
+        ([{"item": "h1", "rc": 0, "stdout": "26.8.37"}], installed),
+        ([{"item": "h3", "rc": 1, "stdout": ""}], installed),
+        ([{"item": "h3", "rc": 0, "stdout": KEEPER}], {**installed, "h3": ""}),
+    ):
+        with pytest.raises(VERSION.VersionReadError):
+            builds(broken, replicas, packages)
+    behind = VERSION.running_behind
+    assert behind({"h1": NEW, "h2": "", "h3": VERSION.REPLACED_BUILD}, NEW) == ["h3"]
+    assert behind({"h1": OLD, "h2": NEW}, NEW) == ["h1"]
 
 
 # proves: S-022-13
