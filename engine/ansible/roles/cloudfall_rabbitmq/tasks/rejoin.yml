@@ -43,7 +43,9 @@
   when: cloudfall_rabbitmq_node_data.matched == 0
 
 # Started with no node to join, an empty node would form a cluster of its own
-# that no later converge could merge; only the home starts a new cluster
+# that no later converge could merge; only the home starts a new cluster. A
+# dry run starts no node, so in the preview of a new service of three the
+# home does not answer yet, and the next node is previewed all the same.
 - name: Refuse to start an empty node no other node answers for
   ansible.builtin.assert:
     that:
@@ -57,6 +59,7 @@
   when:
     - cloudfall_rabbitmq_node_data.matched == 0
     - not (cloudfall_rabbitmq_home | bool)
+    - not ansible_check_mode
 
 - name: Remove the membership the node left on its old volume
   ansible.builtin.command:
