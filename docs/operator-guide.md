@@ -139,6 +139,49 @@ per-pass lines on stdout stay as they are. Without `--interval`, and with an
 With a bridge, `--interval` can be minutes instead of seconds: rounds start
 on alerts, and the interval is only the reconcile.
 
+### Checking in
+
+A stopped operator writes no proposal and raises no alert by itself. Declare
+a heartbeat for it on the stack and run it with `--heartbeat`, so its
+silence raises one (see [Heartbeats and the outside
+watch](logging-service-guide.md#heartbeats-and-the-outside-watch)):
+
+```yaml
+# logging-stacks/operations.yaml (excerpt)
+spec:
+  alerting:
+    heartbeats:
+      - id: operator
+        periodSeconds: 300
+```
+
+```sh
+uv run cloudfall operator run \
+  --gateway-ca $PKI/ca.crt \
+  --gateway-cert $PKI/operator.crt \
+  --gateway-key $PKI/operator.key \
+  --interval 30 --heartbeat operator
+```
+
+After each round the operator sends one `POST` to the gateway's
+`/api/v1/heartbeats/operator`, beside the alerts URL and with the same client
+certificate. A round that fails stops the loop, so it checks in no more, and
+`cloudfall_heartbeat_missed{heartbeat="operator"}` fires once the
+heartbeat's silence ran out.
+
+- `--heartbeat` needs `--interval`: without it the command is refused as a
+  usage error
+- Declare a `periodSeconds` at least the `--interval`. A longer
+  `--interval` exits `PRECONDITION` with `operator_heartbeat_period_short`
+  before the first round, since the operator would be reported late while it
+  runs as asked
+- An id the stack does not declare among its heartbeats exits
+  `PRECONDITION` with `operator_heartbeat_undeclared` before the first round;
+  with `--gateway-url` the project's stack is still the one checked
+- A check-in that gets no `204` writes one `OPERATOR_HEARTBEAT_UNAVAILABLE`
+  warning on stderr per outage, naming the status or the error, and the
+  rounds go on. The missing check-ins raise the alert inside the stack
+
 Every proposal is a schema-validated receipt in `--proposals`
 (default `record/operator/proposals`): the trigger evidence (alert labels or
 drifted checks), a diagnosis, the exact operation, and later its outcome.
@@ -216,7 +259,8 @@ Both only add and update files (no `rsync --delete`, no `rclone sync`), so
 a record lost on the host is not deleted from the copy too.
 
 To run persistently, wrap the command in a systemd service on the
-management host:
+management host, with `--heartbeat` (see [Checking in](#checking-in)) so a
+stopped unit raises an alert:
 
 ```ini
 [Unit]
@@ -229,7 +273,8 @@ Environment=CLOUDFALL_PROJECT=/opt/my-project
 Environment=PKI=%h/.config/cloudfall/operator/production/operations
 ExecStart=/usr/local/bin/uv run cloudfall operator run \
   --gateway-ca ${PKI}/ca.crt --gateway-cert ${PKI}/operator.crt \
-  --gateway-key ${PKI}/operator.key --interval 30 --drift-interval 900
+  --gateway-key ${PKI}/operator.key --interval 30 --drift-interval 900 \
+  --heartbeat operator
 Restart=on-failure
 # `systemctl stop` sends SIGTERM, which the operator answers with exit 143.
 SuccessExitStatus=143
