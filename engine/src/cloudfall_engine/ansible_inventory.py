@@ -33,6 +33,7 @@ from cloudfall.logging_deploy import alertmanager_token_path
 from cloudfall.mariadb import MariadbReplicationRole
 from cloudfall.mariadb_replication import (
     LINKS_VARIABLE,
+    replicas_of,
     replication_links_for_server,
 )
 from cloudfall.rabbitmq_access import (
@@ -68,6 +69,7 @@ if TYPE_CHECKING:
         LoggingStackInventory,
         PlatformInventory,
         ServerInventory,
+        ServiceInventory,
     )
 
 # cloudfall_bootstrap's default, below which validation holds every installRoot.
@@ -322,20 +324,70 @@ def _rollout_order(inventory: PlatformInventory) -> list[ServerInventory]:
     so the other nodes join a running node one at a time (S-023), and so
     does the home of a ClickHouse pair, whose Keeper ensemble each later
     voter joins (S-022).
+
+    A home that is also a non-home member of another cluster runs after that
+    cluster's home (#801): a stable topological sort over "home runs before
+    member", ties kept in the order above. Servers on a cycle of such edges
+    keep that order.
     """
-    homes = {
-        service.server_id
+    clusters = [
+        cluster
         for service in inventory.services
-        if (service.elasticsearch is not None and len(service.elasticsearch.nodes) > 1)
-        or is_rabbitmq_cluster(service)
-        or is_clickhouse_pair(service)
-        or (
-            service.mariadb is not None
-            and service.mariadb.replication is not None
-            and service.mariadb.replication.role is MariadbReplicationRole.PRIMARY
-        )
+        if (cluster := _cluster_members(service, inventory)) is not None
+    ]
+    homes = {home for home, _ in clusters}
+    base = sorted(inventory.servers, key=lambda server: server.resource_id not in homes)
+    # By server, the homes that must run before it
+    waiting: dict[ResourceId, set[ResourceId]] = {
+        server.resource_id: set() for server in base
     }
-    return sorted(inventory.servers, key=lambda server: server.resource_id not in homes)
+    for home, members in clusters:
+        for member in members:
+            if member != home:
+                waiting[member].add(home)
+    order: list[ServerInventory] = []
+    remaining = list(base)
+    while remaining:
+        # The first server whose homes all ran, else on a cycle the first left
+        server = next(
+            (item for item in remaining if not waiting[item.resource_id]),
+            remaining[0],
+        )
+        remaining.remove(server)
+        order.append(server)
+        for pending in waiting.values():
+            pending.discard(server.resource_id)
+    return order
+
+
+def _cluster_members(
+    service: ServiceInventory, inventory: PlatformInventory
+) -> tuple[ResourceId, tuple[ResourceId, ...]] | None:
+    """Return the home and the servers of a clustered service, or none (#801).
+
+    A MariaDB primary is a home even without replicas.
+    """
+    members: tuple[ResourceId, ...]
+    if service.elasticsearch is not None and len(service.elasticsearch.nodes) > 1:
+        members = tuple(service.elasticsearch.nodes)
+    elif is_rabbitmq_cluster(service) and service.rabbitmq is not None:
+        members = tuple(service.rabbitmq.nodes)
+    elif is_clickhouse_pair(service) and service.clickhouse is not None:
+        members = (*service.clickhouse.replicas, *service.clickhouse.keeper_servers)
+    elif (
+        service.mariadb is not None
+        and service.mariadb.replication is not None
+        and service.mariadb.replication.role is MariadbReplicationRole.PRIMARY
+    ):
+        members = tuple(
+            replica.server_id
+            for replica, _ in replicas_of(
+                service, inventory.servers, inventory.services
+            )
+        )
+    else:
+        return None
+    return service.server_id, members
 
 
 def _certificates_by_server(
