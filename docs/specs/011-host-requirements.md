@@ -151,9 +151,10 @@ requirement type is a new provider, not new code in every role. v1 ships these b
 Feature issue cloudfall-dev/cloudfall#213. The spec was built in slices without build issues,
 by cloudfall-dev/cloudfall#203, #204, #205, #208, #210, #211, #212, #215, #234 and #238, with
 volumes through S-014 (#248, #249, #253), and proven live in #262; the build issue below names
-a test for every criterion and adds the S-011-8 port refusal. S-011-2, S-011-3 and S-011-10
-hold only in part (see Verification), so the spec stays approved: each gets its own issue under
-#213, and the spec reads built when they land.
+a test for every criterion and adds the S-011-8 port refusal. S-011-2 and S-011-10 hold only
+in part (see Verification), so the spec stays approved: each has its own issue under #213
+(#785 and #787), and the spec reads built when they land. S-011-3's command in
+`error.context` landed with #786.
 
 - cloudfall-dev/cloudfall#653: S-011-1, S-011-2, S-011-3, S-011-4, S-011-5, S-011-6, S-011-7, S-011-8, S-011-9, S-011-10
 
@@ -162,8 +163,8 @@ hold only in part (see Verification), so the spec stays approved: each gets its 
 Proving run on two Debian 13 hosts, 2026-11-13 (`docs/proving-runs/2026-11-13-hetzner-s011.md`):
 S-011-1, S-011-2, S-011-4, S-011-5, S-011-6 and S-011-9 held live, and S-011-7 for volumes;
 S-011-3, S-011-8, S-011-10 and S-011-7 for ports and expiring certificates rest on unit tests.
-S-011-2, S-011-3 and S-011-10 hold only in part, as their lines below say; each gets its own
-issue under #213. Per criterion:
+S-011-2 and S-011-10 hold only in part, as their lines below say; each has its own issue under
+#213. Per criterion:
 
 - S-011-1: held live, the proving run's project validated; `test_s011_1_a_single_host_stack_with_a_pool_validates`
   runs `config validate` on the examples cut to one server as backend and only collector,
@@ -175,11 +176,13 @@ issue under #213. Per criterion:
   certificate, package, DNS name) says `unchecked`; `logging deploy --yes` then reports each
   certificate as `will-create` and each volume as `create`. Holds in part: the criterion asks
   the plan itself for a state per requirement
-- S-011-3: unit tests only, `test_s011_3_the_plan_off_a_terminal_names_the_input_and_its_command`:
-  `logging deploy --yes` off a terminal exits 4, `error.context.code` `INPUT_REQUIRED`,
-  `error.context.missing` names `smtp-password-operations-email`, and `error.suggestion` names
-  `cloudfall secrets input`; not exercised live. Holds in part: the command that supplies the
-  input is in `error.suggestion`, as a template, not in `error.context`
+- S-011-3: unit tests only, `test_s011_3_the_plan_off_a_terminal_names_the_input_and_its_command`
+  on the S-011-1 project: `logging deploy --yes` off a terminal exits 4, `error.context.code`
+  `INPUT_REQUIRED` and `error.context.missing` names `smtp-password-operations-email`; and
+  `test_s011_3_off_a_terminal_the_refusal_names_each_input_and_its_command`
+  (cloudfall-dev/cloudfall#786): `error.context.inputs` gives each missing name beside the
+  `cloudfall secrets input <name> --owner <owner>` call that supplies it, and each call, run as
+  named, supplies it; not exercised live
 - S-011-4: held live, every provider met its requirement on a fresh Debian 13 host with no step
   by hand, Loki and Prometheus on their own LVs with `RequiresMountsFor`, logs and metrics from
   both hosts reached the backend; on the controller, `test_the_deploy_generates_stages_and_removes_each_secret`
