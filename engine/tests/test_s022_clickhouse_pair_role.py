@@ -679,6 +679,8 @@ def test_s022_10_growing_moves_the_only_voter_to_an_endpoint_the_others_reach(
     )
     assert move["when"][-1] == "cloudfall_clickhouse_ensemble_plan.moves | bool"
     assert move["notify"] == "Restart ClickHouse"
+    # Also when an earlier converge stopped between the file and the restart
+    assert move["changed_when"] is True
     recovery = _xml("97-cloudfall-keeper-recovery.xml.j2", _variables(tmp_path))
     assert _texts(recovery, "keeper_server/force_recovery") == ["true"]
     keeper.start(home, recovery=True)
@@ -878,6 +880,8 @@ class HomeKeeper:
         self.data.mkdir()
         self.config = tmp_path / "config"
         (self.config / "config.d").mkdir(parents=True)
+        self.keeper = tmp_path / "keeper_config.d"
+        self.keeper.mkdir()
         self.client = tmp_path / "keeper_client.py"
         self.client.write_text(READ_KEEPER, encoding="utf-8")
 
@@ -916,6 +920,7 @@ class HomeKeeper:
                     "cloudfall_clickhouse_installed_version": "26.8.37.168",
                     "cloudfall_clickhouse_data_path": str(self.data),
                     "cloudfall_clickhouse_config_directory": str(self.config),
+                    "cloudfall_clickhouse_keeper_config_directory": str(self.keeper),
                     **{
                         f"cloudfall_clickhouse_ensemble_{command}": [
                             sys.executable,
@@ -999,6 +1004,14 @@ def test_s022_10_only_a_home_that_never_ran_starts_an_ensemble(tmp_path: Path) -
         plan = home.read()
         assert isinstance(plan, dict), plan
         assert (plan["id"], plan["held"], plan["moves"]) == (1, False, False)
+    # A rebuilt home starts no second ensemble beside voters that hold one:
+    # its own file is gone, or names them still
+    voter = home.keeper / "95-cloudfall-ensemble.xml"
+    voter.write_text("<server>\n</server>\n" * 3, encoding="utf-8")
+    refused = home.read()
+    assert isinstance(refused, str)
+    assert "two leaders" in " ".join(refused.split())
+    voter.unlink()
     # An empty volume beside voters that hold the ensemble starts no second one
     home.names("h1", "h2", "h3")
     refused = home.read()
@@ -1010,6 +1023,60 @@ def test_s022_10_only_a_home_that_never_ran_starts_an_ensemble(tmp_path: Path) -
     refused = home.read()
     assert isinstance(refused, str)
     assert "Keeper has no leader" in refused.replace("\n", " ")
+
+
+# proves: S-022-4
+@requires_ansible
+def test_s022_4_one_replica_skips_every_task_of_the_ensemble(tmp_path: Path) -> None:
+    """Run them for real: Ansible may template a task before it skips it."""
+    role = tmp_path / "roles" / "cloudfall_clickhouse"
+    shutil.copytree(ROLE, role, ignore=shutil.ignore_patterns("__pycache__"))
+    ensemble = [
+        "Read the running Keeper ensemble",
+        "Install the Keeper ensemble",
+        "Move the only Keeper voter off loopback at the next start",
+        "Add this server to the running Keeper ensemble",
+        "Wait until the Keeper ensemble holds this server",
+    ]
+    tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text(encoding="utf-8"))
+    kept = [task for task in tasks if task["name"] in ensemble]
+    assert [task["name"] for task in kept] == ensemble
+    (role / "tasks" / "main.yml").write_text(yaml.safe_dump(kept), encoding="utf-8")
+    play = [
+        {
+            "name": "Replay the ensemble tasks for one replica",
+            "hosts": "h1",
+            "gather_facts": False,
+            "vars": {
+                "ansible_connection": "local",
+                "ansible_python_interpreter": sys.executable,
+                "cloudfall_server_id": "h1",
+                "cloudfall_clickhouse_service": _service(
+                    replicas=["h1"], keeper={"servers": ["h1"]}
+                ),
+            },
+            "tasks": [
+                {
+                    "name": "Converge the service",
+                    "ansible.builtin.include_role": {"name": "cloudfall_clickhouse"},
+                }
+            ],
+        }
+    ]
+    playbook = tmp_path / "one-play.yml"
+    playbook.write_text(yaml.safe_dump(play), encoding="utf-8")
+    binary = shutil.which("ansible-playbook")
+    assert binary is not None
+    done = subprocess.run(  # noqa: S603 - fixed binary and arguments.
+        [binary, "--inventory", "h1,", str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, "ANSIBLE_ROLES_PATH": str(tmp_path / "roles")},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert re.search(r"h1\s+:\s+ok=\d+\s+changed=0\s", done.stdout), done.stdout
 
 
 # proves: S-022-10

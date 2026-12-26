@@ -486,8 +486,13 @@ def test_s022_4_the_managed_files_render_the_same_every_time(tmp_path: Path) -> 
     # Only the server's settings and its packages restart it: users.d is read
     # again by the server itself, and the client configuration is cloudfall's
     main = _tasks("main.yml")
-    restarting = {task["name"] for task in main if task.get("notify")}
-    assert restarting == {
+    restarting = {
+        task["name"]: task.get("when", []) for task in main if task.get("notify")
+    }
+    # The move of the Keeper voter is a growing pair's alone
+    move = restarting.pop("Move the only Keeper voter off loopback at the next start")
+    assert move[0] == "cloudfall_clickhouse_pair | bool"
+    assert set(restarting) == {
         "Install the pinned ClickHouse packages",
         "Install the managed server settings",
     }
