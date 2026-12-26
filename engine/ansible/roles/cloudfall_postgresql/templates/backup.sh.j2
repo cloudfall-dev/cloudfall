@@ -2,9 +2,10 @@
 # Managed by Cloudfall. Local changes will be overwritten.
 set -euo pipefail
 
-backup_directory="{{ cloudfall_postgresql_service.backup.directory }}"
-port="{{ cloudfall_postgresql_service.bind.port }}"
-retention_days="{{ cloudfall_postgresql_service.backup.retentionDays }}"
+# Each declared value is one literal shell word (#807).
+backup_directory={{ cloudfall_postgresql_service.backup.directory | quote }}
+port={{ cloudfall_postgresql_service.bind.port | quote }}
+retention_days={{ cloudfall_postgresql_service.backup.retentionDays | quote }}
 timestamp="$(date --utc +%Y%m%dT%H%M%SZ)"
 
 # Roles and other globals, which no pg_dump of one database holds. Role
@@ -12,9 +13,10 @@ timestamp="$(date --utc +%Y%m%dT%H%M%SZ)"
 pg_dumpall --port "${port}" --globals-only --no-role-passwords \
   --file "${backup_directory}/globals-${timestamp}.sql"
 {% for database in cloudfall_postgresql_service.postgresql.databases %}
+database={{ database.name | quote }}
 pg_dump --port "${port}" --format=custom \
-  --file "${backup_directory}/{{ database.name }}-${timestamp}.dump" \
-  "{{ database.name }}"
+  --file "${backup_directory}/${database}-${timestamp}.dump" \
+  "${database}"
 {% endfor %}
 
 find "${backup_directory}" -type f \

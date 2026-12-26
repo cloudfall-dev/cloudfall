@@ -2,9 +2,10 @@
 # Managed by Cloudfall. Local changes will be overwritten.
 set -euo pipefail
 
-backup_directory="{{ cloudfall_redis_service.backup.directory }}"
-port="{{ cloudfall_redis_service.bind.port }}"
-retention_days="{{ cloudfall_redis_service.backup.retentionDays }}"
+# Each declared value is one literal shell word (#807).
+backup_directory={{ cloudfall_redis_service.backup.directory | quote }}
+port={{ cloudfall_redis_service.bind.port | quote }}
+retention_days={{ cloudfall_redis_service.backup.retentionDays | quote }}
 timestamp="$(date --utc +%Y%m%dT%H%M%SZ)"
 
 redis-cli -p "${port}" --rdb "${backup_directory}/redis-${timestamp}.rdb" \
