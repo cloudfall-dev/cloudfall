@@ -112,12 +112,13 @@ KEY_TYPES: dict[str, str] = {
 }
 """The JSON type of each output key, by name; a shape overrides one as ``name:type``."""
 
-PLAIN_KEYS: frozenset[str] = frozenset({"pass"})
+PLAIN_KEYS: frozenset[str] = frozenset({"pass", "gatewayKey"})
 """Output keys whose names read as a credential's but whose values are not secret.
 
 The CLI masks a string under a credential's name, such as ``pass``, unless
 ``--unmask``. ``pass`` in ``operator run`` names the kind of pass the round
-made (``alerts``, ``drift``, ``autonomy``), so its schema declares it plain.
+made (``alerts``, ``drift``, ``autonomy``), so its schema declares it plain;
+``gatewayKey`` in ``logging operator-certificate`` is the key file's path.
 """
 
 KEY_PROPERTIES: dict[str, dict[str, str]] = {
@@ -693,6 +694,26 @@ CLI_COMMANDS: tuple[CommandContract, ...] = (
                 "certificates:array",
                 "delivered:array",
                 when="with `--yes`",
+            ),
+        ),
+    ),
+    CommandContract(
+        "cloudfall",
+        "logging operator-certificate",
+        CommandEffect.PROJECT,
+        "issue the management host's key and a client certificate the stack's "
+        "project CA signs, for `operator run` and `operator watch` to reach the "
+        "gateway, written outside the project under `~/.config/cloudfall/`; "
+        "the answer names the files, never key material",
+        output=(
+            _shape(
+                "status",
+                "loggingStack:string",
+                "gatewayCa:string",
+                "gatewayCert:string",
+                "gatewayKey:string",
+                "subjectName:string",
+                "expiresAt:string",
             ),
         ),
     ),

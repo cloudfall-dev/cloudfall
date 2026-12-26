@@ -100,6 +100,12 @@ key and a signing request; the CA signs only the request's public key, for
 the names and usage the stack implies, for 90 days, and a deploy renews a
 certificate within 30 days of its expiry.
 
+The management host that runs the operator is no collector, so a deploy gives
+it no certificate: `cloudfall logging operator-certificate` issues its key and
+a client certificate from the same CA and writes them outside the project,
+under `~/.config/cloudfall/` beside the age key (see the
+[operator guide](operator-guide.md#the-client-certificate)).
+
 Files provided by hand keep working: a secret already on the host is kept,
 and a certificate another CA signed is left as it is with its CA file. Do not
 commit certificates, keys, or passwords to the repository yourself.
@@ -427,7 +433,9 @@ changed.
 No token and no signing key appears in a command's answer, a receipt, the
 rendered inventory, the bridge's configuration or a log line. The deploy's
 answer lists each delivered secret under `data.delivered` with its path and
-the SHA-256 of its value, never the value.
+never the value. A token's or a signing key's entry carries no `sha256`,
+since the digest of a short key is enough to find it; every other delivered
+file's entry carries the SHA-256 of its content.
 
 The deploy ends only once the bridge reports every receiver ready, and
 otherwise fails naming the receivers that are not.

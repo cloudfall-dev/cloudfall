@@ -24,14 +24,13 @@ from cloudfall.app import (
     _sops_encrypt,
     app,
 )
-
-# treaty reads the options' types at registration
-from cloudfall.domain import ResourceId  # noqa: TC001
+from cloudfall.domain import ResourceKind
 from cloudfall.elasticsearch import ElasticsearchAccount
 from cloudfall.requirement_plan import plan_observations, planned_states
 from cloudfall.requirements import (
     ELASTIC_PASSWORD_NAME,
     MARIADB_REPLICATION_PASSWORD_NAME,
+    OwnerSelector,
     SecretRequirement,
     SecretSource,
     elasticsearch_account_reference,
@@ -40,7 +39,9 @@ from cloudfall.requirements import (
 )
 from cloudfall.secret_store import (
     ERROR_KEY_EXISTS,
+    ERROR_REQUIREMENT_UNKNOWN,
     SecretStore,
+    input_requirement,
     needs_input,
     secret_requirements,
 )
@@ -253,6 +254,16 @@ def secrets_generate(
     )
 
 
+app.scalar(
+    OwnerSelector,
+    parse=OwnerSelector.from_boundary,
+    pattern=(
+        rf"(?:(?:{'|'.join(kind.value for kind in ResourceKind)})/)?"
+        r"[a-z][a-z0-9]*(-[a-z0-9]+)*"
+    ),
+)
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SecretsInputArgs(SecretsDirArgs):
     """Arguments of ``secrets input``."""
@@ -260,8 +271,11 @@ class SecretsInputArgs(SecretsDirArgs):
     name: str = Arg(
         description="Secret requirement to supply, as `requirements show` names it"
     )
-    owner: ResourceId = Flag(
-        description="Id of the resource that yields it, such as a LoggingStack"
+    owner: OwnerSelector = Flag(
+        description=(
+            "Id of the resource that yields it, such as a LoggingStack, or "
+            "`<Kind>/<id>` when resources of two kinds share the id"
+        )
     )
     value: str | None = Flag(
         default=None,
@@ -309,7 +323,7 @@ def secrets_input(
     """Store the value a person supplies for one input secret."""
     secret = _input_secret(fleet, args.name, args.owner)
     prompt = (
-        f"Value for {secret.name.value} of {args.owner.value} "
+        f"Value for {secret.name.value} of {args.owner} "
         f"(lands on the host at {secret.path.value})"
     )
     if args.value is not None:
@@ -339,26 +353,15 @@ def secrets_input(
 
 
 def _input_secret(
-    fleet: Fleet, name: str, owner: ResourceId
+    fleet: Fleet, name: str, owner: OwnerSelector
 ) -> SecretRequirement:
-    for server in requirements_of(fleet.inventory):
-        for requirement in server.requirements:
-            secret = requirement.spec
-            if (
-                not isinstance(secret, SecretRequirement)
-                or secret.name.value != name
-                or requirement.owner.resource_id != owner
-            ):
-                continue
-            if secret.source is not SecretSource.INPUT:
-                message = (
-                    f"{name} of {owner.value} is generated, not typed: run "
-                    "`cloudfall secrets generate`"
-                )
-                raise Exit.PRECONDITION(message, context={"code": "secrets_not_input"})
-            return secret
-    message = f"no secret requirement {name} of {owner.value} is declared"
-    raise Exit.NOT_FOUND(message, context={"code": "secrets_requirement_unknown"})
+    try:
+        return input_requirement(requirements_of(fleet.inventory), name, owner)
+    except SecretsError as error:
+        context = {"code": error.code}
+        if error.code == ERROR_REQUIREMENT_UNKNOWN:
+            raise Exit.NOT_FOUND(error.message, context=context) from error
+        raise Exit.PRECONDITION(error.message, context=context) from error
 
 
 @secrets.command(

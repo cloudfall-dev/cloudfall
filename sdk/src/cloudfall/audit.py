@@ -76,6 +76,8 @@ if TYPE_CHECKING:
         DomainInventory,
         ElasticsearchService,
         FirewallRequirement,
+        Heartbeat,
+        LoggingAlerting,
         LoggingStackInventory,
         MariadbService,
         PlatformInventory,
@@ -105,6 +107,13 @@ _MARIADB_SETTINGS_SECTION = "mariadbd"
 _MARIADB_THREAD_RUNNING = "Yes"
 KIBANA_UNIT = "kibana.service"
 RECEIVERS_UNIT = "cloudfall-receivers.service"
+HEARTBEAT_RULE_NAME = "cloudfall_heartbeat_missed"
+"""The name every heartbeat's Prometheus rule has; its ``heartbeat`` label tells
+them apart (S-032)."""
+WATCHDOG_ACTIVE = "active"
+"""What inspect records of a watchdog Alertmanager lists active and not
+silenced (S-032)."""
+WATCHDOG_SILENCED = "silenced"
 KIBANA_CONFIGURATION_DIRECTORY = "/etc/kibana"
 KIBANA_CA_PATH = f"{KIBANA_CONFIGURATION_DIRECTORY}/elasticsearch-ca.crt"
 """Where the Kibana role copies the project CA the node's HTTPS is verified against."""
@@ -279,6 +288,7 @@ def audit_inventory(
             receivers_digest=_receivers_digest(
                 inventory, stacks_by_backend.get(server.resource_id)
             ),
+            stack_alerting=_stack_alerting(stacks_by_backend.get(server.resource_id)),
             elasticsearch_nodes=tuple(
                 service
                 for service in inventory.services
@@ -324,6 +334,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     logging_packages: tuple[PackageRequirement, ...] = (),
     dashboards: Mapping[str, str] | None = None,
     receivers_digest: Sha256Digest | None = None,
+    stack_alerting: LoggingAlerting | None = None,
     elasticsearch_nodes: tuple[ServiceInventory, ...] = (),
     rabbitmq_nodes: Mapping[ResourceId, tuple[str, ...]] | None = None,
     kibana: tuple[_KibanaContext, ...] = (),
@@ -388,6 +399,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     checks.extend(_audit_alert_rules(alert_rules, snapshot))
     if receivers_digest is not None:
         checks.append(_audit_receivers_bridge(receivers_digest, snapshot))
+    checks.extend(_audit_watchers(stack_alerting, snapshot))
     checks.extend(
         _audit_component_environment(
             components, environment_receipts, snapshot
@@ -2807,6 +2819,206 @@ def _audit_receivers_bridge(
     )
 
 
+def _stack_alerting(stack: LoggingStackInventory | None) -> LoggingAlerting | None:
+    return None if stack is None else stack.alerting
+
+
+def _audit_watchers(
+    alerting: LoggingAlerting | None, snapshot: ObservedServerSnapshot
+) -> tuple[AuditCheck, ...]:
+    """Check the heartbeats and the outside watch a backend's stack declares (S-032).
+
+    A stack without either has neither check.
+    """
+    if alerting is None:
+        return ()
+    checks: list[AuditCheck] = []
+    if alerting.heartbeats is not None:
+        checks.append(_audit_heartbeats(alerting.heartbeats, snapshot))
+    if alerting.outside_watch is not None:
+        checks.append(_audit_outside_watch(snapshot))
+    return tuple(checks)
+
+
+def _audit_heartbeats(
+    heartbeats: tuple[Heartbeat, ...], snapshot: ObservedServerSnapshot
+) -> AuditCheck:
+    """Check every declared heartbeat has its rule and the bridge lists them (S-032-12).
+
+    Compliant when Prometheus has one ``cloudfall_heartbeat_missed`` rule with
+    health ``ok`` per declared heartbeat and none for another, and the bridge
+    lists exactly the declared heartbeats. Drift otherwise. Unknown when
+    Prometheus' rules or the bridge's status was not read. A late heartbeat,
+    whose rule fires, is no drift: its alert says so.
+    """
+    declared = [heartbeat.resource_id.value for heartbeat in heartbeats]
+    desired = {
+        "rules": [{"heartbeat": name, "health": "ok"} for name in declared],
+        "bridge": declared,
+    }
+    alerting = _optional_mapping(snapshot.spec.get("alerting"))
+    rules = _observed_heartbeat_rules(alerting)
+    listed = _bridge_heartbeats(alerting)
+    not_read = [
+        what
+        for what, value in (
+            ("Prometheus' rules", rules),
+            ("the receivers bridge's heartbeats", listed),
+        )
+        if value is None
+    ]
+    observed = (
+        None
+        if rules is None and listed is None
+        else {"rules": rules, "bridge": listed}
+    )
+    if rules is None or listed is None:
+        return AuditCheck(
+            check="alerting.heartbeats",
+            status=AuditStatus.UNKNOWN,
+            desired=desired,
+            observed=observed,
+            message=f"{' and '.join(not_read)} were not read",
+        )
+    problems = _heartbeat_rule_problems(declared, rules)
+    if sorted(listed) != sorted(declared):
+        problems.append(
+            f"the bridge lists {_names(listed)} instead of {_names(declared)}"
+        )
+    if problems:
+        return AuditCheck(
+            check="alerting.heartbeats",
+            status=AuditStatus.DRIFT,
+            desired=desired,
+            observed=observed,
+            message="; ".join(problems),
+        )
+    return AuditCheck(
+        check="alerting.heartbeats",
+        status=AuditStatus.COMPLIANT,
+        desired=desired,
+        observed=observed,
+        message=(
+            "every declared heartbeat has a healthy rule and the bridge lists "
+            "exactly the declared heartbeats"
+        ),
+    )
+
+
+def _heartbeat_rule_problems(
+    declared: list[str], rules: list[dict[str, object]]
+) -> list[str]:
+    healths: dict[str, list[object]] = {}
+    for rule in rules:
+        healths.setdefault(str(rule["heartbeat"]), []).append(rule["health"])
+    problems: list[str] = []
+    for name in declared:
+        found = healths.get(name, [])
+        if not found:
+            problems.append(f"no {HEARTBEAT_RULE_NAME} rule for {name}")
+        elif len(found) > 1:
+            problems.append(f"{len(found)} {HEARTBEAT_RULE_NAME} rules for {name}")
+        elif found[0] != "ok":
+            problems.append(f"the rule for {name} has health {found[0]}")
+    problems.extend(
+        f"a {HEARTBEAT_RULE_NAME} rule for {name}, which is not declared"
+        for name in sorted(set(healths) - set(declared))
+    )
+    return problems
+
+
+def _names(names: list[str]) -> str:
+    return ", ".join(names) if names else "none"
+
+
+def _observed_heartbeat_rules(
+    alerting: Mapping[str, object] | None,
+) -> list[dict[str, object]] | None:
+    """Return each loaded heartbeat rule, by heartbeat; ``None`` when not read."""
+    if alerting is None or alerting.get("prometheusAvailable") is not True:
+        return None
+    rules: list[dict[str, object]] = []
+    for raw_rule in _alerting_rule_entries(alerting, "rulesJson"):
+        if raw_rule.get("name") != HEARTBEAT_RULE_NAME:
+            continue
+        labels = _optional_mapping(raw_rule.get("labels"))
+        heartbeat = None if labels is None else labels.get("heartbeat")
+        if not isinstance(heartbeat, str):
+            continue
+        rules.append({"heartbeat": heartbeat, "health": raw_rule.get("health")})
+    return sorted(rules, key=lambda rule: str(rule["heartbeat"]))
+
+
+def _bridge_heartbeats(alerting: Mapping[str, object] | None) -> list[str] | None:
+    """Return the heartbeats the bridge's status listed; ``None`` when not read."""
+    bridge = None if alerting is None else _optional_mapping(alerting.get("bridge"))
+    if bridge is None or bridge.get("statusAvailable") is not True:
+        return None
+    if bridge.get("heartbeats") is None:
+        return None
+    return [_string(item, "id") for item in _mapping_sequence(bridge, "heartbeats")]
+
+
+def _audit_outside_watch(snapshot: ObservedServerSnapshot) -> AuditCheck:
+    """Check the watchdog is being sent to the outside watch (S-032-12).
+
+    Compliant when Alertmanager lists ``cloudfall_watchdog`` active and not
+    silenced and the URL file exists. Drift otherwise. Unknown when
+    Alertmanager was not read. It does not claim the outside check received
+    the watchdog (Q-1): the check's own page shows that. Only the file's
+    existence is recorded, never its content.
+    """
+    desired = {"watchdog": WATCHDOG_ACTIVE, "urlFileExists": True}
+    alerting = _optional_mapping(snapshot.spec.get("alerting"))
+    evidence = (
+        None if alerting is None else _optional_mapping(alerting.get("outsideWatch"))
+    )
+    if evidence is None:
+        return AuditCheck(
+            check="alerting.outsideWatch",
+            status=AuditStatus.UNKNOWN,
+            desired=desired,
+            observed=None,
+            message="the observation carries no outside watch evidence",
+        )
+    watchdog = evidence.get("watchdog")
+    url_file_exists = evidence.get("urlFileExists") is True
+    observed = {"watchdog": watchdog, "urlFileExists": url_file_exists}
+    if evidence.get("alertmanagerAvailable") is not True:
+        return AuditCheck(
+            check="alerting.outsideWatch",
+            status=AuditStatus.UNKNOWN,
+            desired=desired,
+            observed=observed,
+            message="Alertmanager's alerts were not read",
+        )
+    problems = []
+    if watchdog == WATCHDOG_SILENCED:
+        problems.append("the watchdog is silenced in Alertmanager")
+    elif watchdog != WATCHDOG_ACTIVE:
+        problems.append("Alertmanager lists no active watchdog")
+    if not url_file_exists:
+        problems.append("the outside watch's URL file is missing")
+    if problems:
+        return AuditCheck(
+            check="alerting.outsideWatch",
+            status=AuditStatus.DRIFT,
+            desired=desired,
+            observed=observed,
+            message="; ".join(problems),
+        )
+    return AuditCheck(
+        check="alerting.outsideWatch",
+        status=AuditStatus.COMPLIANT,
+        desired=desired,
+        observed=observed,
+        message=(
+            "the watchdog is being sent: it is active and not silenced in "
+            "Alertmanager and the URL file exists"
+        ),
+    )
+
+
 def _audit_alert_rules(
     alert_rules: tuple[AlertRuleInventory, ...],
     snapshot: ObservedServerSnapshot,
@@ -2853,33 +3065,45 @@ def _observed_rules_of(
 def _observed_alert_rules(
     alerting: Mapping[str, object], rules_json: str
 ) -> dict[str, dict[str, object]]:
+    observed: dict[str, dict[str, object]] = {}
+    for raw_rule in _alerting_rule_entries(alerting, rules_json):
+        name = raw_rule.get("name")
+        if not isinstance(name, str):
+            continue
+        observed[name] = {
+            "name": name,
+            "health": raw_rule.get("health"),
+            "state": raw_rule.get("state"),
+            "loaded": True,
+        }
+    return observed
+
+
+def _alerting_rule_entries(
+    alerting: Mapping[str, object], rules_json: str
+) -> tuple[Mapping[str, object], ...]:
+    """Return every alerting rule of a recorded rules API answer, in its order.
+
+    An answer that is not the rules API's shape lists none.
+    """
     raw_rules_json = alerting.get(rules_json)
     if not isinstance(raw_rules_json, str):
-        return {}
+        return ()
     try:
         payload = cast("object", json.loads(raw_rules_json))
     except json.JSONDecodeError:
-        return {}
+        return ()
     if not isinstance(payload, dict):
-        return {}
+        return ()
     data = payload.get("data")
     if not isinstance(data, dict):
-        return {}
-    observed: dict[str, dict[str, object]] = {}
-    for group in _mapping_values_sequence(data.get("groups")):
-        for raw_rule in _mapping_values_sequence(group.get("rules")):
-            if raw_rule.get("type") != "alerting":
-                continue
-            name = raw_rule.get("name")
-            if not isinstance(name, str):
-                continue
-            observed[name] = {
-                "name": name,
-                "health": raw_rule.get("health"),
-                "state": raw_rule.get("state"),
-                "loaded": True,
-            }
-    return observed
+        return ()
+    return tuple(
+        raw_rule
+        for group in _mapping_values_sequence(data.get("groups"))
+        for raw_rule in _mapping_values_sequence(group.get("rules"))
+        if raw_rule.get("type") == "alerting"
+    )
 
 
 def _audit_component_environment(

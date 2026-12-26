@@ -38,7 +38,7 @@ from cloudfall.application_receivers import (
     FINE_GRAINED_TOKEN_PREFIX,
     receiver_credentials,
 )
-from cloudfall.domain import OutsideWatchUrl, ResourceKind
+from cloudfall.domain import OutsideWatchUrl, ResourceKind, Sha256Digest
 from cloudfall.observation import ObservationSet
 from cloudfall.pki import CertificateState
 from cloudfall.requirement_plan import planned_states
@@ -157,16 +157,22 @@ class StagedFile:
     channel token, whose store is the source of truth."""
     group: str | None = None
     """The group that reads it, when not the role's default (``root``)."""
+    credential: bool = False
+    """A credential alone (a receiver's token or signing key): the deploy's
+    answer leaves its digest out, which would let a short one be found (#709)."""
 
 
 @dataclass(frozen=True, slots=True)
 class DeliveredFile:
-    """One file staged for a server: where it lands and its hash, never the content."""
+    """One file staged for a server: where it lands and its hash, never the content.
+
+    A credential file has no ``sha256``: the digest of a short key finds it.
+    """
 
     server: ResourceId
     name: str
     path: str
-    sha256: str
+    sha256: Sha256Digest | None
     replaces: bool
 
     def as_dict(self) -> dict[str, object]:
@@ -175,7 +181,7 @@ class DeliveredFile:
             "server": self.server.value,
             "name": self.name,
             "path": self.path,
-            "sha256": self.sha256,
+            **({} if self.sha256 is None else {"sha256": self.sha256.value}),
             "replaces": self.replaces,
         }
 
@@ -571,6 +577,7 @@ def receiver_credential_files(
             "0640",
             force=True,
             group=BRIDGE_GROUP,
+            credential=True,
         )
         for credential in receiver_credentials(inventory, stack)
     ]
@@ -703,7 +710,11 @@ def staged_files(
                     item.server,
                     item.name,
                     item.path,
-                    hashlib.sha256(item.content.encode("utf-8")).hexdigest(),
+                    None
+                    if item.credential
+                    else Sha256Digest(
+                        hashlib.sha256(item.content.encode("utf-8")).hexdigest()
+                    ),
                     item.force,
                 )
             )

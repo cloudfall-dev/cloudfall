@@ -182,6 +182,41 @@ class RequirementOwner:
 
 
 @dataclass(frozen=True, slots=True)
+class OwnerSelector:
+    """The owner a command names: a resource id, or ``<Kind>/<id>`` with its kind.
+
+    A bare id matches an owner of any kind; ``Application/crm`` only the
+    Application ``crm`` (#709).
+    """
+
+    kind: ResourceKind | None
+    resource_id: ResourceId
+
+    @classmethod
+    def from_boundary(cls, value: object) -> OwnerSelector:
+        """Read ``<id>`` or ``<Kind>/<id>``; an unknown kind raises ``ValueError``."""
+        if not isinstance(value, str):
+            message = f"owner must be a string, got {type(value).__name__}"
+            raise TypeError(message)
+        kind, slash, resource_id = value.partition("/")
+        if not slash:
+            return cls(None, ResourceId(value))
+        return cls(ResourceKind(kind), ResourceId(resource_id))
+
+    def matches(self, owner: RequirementOwner) -> bool:
+        """Return whether ``owner`` is the resource this names."""
+        return owner.resource_id == self.resource_id and (
+            self.kind is None or owner.kind is self.kind
+        )
+
+    def __str__(self) -> str:
+        """Return the owner as it was written."""
+        if self.kind is None:
+            return self.resource_id.value
+        return f"{self.kind.value}/{self.resource_id.value}"
+
+
+@dataclass(frozen=True, slots=True)
 class VolumeRequirement:
     """A filesystem mounted at ``path`` before ``units`` start (S-014).
 

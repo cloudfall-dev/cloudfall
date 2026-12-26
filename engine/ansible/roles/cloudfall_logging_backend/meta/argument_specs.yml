@@ -225,8 +225,10 @@ argument_specs:
                     required: true
               heartbeats:
                 description: >-
-                  Watchers that must check in through the bridge (S-032);
-                  declared only, the role renders nothing for them yet
+                  Watchers that must check in through the bridge (S-032):
+                  one cloudfall_heartbeat_missed rule each, the bridge's
+                  cloudfall-receivers scrape job and the gateway's
+                  /api/v1/heartbeats/<id> route
                 type: list
                 elements: dict
                 options:
