@@ -428,6 +428,7 @@ def _rejoin_play(
     cluster: dict[str, object] | None,
     *,
     holds_data: bool,
+    check: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
     state = fresh_state()
     if cluster is not None:
@@ -449,6 +450,7 @@ def _rejoin_play(
             "cloudfall_rabbitmq_node_data_path": str(data),
         },
         hostvars=HOSTVARS,
+        check=check,
     )
     return done, state_path, log
 
@@ -519,6 +521,18 @@ def test_s023_15_an_empty_node_nobody_answers_for_is_not_started(
 
     assert done.returncode != 0
     assert "it would form a cluster of its own" in done.stdout
+    assert not any("forget_cluster_node" in call for call in _log(log))
+
+
+@requires_ansible
+def test_a_dry_run_of_a_new_service_of_three_previews_every_node(
+    tmp_path: Path,
+) -> None:
+    # A dry run starts no node: the home of a new service of three does not
+    # answer when the next node is previewed, and the preview goes on
+    done, _, log = _rejoin_play(tmp_path, "h2", None, holds_data=False, check=True)
+
+    assert done.returncode == 0, done.stdout + done.stderr
     assert not any("forget_cluster_node" in call for call in _log(log))
 
 
