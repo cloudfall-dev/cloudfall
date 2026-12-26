@@ -1,0 +1,46 @@
+---
+# The hosts-file lines the DNS provider writes (S-011-2): each collector pins
+# the logging gateway name there, marked by the comment
+# cloudfall_logging_collector's gateway_name.yml ends the line with. Only those
+# lines are kept,
+# so the plan can state the gateway name without contacting the server. A
+# missing hosts file records no evidence: the provider cannot pin a name in it,
+# so the plan leaves the name unchecked rather than promising a pin.
+- name: Check whether the hosts file exists
+  ansible.builtin.stat:
+    path: "{{ cloudfall_inspect_hosts_file }}"
+    get_checksum: false
+  register: cloudfall_inspect_hosts_file_stat
+
+- name: Read the hosts file
+  ansible.builtin.slurp:
+    src: "{{ cloudfall_inspect_hosts_file }}"
+  register: cloudfall_inspect_hosts_file_content
+  when: cloudfall_inspect_hosts_file_stat.stat.exists
+
+- name: Attach the hosts-file lines the DNS provider wrote
+  ansible.builtin.set_fact:
+    cloudfall_inspect_snapshot: >-
+      {{
+        cloudfall_inspect_snapshot | combine(
+          {'spec': {'hostsFile': {
+            'path': cloudfall_inspect_hosts_file,
+            'managedEntries': cloudfall_inspect_hosts_entries}}},
+          recursive=true
+        )
+      }}
+  when: cloudfall_inspect_hosts_file_stat.stat.exists
+  vars:
+    cloudfall_inspect_hosts_entries: >-
+      {%- set entries = [] -%}
+      {%- for line in (cloudfall_inspect_hosts_file_content.content
+                       | b64decode).splitlines() -%}
+      {%- set found = line | regex_search(cloudfall_inspect_hosts_pattern,
+                                          '\\1', '\\2') -%}
+      {%- if found -%}
+      {%- set _ = entries.append({'address': found[0], 'name': found[1]}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ entries }}
+    cloudfall_inspect_hosts_pattern: >-
+      ^\s*([^#\s]+)\s+(\S+)\s+# cloudfall logging gateway\s*$

@@ -228,7 +228,15 @@ certificates; S-011-3, S-011-8 and S-011-10 rest on unit tests. Landed, slice by
   `met` when the observed ruleset already admits every source or there is nothing to open, a pin
   `met` when that version is installed. Each server names its observation's file and time and
   says `stale` past 24 hours. With no observation, or none of a type, a state is `unchecked`
-  (`unobserved`); the `dns-name` always is, since no observation reads the hosts file the DNS
-  provider writes. This replaces the project-only reading and the `unchecked` of the slices
-  above. S-011-2 holds in part: every type but the `dns-name` gets its state, and the
-  `dns-name`'s state is cloudfall-dev/cloudfall#795
+  (`unobserved`). This replaces the project-only reading and the `unchecked` of the slices
+  above
+- Gateway name state (cloudfall-dev/cloudfall#795): `inspect` records, as `hostsFile`, the
+  `/etc/hosts` lines the DNS provider wrote (those marked `# cloudfall logging gateway`), and
+  the plan states the `dns-name` from the observation of every collector that pins it: `met`
+  when each pins the name to the address the deploy would write, `will-create` when one lacks
+  that pin or pins another address (`observation`). A collector without an observation, or with
+  one taken before this evidence existed, leaves it `unchecked` (`unobserved`), as does a name no
+  collector pins, which DNS resolves. Staleness shows on each collector's own observation, as
+  for the other types. With this, every type of S-011-2 gets its state in the plan. Checked
+  with the inspect tasks run on a scratch hosts file and on observation fixtures; no Debian
+  host yet

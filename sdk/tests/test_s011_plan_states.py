@@ -140,7 +140,7 @@ def test_s011_2_the_plan_lists_each_requirement_with_its_state(
             ("secret", "smtp-password-operations-email", "needs-input"),
             ("certificate", "logging-gateway", "will-create"),
             ("certificate", "logging-collector", "will-create"),
-            # No observation reads the hosts file the DNS provider writes
+            # The fixtures predate the hosts-file evidence the DNS name needs
             ("dns-name", "logging-gateway", "unchecked"),
             ("package", "loki", "will-create"),
             ("package", "grafana", "will-create"),
@@ -275,3 +275,110 @@ def test_s011_2_without_an_observation_host_states_stay_unchecked(
                 assert item["basis"] == "project"
                 continue
             assert (item["state"], item["basis"]) == ("unchecked", "unobserved")
+
+
+GATEWAY = "logs.example.internal"
+
+
+def _pins(*entries: tuple[str, str]) -> object:
+    """Record the hosts-file lines the DNS provider wrote on a collector."""
+
+    def change(spec: dict[str, object]) -> None:
+        spec["hostsFile"] = {
+            "path": "/etc/hosts",
+            "managedEntries": [
+                {"address": address, "name": name} for address, name in entries
+            ],
+        }
+
+    return change
+
+
+def _just_observed(spec: dict[str, object]) -> None:
+    spec["observedAt"] = NOW.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _gateway_name(servers: list[dict[str, object]]) -> tuple[str, str]:
+    for item in servers[0]["requirements"]:  # type: ignore[attr-defined]
+        if item["type"] == "dns-name":
+            return str(item["state"]), str(item["basis"])
+    raise AssertionError(servers)
+
+
+def test_s011_2_the_gateway_name_is_met_when_every_collector_pins_it(
+    tmp_path: Path,
+) -> None:
+    project, environment = _project(tmp_path)
+    # h1 is the backend and a collector, h2 reaches the backend's IPv4
+    _edit(project, "h1", _pins(("127.0.0.1", GATEWAY)))
+    _edit(project, "h2", _pins(("203.0.113.11", GATEWAY)))
+    for host in ("h1", "h2"):
+        _edit(project, host, _just_observed)
+
+    servers = _plan(project, environment, "logging", "deploy")
+
+    assert _gateway_name(servers) == ("met", "observation")
+    assert [server["observation"]["stale"] for server in servers] == [  # type: ignore[index]
+        False,
+        False,
+    ]
+    assert not (tmp_path / "record").exists()
+    assert _plan(project, environment, "requirements", "show") == servers
+
+
+def test_s011_2_the_gateway_name_will_be_created_where_a_pin_is_missing(
+    tmp_path: Path,
+) -> None:
+    project, environment = _project(tmp_path)
+    _edit(project, "h1", _pins(("127.0.0.1", GATEWAY)))
+    # A pin to another address is rewritten by the deploy, as a missing one is
+    _edit(project, "h2", _pins(("10.9.9.9", GATEWAY)))
+
+    assert _gateway_name(_plan(project, environment, "logging", "deploy")) == (
+        "will-create",
+        "observation",
+    )
+
+    _edit(project, "h2", _pins())
+
+    assert _gateway_name(_plan(project, environment, "logging", "deploy")) == (
+        "will-create",
+        "observation",
+    )
+
+
+def test_s011_2_the_gateway_name_is_unchecked_without_each_collectors_evidence(
+    tmp_path: Path,
+) -> None:
+    project, environment = _project(tmp_path)
+    _edit(project, "h1", _pins(("127.0.0.1", GATEWAY)))
+
+    # h2's observation predates the hosts-file evidence: still valid
+    assert _gateway_name(_plan(project, environment, "logging", "deploy")) == (
+        "unchecked",
+        "unobserved",
+    )
+
+    (project / "tmp" / "observed" / "h2.json").unlink()
+
+    assert _gateway_name(_plan(project, environment, "logging", "deploy")) == (
+        "unchecked",
+        "unobserved",
+    )
+
+
+def test_s011_2_a_gateway_name_from_an_old_observation_says_it_is_old(
+    tmp_path: Path,
+) -> None:
+    project, environment = _project(tmp_path)
+    _edit(project, "h1", _pins(("127.0.0.1", GATEWAY)))
+    _edit(project, "h2", _pins(("203.0.113.11", GATEWAY)))
+
+    servers = _plan(project, environment, "logging", "deploy")
+
+    # The fixtures were observed long ago: the state stands, flagged as old
+    assert _gateway_name(servers) == ("met", "observation")
+    for server in servers:
+        observation = server["observation"]
+        assert isinstance(observation, dict)
+        assert observation["stale"] is True
