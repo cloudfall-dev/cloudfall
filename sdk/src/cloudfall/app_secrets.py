@@ -285,6 +285,13 @@ class SecretsInputArgs(SecretsDirArgs):
             "--value-from-file or --value-from-env so it stays out of shell history"
         ),
     )
+    replace: bool = Flag(
+        default=False,
+        description=(
+            "Overwrite the value already stored for this name and owner, to "
+            "rotate it; refused when none is stored"
+        ),
+    )
 
 
 @secrets.command(
@@ -292,8 +299,9 @@ class SecretsInputArgs(SecretsDirArgs):
     description=(
         "Store one secret a requirement marks `input`, typed at a terminal with "
         "echo off or read with --value-from-file or --value-from-env, "
-        "sops-encrypted under secrets/; a stored key is never overwritten. Off "
-        "a terminal without either it exits 4 with INPUT_REQUIRED"
+        "sops-encrypted under secrets/; a stored key is overwritten only with "
+        "--replace, which refuses a key not stored yet. Off a terminal without "
+        "either it exits 4 with INPUT_REQUIRED"
     ),
     danger_level="mutating",
     interactive=True,
@@ -313,6 +321,13 @@ class SecretsInputArgs(SecretsDirArgs):
             (
                 "cloudfall secrets input smtp-password-operations-email "
                 "--owner operations"
+            ),
+        ),
+        (
+            "Rotate the SMTP password stored for that receiver",
+            (
+                "cloudfall secrets input smtp-password-operations-email "
+                "--owner operations --replace"
             ),
         ),
     ],
@@ -338,15 +353,21 @@ def secrets_input(
         "updated" if store.source_path(secret.reference).is_file() else "created"
     )
     try:
-        stored = store.write(secret.reference, value)
+        stored = (
+            store.replace(secret.reference, value)
+            if args.replace
+            else store.write(secret.reference, value)
+        )
     except SecretsError as error:
         if error.code == ERROR_KEY_EXISTS:
-            raise Exit.CONFLICT(error.message, context={"code": error.code}) from error
+            message = f"{error.message}; pass --replace to rotate it"
+            raise Exit.CONFLICT(message, context={"code": error.code}) from error
         raise Exit.PRECONDITION(error.message, context={"code": error.code}) from error
     return SecretsInputPayload(
         {
             "status": "ok",
             "effect": effect,
+            "replaced": args.replace,
             "written": [{"name": secret.name.value, **stored.as_dict()}],
         }
     )

@@ -61,6 +61,7 @@ exclude = [
     "/.agents",
     "/.claude",
     "/uv.lock",
+    "/.test_durations",
     "/evaluations",
     "/site",
     "/tmp",

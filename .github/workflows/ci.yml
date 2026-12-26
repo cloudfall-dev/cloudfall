@@ -102,10 +102,36 @@ jobs:
         if: steps.python.outputs.supported != 'false' && steps.suite.outputs.suite != 'none'
         run: uv sync --locked
 
+      # The Prometheus Debian 13 ships, as the backend's hosts run it, so the
+      # host alert's rule test (engine/tests/test_s030_host_down_render.py)
+      # runs in whichever shard collects it; CLOUDFALL_REQUIRE_PROMTOOL fails
+      # that test without it. A tree that runs its suite whole (0.7.x) predates the
+      # rule test, so it needs no promtool (D-30)
+      - name: Install promtool
+        if: >-
+          steps.python.outputs.supported != 'false'
+          && steps.suite.outputs.suite != 'none' && steps.suite.outputs.suite != 'whole'
+        env:
+          PROMETHEUS_VERSION: "2.53.3"
+          PROMETHEUS_SHA256: ebe549477a699c464a0cef0d8d55c0cc9972a1b301fc910b5f260cfc3e08f6a3
+        run: |
+          release="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/${release}.tar.gz" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${release}.tar.gz"
+          echo "${PROMETHEUS_SHA256}  ${RUNNER_TEMP}/${release}.tar.gz" | sha256sum --check --strict
+          tar --extract --gzip --file "${RUNNER_TEMP}/${release}.tar.gz" \
+            --directory "${RUNNER_TEMP}" "${release}/promtool"
+          install -D --mode 0755 "${RUNNER_TEMP}/${release}/promtool" "${RUNNER_TEMP}/bin/promtool"
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/bin/promtool" --version
+
       - name: Test
         if: >-
           steps.python.outputs.supported != 'false'
           && steps.suite.outputs.suite != 'none' && steps.suite.outputs.suite != 'whole'
+        env:
+          CLOUDFALL_REQUIRE_PROMTOOL: "1"
         run: >-
           uv run pytest -n auto --splits 4 --group ${{ matrix.shard }}
           --splitting-algorithm least_duration
@@ -178,6 +204,32 @@ jobs:
       - name: Type-check
         if: steps.python.outputs.supported != 'false'
         run: uv run mypy
+
+      # The receivers bridge runs on the host's python3, "for Python 3.11 and
+      # later" (Debian 12's): its tests again, with the program on 3.11, and a
+      # test that fails unless the program's interpreter reports 3.11; once,
+      # as the program's interpreter does not depend on the suite's. A release
+      # line's tree that predates the bridge (0.7.x) passes with a notice; on a
+      # push or pull request, which has no ref, a missing test file fails (D-30)
+      - name: Receivers bridge on Python 3.11
+        if: steps.python.outputs.supported != 'false' && matrix.python == '3.14'
+        env:
+          CLOUDFALL_RECEIVERS_PYTHON_VERSION: "3.11"
+          REF: ${{ inputs.ref }}
+        run: |
+          if [ ! -f engine/tests/test_s030_receivers_bridge.py ]; then
+            if [ -z "${REF}" ]; then
+              echo "::error::engine/tests/test_s030_receivers_bridge.py is missing"
+              exit 1
+            fi
+            echo "::notice::this tree has no receivers bridge, so nothing runs on 3.11 (D-30)"
+            exit 0
+          fi
+          uv python install 3.11
+          CLOUDFALL_RECEIVERS_PYTHON="$(uv python find --no-project 3.11)"
+          export CLOUDFALL_RECEIVERS_PYTHON
+          "${CLOUDFALL_RECEIVERS_PYTHON}" --version
+          uv run pytest engine/tests/test_s030_receivers_bridge.py
 
       - name: Demo
         if: steps.python.outputs.supported != 'false'

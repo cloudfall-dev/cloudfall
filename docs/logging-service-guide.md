@@ -406,14 +406,13 @@ sops-encrypted in
 `secrets/<environment>/application-receivers/<application>.env`, under the
 secret's name upper-cased with `-` turned to `_` (`GITHUB_ISSUES_TOKEN`).
 
-It never replaces a stored secret: a second `secrets input` of the same one
-exits with `CONFLICT` and `secrets_key_exists`, and no command replaces one.
-To replace a token, edit the application's file as the [secrets
-guide](secrets-guide.md) edits any encrypted fragment, change that key's
-line, then deploy:
+A second `secrets input` of the same one exits with `CONFLICT` and
+`secrets_key_exists`. To replace a token or a signing key, type the new one
+with `--replace` and deploy, as [Rotating a typed
+secret](secrets-guide.md#rotating-a-typed-secret) says:
 
 ```console
-sops secrets/production/application-receivers/crm.env
+uv run cloudfall secrets input github-issues-token --owner crm --replace
 uv run cloudfall logging deploy --yes
 ```
 

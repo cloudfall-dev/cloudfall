@@ -11,6 +11,7 @@ live hosts and are listed in the pull request as unverified.
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import os
@@ -37,6 +38,7 @@ from cloudfall_engine.ansible_inventory import render_ansible_inventory
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from mariadb_project import SCHEMAS, mariadb_service, write_project
 from mariadb_server import fresh_state, write_client
+from moved_tree import copy_moved, moved
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -494,6 +496,20 @@ class Server:
         self.hash_file = controller / "mariadb-main-billing.hash"
         self.hash_file.write_text(NATIVE, encoding="utf-8")
 
+    def copy_to(self, tmp_path: Path) -> Server:
+        """Return this server as it is now, moved to ``tmp_path`` (``copy_moved``)."""
+        source = self.tmp_path
+        copy_moved(source, tmp_path)
+        server = copy.copy(self)
+        server.tmp_path = tmp_path
+        server.client = moved(self.client, source, tmp_path)
+        server.state_path = moved(self.state_path, source, tmp_path)
+        server.log = moved(self.log, source, tmp_path)
+        server.tasks = moved(self.tasks, source, tmp_path)
+        server.host_state = moved(self.host_state, source, tmp_path)
+        server.hash_file = moved(self.hash_file, source, tmp_path)
+        return server
+
     def converge(self, service: dict[str, Any]) -> tuple[str, int]:
         """Run both task files at -vvv with --diff; return the output and changes."""
         play = [
@@ -588,13 +604,46 @@ SOURCES = {
 }
 
 
+class Converged:
+    """A fresh server's first converge with remote access from ``SOURCES``.
+
+    The same for every test that starts from it, so it runs once per lock
+    flag, per module and per xdist worker; a test gets a copy in its own
+    ``tmp_path``, with what the converge printed and changed.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        """Keep the converged servers in ``directory``, one folder each."""
+        self.directory = directory
+        self.servers: dict[str, tuple[Server, str, int]] = {}
+
+    def copy(
+        self, tmp_path: Path, locked_flag: str = "true"
+    ) -> tuple[Server, str, int]:
+        """Return the converged server copied to ``tmp_path``, its output, changes."""
+        if locked_flag not in self.servers:
+            directory = self.directory / f"converged-{len(self.servers)}"
+            directory.mkdir()
+            server = Server(directory, locked_flag)
+            output, changed = server.converge(
+                _role_service(CRM, BILLING, remoteAccess=SOURCES)
+            )
+            self.servers[locked_flag] = (server, output, changed)
+        server, output, changed = self.servers[locked_flag]
+        return server.copy_to(tmp_path), output, changed
+
+
+@pytest.fixture(scope="module")
+def converged(tmp_path_factory: pytest.TempPathFactory) -> Converged:
+    """Return the module's converged servers, built on first use."""
+    return Converged(tmp_path_factory.mktemp("converged"))
+
+
 # proves: S-019-11
 def test_s019_11_each_owner_gets_one_tls_account_per_allowed_source(
-    tmp_path: Path,
+    converged: Converged, tmp_path: Path
 ) -> None:
-    server = Server(tmp_path)
-
-    output, changed = server.converge(_role_service(CRM, BILLING, remoteAccess=SOURCES))
+    server, output, changed = converged.copy(tmp_path)
 
     assert changed > 0
     remote = server.state["remote"]
@@ -630,14 +679,12 @@ def test_s019_11_each_owner_gets_one_tls_account_per_allowed_source(
 
 # proves: S-019-11
 def test_s019_11_a_second_converge_with_remote_access_changes_nothing(
-    tmp_path: Path,
+    converged: Converged, tmp_path: Path
 ) -> None:
-    server = Server(tmp_path)
-    service = _role_service(CRM, BILLING, remoteAccess=SOURCES)
-    server.converge(service)
+    server, _, _ = converged.copy(tmp_path)
     writes = len(server.writes())
 
-    output, changed = server.converge(service)
+    output, changed = server.converge(_role_service(CRM, BILLING, remoteAccess=SOURCES))
 
     assert changed == 0, output
     assert len(server.writes()) == writes
@@ -653,10 +700,9 @@ def test_s019_11_a_second_converge_with_remote_access_changes_nothing(
     ],
 )
 def test_a_source_or_remote_access_no_longer_declared_locks_its_account(
-    tmp_path: Path, locked_flag: str
+    converged: Converged, tmp_path: Path, locked_flag: str
 ) -> None:
-    server = Server(tmp_path, locked_flag)
-    server.converge(_role_service(CRM, BILLING, remoteAccess=SOURCES))
+    server, _, _ = converged.copy(tmp_path, locked_flag)
     writes = len(server.writes())
 
     _, narrowed = server.converge(

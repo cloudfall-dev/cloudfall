@@ -1,0 +1,3 @@
+### Added
+
+- `secrets input` gains `--replace`, which overwrites the value already stored for that name and owner, so rotating a typed secret such as a receiver's GitHub token is one command instead of a hand edit of the encrypted file. Without it a second input still exits 6 with `CONFLICT` (`secrets_key_exists`), its message now naming `--replace`. The answer carries `replaced` (`true` with the flag) and the new value's SHA-256, never the value; the other keys of the file are kept and the file is replaced atomically. `--replace` with nothing stored for that name and owner exits 4 with `PRECONDITION` and `secrets_key_missing` and stores nothing. `docs/secrets-guide.md` says how to rotate a typed secret and what to deploy afterwards (#706)
