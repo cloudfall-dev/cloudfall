@@ -188,6 +188,11 @@ class RequirementOwner:
         """Serialize the owner as ``{kind, id}``."""
         return {"kind": self.kind.value, "id": self.resource_id.value}
 
+    @property
+    def selector(self) -> OwnerSelector:
+        """Return the ``<Kind>/<id>`` that names this owner alone (#806)."""
+        return OwnerSelector(self.kind, self.resource_id)
+
 
 @dataclass(frozen=True, slots=True)
 class OwnerSelector:

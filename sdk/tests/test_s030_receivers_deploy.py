@@ -422,6 +422,52 @@ def test_s030_6_the_token_and_the_key_reach_no_argv_inventory_answer_or_record(
             assert sentinel not in text, path
 
 
+# --- An owner id two kinds share (#806) -------------------------------------
+
+SHARED_ID_RECEIVER = """  alerting:
+    receivers:
+      - id: pager
+        match:
+          severity: [critical]
+        webhook:
+          url: https://automation.example.com/hooks/operations
+          signingSecret: smtp-password-operations-email
+"""
+
+
+def test_each_suggested_command_supplies_its_input_when_kinds_share_an_id(
+    tmp_path: Path,
+) -> None:
+    # 806: the LoggingStack and an Application are both `operations`, each
+    # needing smtp-password-operations-email; a bare `--owner operations`
+    # was refused with secrets_owner_ambiguous
+    project, environment = _project(tmp_path)
+    add_application(project, "operations", SHARED_ID_RECEIVER)
+
+    code, error, _ = _refusal(project, environment, "logging", "deploy", "--yes")
+
+    assert code == 4
+    assert error["context"]["code"] == "INPUT_REQUIRED"
+    commands = {item["name"]: item["command"] for item in error["context"]["inputs"]}
+    assert commands["smtp-password-operations-email"] == (
+        "cloudfall secrets input smtp-password-operations-email "
+        "--owner LoggingStack/operations"
+    )
+    assert commands["smtp-password-operations-email of operations"] == (
+        "cloudfall secrets input smtp-password-operations-email "
+        "--owner Application/operations"
+    )
+    for command in commands.values():
+        program, *argv = command.split()
+        assert program == "cloudfall"
+        code, output = _run(
+            project, environment, *argv, "--value-from-env", "CLOUDFALL_TEST_TOKEN"
+        )
+        assert "secrets_owner_ambiguous" not in output
+        assert code == 0, output
+    assert _answer(project, environment, "logging", "deploy")["missing"] == []
+
+
 # --- The operator's route ---------------------------------------------------
 
 

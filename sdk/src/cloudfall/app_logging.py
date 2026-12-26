@@ -282,10 +282,10 @@ def logging_deploy_command(
                 ],
             },
             suggestion=(
-                "a person runs `cloudfall secrets input <name> --owner <owner>` "
-                "for each missing secret; the owner is the stack, or the "
-                "channel or application a name written `<name> of <owner>` ends "
-                "with"
+                "a person runs `cloudfall secrets input <name> --owner "
+                "<Kind>/<owner>` for each missing secret; the owner is the "
+                "LoggingStack, or the AlertChannel or Application a name written "
+                "`<name> of <owner>` ends with"
             ),
         ) from error
     except VolumeRefusedError as error:
@@ -542,7 +542,7 @@ def _token_missing(error: TokenMissingError) -> Exception:
         context={"code": "INPUT_REQUIRED", "missing": list(error.channels)},
         suggestion=(
             "a person runs `cloudfall secrets input telegram-bot-token --owner "
-            "<channel>` for each missing channel"
+            "AlertChannel/<channel>` for each missing channel"
         ),
     )
 
