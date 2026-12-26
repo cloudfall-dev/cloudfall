@@ -5,7 +5,8 @@ A secret requirement names a key in a sops-encrypted dotenv file under
 so whether a key is stored is read from the file without decrypting it, and
 ``requirements show`` needs no key. Writing decrypts the file when it exists,
 adds one key, and encrypts the whole file again through sops and the
-project's ``.sops.yaml``. A stored key is never overwritten.
+project's ``.sops.yaml``. A stored key is never overwritten, unless a
+person asks to replace it (``secrets input --replace``).
 
 Values live in memory only while they are written; what leaves this module
 is the reference and the value's SHA-256.
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
 
 ERROR_ENCRYPT_FAILED = "secrets_encrypt_failed"
 ERROR_KEY_EXISTS = "secrets_key_exists"
+ERROR_KEY_MISSING = "secrets_key_missing"
 ERROR_VALUE_INVALID = "secrets_value_invalid"
 ERROR_STORE_INVALID = "secrets_store_invalid"
 ERROR_REQUIREMENT_UNKNOWN = "secrets_requirement_unknown"
@@ -118,6 +120,32 @@ class SecretStore:
             raise SecretsError(ERROR_KEY_EXISTS, message)
         plaintext = "".join(
             f"{name}={item}\n" for name, item in (*pairs, (reference.key.value, value))
+        )
+        _replace(source, self.encrypt(source, plaintext))
+        return StoredSecret(
+            reference, hashlib.sha256(value.encode("utf-8")).hexdigest()
+        )
+
+    def replace(self, reference: SecretValueReference, value: str) -> StoredSecret:
+        """Overwrite one stored key in place; refuse a key not stored yet (#706).
+
+        The other keys of its file are kept as they were, and the file is
+        replaced atomically, as ``write`` does.
+        """
+        _check_value(reference, value)
+        source = self.source_path(reference)
+        pairs: tuple[tuple[str, str], ...] = ()
+        if source.is_file():
+            pairs = parse_dotenv(self.decrypt(source), source)
+        if not any(name == reference.key.value for name, _ in pairs):
+            message = (
+                f"secret key {reference.key.value} is not stored in {source}, so "
+                "there is nothing to replace; store it without --replace"
+            )
+            raise SecretsError(ERROR_KEY_MISSING, message)
+        plaintext = "".join(
+            f"{name}={value if name == reference.key.value else item}\n"
+            for name, item in pairs
         )
         _replace(source, self.encrypt(source, plaintext))
         return StoredSecret(
