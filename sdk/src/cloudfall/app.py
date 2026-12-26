@@ -2176,6 +2176,8 @@ from cloudfall.app_logging import (  # noqa: E402
     LoggingDeployPayload,
     LoggingOpenArgs,
     LoggingOpenPayload,
+    LoggingOperatorCertificateArgs,
+    LoggingOperatorCertificatePayload,
     _logging_open_failed,
     _receiver_test_refused,
     _token_missing,
@@ -2187,6 +2189,7 @@ from cloudfall.app_logging import (  # noqa: E402
     logging_deploy_command,
     logging_group,
     logging_open_command,
+    logging_operator_certificate_command,
     run_baseline,
 )
 from cloudfall.app_mcp import (  # noqa: E402
@@ -2337,6 +2340,8 @@ __all__ = [
     "LoggingDeployPayload",
     "LoggingOpenArgs",
     "LoggingOpenPayload",
+    "LoggingOperatorCertificateArgs",
+    "LoggingOperatorCertificatePayload",
     "MarkDecisionInterruptedArgs",
     "MarkProposalInterruptedArgs",
     "Migration",
@@ -2476,6 +2481,7 @@ __all__ = [
     "logging_deploy_command",
     "logging_group",
     "logging_open_command",
+    "logging_operator_certificate_command",
     "migrate",
     "observe",
     "operations",
