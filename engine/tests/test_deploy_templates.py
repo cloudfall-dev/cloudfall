@@ -33,7 +33,12 @@ def _component() -> dict[str, object]:
     }
 
 
-def _render(component: dict[str, object] | None = None) -> str:
+def _render(
+    component: dict[str, object] | None = None,
+    environment_path: str = (
+        "/srv/apps/crm/backend/shared/env/crm-backend.20261028T000000Z-abcdef2.env"
+    ),
+) -> str:
     """Render the unit with the whitespace rules Ansible's template module applies."""
     environment = Environment(
         loader=FileSystemLoader(TEMPLATES),
@@ -44,9 +49,7 @@ def _render(component: dict[str, object] | None = None) -> str:
     )
     return environment.get_template("component.service.j2").render(
         cloudfall_deploy_component=_component() if component is None else component,
-        cloudfall_deploy_environment_path=(
-            "/srv/apps/crm/backend/shared/env/crm-backend.20261028T000000Z-abcdef2.env"
-        ),
+        cloudfall_deploy_environment_path=environment_path,
     )
 
 
@@ -250,3 +253,38 @@ def test_the_plain_fixture_splits_into_its_declared_words() -> None:
         "--port",
         "8100",
     ]
+
+
+def _path_setting(rendered: str, name: str) -> str:
+    r"""Read a path setting as systemd does: ``%%`` is a percent sign (#816).
+
+    Any other ``%`` specifier fails, since systemd would replace it.
+    ``WorkingDirectory=`` and ``EnvironmentFile=`` take the value whole and
+    expand specifiers only, so ``\`` and spaces are left as written.
+    """
+    (line,) = [line for line in rendered.splitlines() if line.startswith(f"{name}=")]
+    value = line.removeprefix(f"{name}=")
+    result: list[str] = []
+    index = 0
+    while index < len(value):
+        if value[index] == "%":
+            following = value[index + 1 : index + 2]
+            assert following == "%", f"systemd expands %{following} in {value!r}"
+            index += 1
+        result.append(value[index])
+        index += 1
+    return "".join(result)
+
+
+def test_unit_paths_under_an_install_root_with_a_percent_sign_are_as_declared() -> None:
+    install_root = "/srv/apps/a%q/back end\\x41"
+    environment_path = (
+        f"{install_root}/shared/env/crm-backend.20261028T000000Z-abcdef2.env"
+    )
+    component = _component()
+    component["install_root"] = install_root
+
+    rendered = _render(component, environment_path)
+
+    assert _path_setting(rendered, "WorkingDirectory") == f"{install_root}/current"
+    assert _path_setting(rendered, "EnvironmentFile") == f"-{environment_path}"

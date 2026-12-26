@@ -111,10 +111,11 @@ class _Host:
     tmp_path: Path
     unit_loaded: bool = True
     retain: int | None = 5
+    root: str = "app"
 
     @property
     def install_root(self) -> Path:
-        return self.tmp_path / "app"
+        return self.tmp_path / self.root
 
     @property
     def releases(self) -> Path:
@@ -145,13 +146,18 @@ class _Host:
         return path
 
     def install_unit(self, environment: Path) -> None:
-        """Install the managed unit a deploy wrote, naming its environment."""
+        """Install the managed unit a deploy wrote, naming its environment.
+
+        Paths are written as the unit template writes them: ``%`` doubled.
+        """
         self.unit_directory.mkdir(exist_ok=True)
+        current = str(self.current).replace("%", "%%")
+        environment_setting = str(environment).replace("%", "%%")
         self.unit.write_text(
             "# Managed by Cloudfall. Local changes will be overwritten.\n"
             "[Service]\n"
-            f"WorkingDirectory={self.current}\n"
-            f"EnvironmentFile=-{environment}\n"
+            f"WorkingDirectory={current}\n"
+            f"EnvironmentFile=-{environment_setting}\n"
             f"ExecStart={self.current}/.venv/bin/app\n",
             encoding="utf-8",
         )
@@ -164,7 +170,7 @@ class _Host:
             for line in self.unit.read_text(encoding="utf-8").splitlines()
             if line.startswith("EnvironmentFile=")
         )
-        return Path(line.removeprefix("EnvironmentFile=-"))
+        return Path(line.removeprefix("EnvironmentFile=-").replace("%%", "%"))
 
     @property
     def systemctl_calls(self) -> list[str]:
@@ -451,6 +457,23 @@ def test_a_rollback_points_the_unit_at_the_target_releases_environment(
     pairs = zip(before.splitlines(), after, strict=True)
     changed = [old for old, new in pairs if old != new]
     assert [old.split("=")[0] for old in changed] == ["EnvironmentFile"]
+
+
+def test_a_rollback_under_an_install_root_with_a_percent_sign_restores_its_environment(
+    tmp_path: Path,
+) -> None:
+    """The unit writes ``%`` as ``%%`` (#816), so the rollback matches that line."""
+    host = _Host(tmp_path, root="a%q")
+    host.release(PREVIOUS)
+    host.current.symlink_to(host.release(RELEASE))
+    host.environment_file(PREVIOUS, "STATE=previous\n")
+    host.install_unit(host.environment_file(RELEASE, "STATE=bad\n"))
+
+    exit_code, output = _rollback(host, PREVIOUS)
+
+    assert exit_code == 0, output
+    assert host.unit_environment == host.environment / f"{COMPONENT_ID}.{PREVIOUS}.env"
+    assert host.unit_environment.read_text(encoding="utf-8") == "STATE=previous\n"
 
 
 def test_a_rollback_to_a_release_without_its_own_environment_names_the_legacy_one(
