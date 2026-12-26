@@ -229,4 +229,6 @@ certificates; S-011-3, S-011-8 and S-011-10 rest on unit tests. Landed, slice by
   `met` when that version is installed. Each server names its observation's file and time and
   says `stale` past 24 hours. With no observation, or none of a type, a state is `unchecked`
   (`unobserved`); the `dns-name` always is, since no observation reads the hosts file the DNS
-  provider writes (S-011-2)
+  provider writes. This replaces the project-only reading and the `unchecked` of the slices
+  above. S-011-2 holds in part: every type but the `dns-name` gets its state, and the
+  `dns-name`'s state is cloudfall-dev/cloudfall#795
