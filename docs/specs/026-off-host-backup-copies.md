@@ -24,6 +24,9 @@ The restore-drill and globals part of #225 already landed in #236.
 
 ## Behaviour
 
+Adds: `backup-targets/`, `config/schemas/v1/backup-target.schema.json`, `off-host.json`
+Adds: `OnFailure=cloudfall-unit-failed@%n.service`
+
 ### The target
 
 A new kind, `BackupTarget` (`backup-targets/`, checked by `config/schemas/v1/backup-target.schema.json`),
