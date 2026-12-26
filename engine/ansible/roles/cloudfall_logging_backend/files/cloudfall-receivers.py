@@ -3,7 +3,9 @@
 One standard-library program for Python 3.11 and later (Debian 12's
 ``python3``). Alertmanager posts each application's notifications to it; it
 opens one GitHub issue per key, comments on it as alerts come and go, calls
-each declared webhook, and lets the operator wait for the next alert.
+each declared webhook, and lets the operator wait for the next alert. It also
+takes the check-ins of the stack's heartbeats and reports each one's last
+check-in to Prometheus (S-032).
 
 Command line::
 
@@ -50,6 +52,10 @@ Configuration (JSON, no secret value in it, unknown keys refused)::
           "webhook": {"url": "https://automation.example.com/hooks/cloudfall",
                       "signingCredential": "crm.wake-signing-key"}}]}}}
 
+A stack that declares heartbeats adds ``"heartbeats": ["operator",
+"crm-agent"]``, the ids of the watchers that check in, at least one and each
+once; without it the program takes no check-in.
+
 ``match`` and each of its fields (``measure``, ``kind``, ``severity``) are
 optional, and an omitted one matches any value. ``key`` is optional and lists
 any of ``error_class`` and ``component``. ``issuesPerHour`` (1 to 60) is
@@ -82,6 +88,17 @@ answer and no journal line repeats anything a client sent):
   application the configuration does not list.
 - ``POST /v1/notify/operator``: counts one notification; the body is not
   read for anything.
+- ``POST /v1/heartbeat/<id>``: records the moment, to the second, as the
+  heartbeat's last check-in, saves it and answers ``204`` with no body. The
+  body is not read for anything, and none is needed. An id the
+  configuration does not list is ``404``. No journal line is written for a
+  check-in.
+- ``GET /v1/metrics``: Prometheus' text format, one sample per heartbeat in
+  declared order, ``cloudfall_heartbeat_last_seconds{heartbeat="<id>"}``,
+  the Unix time of its last check-in. A heartbeat never heard from reports
+  the moment the program first loaded it, so a new heartbeat gets one
+  silence of grace and does not fire at once. Without heartbeats it holds
+  no sample.
 - ``GET /v1/wait?after=<n>`` (``n`` from ``-1`` up): answers
   ``{"sequence": <m>}`` as soon as ``m`` is not ``n``, or after
   ``--wait-seconds`` with the current ``m``. So ``-1`` reads the sequence at
@@ -90,7 +107,10 @@ answer and no journal line repeats anything a client sent):
   answered at once, and the client takes that ``m`` as its new ``n``.
 - ``GET /v1/status``: ``{"configSha256": "...", "receivers": [{"application":
   "...", "id": "...", "ready": true}]}``, applications by id and receivers in
-  declared order. ``configSha256`` is the SHA-256 of
+  declared order. A configuration that lists heartbeats adds
+  ``"heartbeats": [{"id": "...", "lastCheckIn": "<UTC time>"}]``, in
+  declared order, with the moment ``GET /v1/metrics`` reports.
+  ``configSha256`` is the SHA-256 of
   ``json.dumps(config, sort_keys=True, separators=(",", ":"))`` (Python's
   default ASCII escaping) of the loaded file. A receiver that is not ready
   also has a ``reason``, one of ``NOT_READY_REASONS``: its credential is
@@ -186,7 +206,15 @@ State: ``<state-dir>/state.json``, replaced atomically after each change::
       "opened": ["2026-12-05T10:00:00Z"],
       "keys": {"environment=... application=... measure=...": {
         "firing": {"<alert identity>": "<startsAt>"}, "issue": 12}},
-      "stopped": "label-not-applied"}}}
+      "stopped": "label-not-applied"}},
+     "heartbeats": {"operator": "2026-12-05T10:00:00Z"}}
+
+``heartbeats`` holds, for each heartbeat the configuration lists, the moment
+``GET /v1/metrics`` reports: its last check-in, or when the program first
+loaded it. So a restart neither forgets a check-in nor grants a new grace. It
+is there only while the configuration lists heartbeats, and optional, so a
+file written before the program knew them still loads; a heartbeat the
+configuration no longer lists is forgotten.
 
 ``opened`` holds when the receiver opened each issue in the last 60 minutes,
 which is what ``issuesPerHour`` counts. Each is written before the call that
@@ -252,6 +280,8 @@ DEFAULT_WEBHOOK_BACKOFF_SECONDS = 1.0
 DEFAULT_GITHUB_API = "https://api.github.com"
 STATE_FILE = "state.json"
 STATE_VERSION = 1
+HEARTBEAT_METRIC = "cloudfall_heartbeat_last_seconds"
+METRICS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
 KINDS = ("symptom", "cause")
 SEVERITIES = ("warning", "critical")
@@ -281,6 +311,7 @@ _MAX_SUMMARY_LENGTH = 200
 
 _HTTP_OK = 200
 _HTTP_CREATED = 201
+_HTTP_NO_CONTENT = 204
 _HTTP_MULTIPLE_CHOICES = 300
 _HTTP_BAD_REQUEST = 400
 _HTTP_UNAUTHORIZED = 401
@@ -758,6 +789,8 @@ class Config:
     servers: frozenset[str]
     applications: Mapping[str, Application]
     sha256: str
+    # The heartbeats that check in, in declared order; none without the member.
+    heartbeats: tuple[str, ...] = ()
 
     @classmethod
     def load(cls, path: Path, github_api: Url) -> Config:
@@ -776,7 +809,13 @@ class Config:
             loaded,
             "configuration",
             required=("environment", "servers", "applications"),
+            optional=("heartbeats",),
         )
+        heartbeats: tuple[str, ...] = ()
+        if "heartbeats" in members:
+            heartbeats = _resource_ids(members["heartbeats"], "heartbeats")
+            if not heartbeats:
+                _config_fault("heartbeats", "must list at least one heartbeat")
         applications = members["applications"]
         if not isinstance(applications, dict):
             _config_fault("applications", "must be an object")
@@ -798,6 +837,7 @@ class Config:
                 for name, each in applications.items()
             },
             sha256=digest,
+            heartbeats=heartbeats,
         )
 
     @property
@@ -1188,19 +1228,32 @@ class State:
     """What each receiver wrote about, when it opened issues, a stop; on disk."""
 
     def __init__(
-        self, directory: Path, receivers: Iterable[str], journal: Journal
+        self,
+        directory: Path,
+        receivers: Iterable[str],
+        journal: Journal,
+        heartbeats: Sequence[str] = (),
     ) -> None:
-        """Load the state file, and prove the directory takes a new one."""
+        """Load the state file, and prove the directory takes a new one.
+
+        A heartbeat the file does not hold is given the moment of this load
+        as its last check-in, and the file keeps it.
+        """
         self._path = directory / STATE_FILE
         self._journal = journal
         self._lock = threading.Lock()
         self._receivers = {name: _ReceiverState() for name in receivers}
+        self._declared_heartbeats = tuple(heartbeats)
+        self._heartbeats: dict[str, dt.datetime] = {}
         try:
             if not directory.is_dir():
                 message = "state: --state-dir is not a directory"
                 raise StartError(EXIT_STATE, message)
             if self._path.exists():
                 self._load(self._path.read_text(encoding="utf-8"))
+            loaded_at = _now().replace(microsecond=0)
+            for heartbeat in self._declared_heartbeats:
+                self._heartbeats.setdefault(heartbeat, loaded_at)
             self._save()
         except (OSError, UnicodeDecodeError) as error:
             message = (
@@ -1215,13 +1268,17 @@ class State:
             loaded = json.loads(text, object_pairs_hook=_unique_members)
         except (ValueError, RecursionError) as error:
             raise fault from error
+        # ``heartbeats`` is newer than the file's first form, and optional.
         if (
             not isinstance(loaded, dict)
-            or set(loaded) != {"version", "receivers"}
+            or not {"version", "receivers"}
+            <= set(loaded)
+            <= {"version", "receivers", "heartbeats"}
             or loaded["version"] != STATE_VERSION
             or not isinstance(loaded["receivers"], dict)
         ):
             raise fault
+        self._load_heartbeats(loaded.get("heartbeats", {}), fault)
         for name, stored in loaded["receivers"].items():
             # ``stopped`` is newer than the file's first form, and optional.
             if (
@@ -1242,6 +1299,17 @@ class State:
             # A receiver the configuration no longer declares is forgotten.
             if name in self._receivers:
                 self._receivers[name] = state
+
+    def _load_heartbeats(self, stored: object, fault: StartError) -> None:
+        """Keep each declared heartbeat's moment; forget any other one."""
+        if not isinstance(stored, dict):
+            raise fault
+        for heartbeat, written in stored.items():
+            moment = parse_time(written)
+            if not _ID.fullmatch(heartbeat) or moment is None:
+                raise fault
+            if heartbeat in self._declared_heartbeats:
+                self._heartbeats[heartbeat] = moment
 
     @staticmethod
     def _opened(stored: object, fault: StartError) -> list[dt.datetime]:
@@ -1305,7 +1373,13 @@ class State:
             }
             if state.stopped:
                 receivers[name]["stopped"] = LABEL_NOT_APPLIED
-        text = json.dumps({"version": STATE_VERSION, "receivers": receivers}, indent=1)
+        saved: dict[str, object] = {"version": STATE_VERSION, "receivers": receivers}
+        if self._heartbeats:
+            saved["heartbeats"] = {
+                heartbeat: utc_text(self._heartbeats[heartbeat])
+                for heartbeat in sorted(self._heartbeats)
+            }
+        text = json.dumps(saved, indent=1)
         scratch = self._path.with_name(STATE_FILE + ".new")
         scratch.touch(mode=0o600, exist_ok=True)
         with scratch.open("w", encoding="utf-8") as handle:
@@ -1318,6 +1392,21 @@ class State:
             os.fsync(directory)
         finally:
             os.close(directory)
+
+    def check_in(self, heartbeat: str) -> None:
+        """Keep now, to the second, as a declared heartbeat's last check-in."""
+        moment = _now().replace(microsecond=0)
+        with self._lock:
+            self._heartbeats[heartbeat] = moment
+            self._save_or_exit()
+
+    def last_check_ins(self) -> list[tuple[str, dt.datetime]]:
+        """Name each declared heartbeat's last check-in, in declared order."""
+        with self._lock:
+            return [
+                (heartbeat, self._heartbeats[heartbeat])
+                for heartbeat in self._declared_heartbeats
+            ]
 
     def written_about(self, receiver: str, key: IssueKey) -> dict[str, str]:
         """Name the alerts of a key the receiver wrote about, and their starts."""
@@ -2027,7 +2116,36 @@ class Bridge:
             if reason is not None:
                 reported["reason"] = reason
             receivers.append(reported)
-        return {"configSha256": self.config.sha256, "receivers": receivers}
+        status: dict[str, object] = {
+            "configSha256": self.config.sha256,
+            "receivers": receivers,
+        }
+        if self.config.heartbeats:
+            status["heartbeats"] = [
+                {"id": heartbeat, "lastCheckIn": utc_text(moment)}
+                for heartbeat, moment in self._state.last_check_ins()
+            ]
+        return status
+
+    def check_in(self, heartbeat: str) -> bool:
+        """Take a heartbeat's check-in; whether the configuration lists it."""
+        if heartbeat not in self.config.heartbeats:
+            return False
+        self._state.check_in(heartbeat)
+        return True
+
+    def metrics(self) -> str:
+        """Answer ``GET /v1/metrics``: each heartbeat's last check-in."""
+        lines = [
+            f"# HELP {HEARTBEAT_METRIC} Unix time of the heartbeat's last check-in.",
+            f"# TYPE {HEARTBEAT_METRIC} gauge",
+            *(
+                f'{HEARTBEAT_METRIC}{{heartbeat="{heartbeat}"}}'
+                f" {int(moment.timestamp())}"
+                for heartbeat, moment in self._state.last_check_ins()
+            ),
+        ]
+        return "\n".join(lines) + "\n"
 
     def test(
         self, application: Application, receivers: Sequence[Receiver]
@@ -2333,19 +2451,28 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         if parts.path == "/v1/status" and not parts.query:
             return "status", ""
+        if parts.path == "/v1/metrics" and not parts.query:
+            return "metrics", ""
         if parts.path == "/v1/wait":
             return "wait", parts.query
-        for route in ("notify", "test"):
+        for route in ("notify", "test", "heartbeat"):
             prefix = f"/v1/{route}/"
             if parts.path.startswith(prefix) and not parts.query:
                 return route, parts.path[len(prefix) :]
         return "", ""
 
     def do_GET(self) -> None:
-        """Serve the status and the wait routes."""
+        """Serve the status, the metrics and the wait routes."""
         route, rest = self._route()
         if route == "status":
             self._answer(_HTTP_OK, self._bridge.status())
+        elif route == "metrics":
+            body = self._bridge.metrics().encode("utf-8")
+            self.send_response(_HTTP_OK)
+            self.send_header("Content-Type", METRICS_CONTENT_TYPE)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif route == "wait":
             found = re.fullmatch("after=(.*)", rest)
             if found is None or not _AFTER.fullmatch(found[1]):
@@ -2357,11 +2484,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(_HTTP_METHOD_NOT_ALLOWED if route else _HTTP_NOT_FOUND)
 
     def do_POST(self) -> None:
-        """Serve the notify and the test routes."""
+        """Serve the notify, the test and the heartbeat routes."""
+        route, name = self._route()
+        if route == "heartbeat":
+            self._check_in(name)
+            return
         body = self._body()
         if body is None:
             return
-        route, name = self._route()
         application = self._bridge.config.applications.get(name)
         if route == "test":
             self._test(name, body)
@@ -2413,6 +2543,26 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(_HTTP_NOT_FOUND)
             return
         self._answer(_HTTP_OK, self._bridge.test(application, receivers))
+
+    def _check_in(self, heartbeat: str) -> None:
+        """Take a heartbeat's check-in, which needs no body.
+
+        A body that is sent is drained, up to the limit, and read for
+        nothing, so the answer is not lost to a connection closed with
+        unread bytes.
+        """
+        length = self.headers.get("Content-Length")
+        if (
+            length is not None
+            and _LENGTH.fullmatch(length)
+            and int(length) <= MAX_BODY_BYTES
+        ):
+            self.rfile.read(int(length))
+        if not self._bridge.check_in(heartbeat):
+            self.send_error(_HTTP_NOT_FOUND)
+            return
+        self.send_response(_HTTP_NO_CONTENT)
+        self.end_headers()
 
     def _notify(self, application: Application, body: bytes) -> None:
         try:
@@ -2535,7 +2685,7 @@ def serve(argv: Sequence[str]) -> None:
     config = Config.load(arguments.config, github_api)
     journal = Journal()
     receivers = [each.name for each in config.receivers]
-    state = State(arguments.state_dir, receivers, journal)
+    state = State(arguments.state_dir, receivers, journal, config.heartbeats)
     bridge = Bridge(
         config,
         Credentials(credentials_dir, config, journal, state),

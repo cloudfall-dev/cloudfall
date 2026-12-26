@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 import yaml
+from jinja2 import ChainableUndefined, Environment
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
@@ -153,3 +154,78 @@ def test_d30_a_step_is_skipped_only_on_an_explicit_answer() -> None:
     assert after[0] == "Install dependencies"
     for name in after:
         assert static[name]["if"] == supported, name
+
+
+# GitHub's expressions differ from Jinja's only in the operators, for what this file
+# uses; in a called workflow the `github` context is the caller's
+def _evaluate(value: str, github: dict[str, Any], ref: str) -> str:
+    for theirs, ours in (("&&", " and "), ("||", " or "), ("!inputs", "not inputs")):
+        value = value.replace(theirs, ours)
+    template = Environment(  # noqa: S701 - renders no HTML
+        variable_start_string="${{", undefined=ChainableUndefined
+    ).from_string(value)
+    return template.render(github=github, inputs={"ref": ref})
+
+
+def _concurrency(github: dict[str, Any], ref: str = "") -> tuple[str, str]:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    concurrency = workflow["concurrency"]
+    return (
+        _evaluate(concurrency["group"], github, ref),
+        _evaluate(concurrency["cancel-in-progress"], github, ref),
+    )
+
+
+def _pull_request(number: int, run_id: int) -> dict[str, Any]:
+    event = {"pull_request": {"number": number}}
+    return {"event_name": "pull_request", "event": event, "run_id": run_id}
+
+
+def _push_to_main(run_id: int) -> dict[str, Any]:
+    return {"event_name": "push", "event": {}, "run_id": run_id}
+
+
+def test_a_newer_run_of_a_pull_request_cancels_its_older_one() -> None:
+    older = _concurrency(_pull_request(718, run_id=1))
+    newer = _concurrency(_pull_request(718, run_id=2))
+    another = _concurrency(_pull_request(626, run_id=3))
+
+    assert older == newer == ("ci-718", "True")
+    assert another == ("ci-626", "True")
+
+
+# GitHub also cancels a queued run when a newer one joins its group, whatever
+# cancel-in-progress says, so each run on main has a group of its own
+def test_a_run_on_main_shares_its_group_with_no_other() -> None:
+    assert _concurrency(_push_to_main(run_id=1)) == ("ci-1", "False")
+    assert _concurrency(_push_to_main(run_id=2)) == ("ci-2", "False")
+
+
+# release.yml and publish.yml pass a ref: whatever event started the caller, its checks
+# share a group with no other run, nor with the group of a workflow that calls them
+@pytest.mark.parametrize(
+    "caller",
+    [
+        _push_to_main(run_id=1),
+        {"event_name": "schedule", "event": {}, "run_id": 1},
+        {"event_name": "workflow_dispatch", "event": {}, "run_id": 1},
+        _pull_request(718, run_id=1),
+    ],
+    ids=lambda caller: str(caller["event_name"]),
+)
+def test_a_release_run_shares_its_group_with_no_other(caller: dict[str, Any]) -> None:
+    assert _concurrency(caller, ref="a-release") == ("ci-1", "False")
+
+    for path in WORKFLOW.parent.glob("*.yml"):
+        if path != WORKFLOW:
+            other = yaml.safe_load(path.read_text(encoding="utf-8"))
+            group = other.get("concurrency", {"group": ""})["group"]
+            assert not group.startswith("ci-"), path.name
+
+
+# always() also holds in a cancelled run, which would then wait for two more runners
+# before it ends, with the newer run waiting behind it
+def test_checks_run_after_a_failure_but_not_in_a_cancelled_run() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+    assert workflow["jobs"]["checks"]["if"] == "${{ !cancelled() }}"

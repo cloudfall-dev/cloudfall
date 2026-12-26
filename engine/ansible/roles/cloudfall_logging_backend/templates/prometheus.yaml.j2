@@ -22,3 +22,15 @@ scrape_configs:
         labels:
           environment: "{{ cloudfall_logging_backend_stack.environment }}"
           server: "{{ cloudfall_logging_backend_stack.backend.server }}"
+{% if cloudfall_logging_backend_stack.alerting is defined and cloudfall_logging_backend_stack.alerting.heartbeats is defined %}
+
+  # S-032: each heartbeat's last check-in, as the receivers bridge reports it
+  - job_name: cloudfall-receivers
+    metrics_path: /v1/metrics
+    static_configs:
+      - targets:
+          - "{{ cloudfall_logging_backend_stack.alerting.bridge.listenAddress }}:{{ cloudfall_logging_backend_stack.alerting.bridge.port }}"
+        labels:
+          environment: "{{ cloudfall_logging_backend_stack.environment }}"
+          server: "{{ cloudfall_logging_backend_stack.backend.server }}"
+{% endif %}

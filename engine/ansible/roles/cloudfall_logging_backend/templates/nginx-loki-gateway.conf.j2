@@ -56,6 +56,21 @@ server {
         proxy_pass http://{{ cloudfall_logging_backend_stack.alerting.bridge.listenAddress }}:{{ cloudfall_logging_backend_stack.alerting.bridge.port }}/v1/wait$is_args$args;
     }
 {% endif %}
+{% if cloudfall_logging_backend_stack.alerting is defined and cloudfall_logging_backend_stack.alerting.heartbeats is defined %}
+
+    # S-032: a watcher checks in here, with the client certificate it reads
+    # alerts with. POST only; the bridge answers an id it does not list 404.
+    # The bridge's address is an IP literal, so the variable needs no resolver
+    location ~ ^/api/v1/heartbeats/(?<cloudfall_heartbeat>[a-z0-9-]+)$ {
+        if ($request_method != POST) {
+            return 405;
+        }
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_pass http://{{ cloudfall_logging_backend_stack.alerting.bridge.listenAddress }}:{{ cloudfall_logging_backend_stack.alerting.bridge.port }}/v1/heartbeat/$cloudfall_heartbeat;
+    }
+{% endif %}
 
     location / {
         return 404;

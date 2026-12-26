@@ -32,6 +32,7 @@ from cloudfall.alerts_test_receiver import (
 )
 from cloudfall.app import (
     _LIFECYCLE_EXIT_CODES,
+    _NOT_WRITABLE,
     _PLAN_INSTRUCTION,
     EngineArgs,
     Fleet,
@@ -39,6 +40,7 @@ from cloudfall.app import (
     ProjectArgs,
     _inside_project,
     _lifecycle_failed,
+    _not_writable,
     _sops_decrypt,
     _sops_encrypt,
     app,
@@ -75,7 +77,13 @@ from cloudfall.logging_open import (
     require_free_port,
     start_forward,
 )
-from cloudfall.pki import PkiError, load_or_create_ca
+from cloudfall.operator_certificate import (
+    OperatorCertificateError,
+    OperatorCertificateFiles,
+    default_directory,
+    issue_operator_certificate,
+)
+from cloudfall.pki import PkiError, load_ca, load_or_create_ca
 from cloudfall.secret_store import SecretStore
 from cloudfall.secrets import SecretsError
 from cloudfall.volumes import ACTIONS_VARIABLE as VOLUME_ACTIONS_VARIABLE
@@ -277,6 +285,122 @@ def logging_deploy_command(
             "certificates": [item.as_dict() for item in outcomes],
             "delivered": [item.as_dict() for item in delivered],
             "effect": "updated",
+        }
+    )
+
+
+# logging operator-certificate (#704)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LoggingOperatorCertificateArgs(ProjectArgs):
+    """Arguments of ``logging operator-certificate``."""
+
+    secrets_dir: Path = Flag(
+        default=Path("secrets"),
+        description="sops-encrypted secrets directory (default: secrets)",
+        secret=False,
+    )
+    directory: Path | None = Flag(
+        default=None,
+        description=(
+            "Directory to write ca.crt, operator.crt and operator.key in "
+            "(default: ~/.config/cloudfall/operator/<environment>/<logging "
+            "stack>, outside the project)"
+        ),
+    )
+    replace: bool = Flag(
+        default=False,
+        description=(
+            "Replace a key already in the directory with a new one; without it "
+            "an existing key is kept and the command refused"
+        ),
+    )
+
+    def __post_init__(self) -> None:
+        """Keep relative paths inside the project."""
+        _inside_project(self.secrets_dir, "secrets-dir")
+        if self.directory is not None:
+            _inside_project(self.directory, "directory")
+
+
+class LoggingOperatorCertificatePayload(Payload):
+    """``logging operator-certificate``: the paths the operator's options take."""
+
+    command = "logging operator-certificate"
+    writes = True
+
+
+@logging_group.command(
+    "operator-certificate",
+    description=(
+        "Issue the management host's client certificate for the logging "
+        "gateway: make a key here, have the declared stack's project CA sign "
+        "it for client use, and write ca.crt, operator.crt and operator.key "
+        "(mode 0600) outside the project, in "
+        "~/.config/cloudfall/operator/<environment>/<logging stack> beside the "
+        "age key, or in --directory. The answer names the paths `operator run` "
+        "and `operator watch` take as --gateway-ca, --gateway-cert and "
+        "--gateway-key, never key material. An existing key exits CONFLICT, "
+        "error.context.code operator_key_exists, unless --replace; a CA not "
+        "yet created by `logging deploy --yes` exits PRECONDITION, "
+        "error.context.code pki_ca_missing; a directory it cannot write exits "
+        "PERMISSION_DENIED, error.context.code path_not_writable"
+    ),
+    danger_level="mutating",
+    exit_codes=[
+        "PROJECT_INVALID",
+        "PROJECT_FORMAT_UNSUPPORTED",
+        "CONFIG_INVALID",
+        "PRECONDITION",
+        "CONFLICT",
+        "PERMISSION_DENIED",
+    ],
+    timeout=None,
+    subprocess=Subprocess("sops"),
+    examples=[
+        ("Issue it", "cloudfall logging operator-certificate"),
+        (
+            "Replace the key and certificate",
+            "cloudfall logging operator-certificate --replace",
+        ),
+    ],
+)
+def logging_operator_certificate_command(
+    args: LoggingOperatorCertificateArgs, ctx: Ctx, fleet: Fleet
+) -> LoggingOperatorCertificatePayload:
+    """Issue the operator's key and certificate from the project CA."""
+    store = SecretStore(
+        fleet.path(args.secrets_dir),
+        decrypt=_sops_decrypt(ctx),
+        encrypt=_sops_encrypt(ctx),
+    )
+    try:
+        stack = declared_stack(fleet.inventory)
+        directory = (
+            default_directory(Path.home(), stack.environment, stack.resource_id)
+            if args.directory is None
+            else fleet.path(args.directory)
+        )
+        files = OperatorCertificateFiles.in_directory(directory)
+        ca = load_ca(store, stack.environment)
+        issued = issue_operator_certificate(
+            ca, files, datetime.now(UTC), replace=args.replace
+        )
+    except OperatorCertificateError as error:
+        raise Exit.CONFLICT(error.message, context={"code": error.code}) from error
+    except (LoggingDeployError, PkiError, SecretsError) as error:
+        raise Exit.PRECONDITION(error.message, context={"code": error.code}) from error
+    except OSError as error:
+        if error.errno not in _NOT_WRITABLE:
+            raise
+        raise _not_writable(error) from error
+    return LoggingOperatorCertificatePayload(
+        {
+            "status": "ok",
+            "loggingStack": stack.resource_id.value,
+            **issued.as_dict(),
+            "effect": "updated" if issued.replaced else "created",
         }
     )
 
