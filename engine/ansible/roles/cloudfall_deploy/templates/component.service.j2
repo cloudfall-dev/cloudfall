@@ -13,7 +13,9 @@ User={{ cloudfall_deploy_component.application_user }}
 Group={{ cloudfall_deploy_component.application_user }}
 WorkingDirectory={{ cloudfall_deploy_component.install_root }}/current
 EnvironmentFile=-{{ cloudfall_deploy_environment_path }}
-ExecStart={{ executable }}{% for argument in command[1:] %} "{{ argument }}"{% endfor %}
+{# systemd reads \ as an escape and % as a specifier in every ExecStart word;
+   $NAME stays unescaped so it expands from the environment file (#811). #}
+ExecStart={{ executable | replace('\\', '\\\\') | replace('%', '%%') }}{% for argument in command[1:] %} "{{ argument | replace('\\', '\\\\') | replace('%', '%%') }}"{% endfor %}
 
 Restart=on-failure
 RestartSec=2
