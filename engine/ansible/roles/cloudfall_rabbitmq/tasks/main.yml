@@ -14,9 +14,15 @@
       - cloudfall_server_id in cloudfall_rabbitmq_service.rabbitmq.nodes
       - cloudfall_rabbitmq_service.server in cloudfall_rabbitmq_service.rabbitmq.nodes
       - cloudfall_rabbitmq_service.bind.address == "127.0.0.1"
+      - cloudfall_rabbitmq_service.rabbitmq.profile in cloudfall_rabbitmq_default_queue_types
+      # Three nodes with classic queues would copy nothing (S-023, Profiles)
+      - >-
+        cloudfall_rabbitmq_service.rabbitmq.nodes | length == 1
+        or cloudfall_rabbitmq_service.rabbitmq.profile == "cluster"
     fail_msg: >-
       RabbitMQ service {{ cloudfall_rabbitmq_service.id }} needs a Debian 13
-      node that it declares, and a loopback-only bind address
+      node that it declares, a loopback-only bind address, and profile: cluster
+      for more than one node
 
 # A node with clientAccess takes clients where the inventory says: its IPv4,
 # the TLS port, and its certificate's paths

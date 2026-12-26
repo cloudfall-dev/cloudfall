@@ -76,6 +76,7 @@ def test_s023_1_render_carries_three_nodes_the_vhost_and_no_password(
     assert service["rabbitmq"] == {
         "version": "4.4.1",
         "memoryHighWatermarkMb": 2048,
+        "profile": "cluster",
         "nodes": list(CLUSTER),
         "vhosts": [{"name": "jobs", "owner": "jobs", "passwordRef": JOBS_PASSWORD_REF}],
         "clientAccess": {"allowedSources": ["10.0.0.0/24"]},
@@ -84,6 +85,33 @@ def test_s023_1_render_carries_three_nodes_the_vhost_and_no_password(
     assert services["h2"] == [service]
     assert services["h3"] == [service]
     assert secret not in text
+
+
+# proves: S-023-24
+def test_s023_24_render_carries_every_profile_simple_when_absent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Two services on their own servers: one declares no profile
+    simple = rabbitmq_service(
+        "rabbitmq-simple", server="h2", nodes=None, clientAccess=None, vhosts=None
+    )
+    cluster = rabbitmq_service(
+        "rabbitmq-grow",
+        nodes=None,
+        clientAccess=None,
+        vhosts=None,
+        profile="cluster",
+    )
+    project = write_project(tmp_path / "project", simple, cluster)
+
+    text = _render(project, tmp_path / "inventory.json")
+    capsys.readouterr()
+
+    services = _services_by_host(text)
+    (on_h1,) = services["h1"]
+    (on_h2,) = services["h2"]
+    assert cast("dict[str, object]", on_h1["rabbitmq"])["profile"] == "cluster"
+    assert cast("dict[str, object]", on_h2["rabbitmq"])["profile"] == "simple"
 
 
 # proves: S-023-2

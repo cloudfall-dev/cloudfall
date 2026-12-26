@@ -44,6 +44,7 @@
         cloudfall_rabbitmq_definitions.stdout
         | cloudfall_rabbitmq_account_plan({
             'vhosts': cloudfall_rabbitmq_service.rabbitmq.vhosts,
+            'defaultQueueType': cloudfall_rabbitmq_default_queue_type,
             'ownerFiles': cloudfall_rabbitmq_files.owners | default({}),
             'defaultVhostQueues': (
               cloudfall_rabbitmq_default_queues.stdout_lines | default([])

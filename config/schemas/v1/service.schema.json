@@ -406,6 +406,13 @@
           "minimum": 512,
           "maximum": 4194304
         },
+        "profile": {
+          "type": "string",
+          "enum": [
+            "simple",
+            "cluster"
+          ]
+        },
         "nodes": {
           "type": "array",
           "items": {

@@ -9,8 +9,10 @@ nothing:
 - each owner's password becomes RabbitMQ's salted SHA-256 hash, computed here
   with the salt the user already has (D-25), or four fresh bytes; only a
   hash that differs is imported, in a definitions file (D-9)
-- each declared virtual host exists with ``quorum`` as its default queue type
-  and Cloudfall's tags, which name its owner
+- each declared virtual host exists with the default queue type its profile
+  sets (``classic`` for ``simple``, ``quorum`` for ``cluster``) and
+  Cloudfall's tags, which name its owner; a queue that exists keeps its type,
+  since a default applies only to queues declared after it
 - each owner may configure, write and read everything in its virtual host
   and has no permission elsewhere, and no tag
 - ``guest`` is removed, and so is ``/`` while it holds no queue
@@ -41,7 +43,8 @@ if TYPE_CHECKING:
 SALT_BYTES = 4
 DIGEST_BYTES = 32
 ALGORITHM = "rabbit_password_hashing_sha256"
-QUORUM = "quorum"
+QUEUE_TYPES = frozenset({"classic", "quorum"})
+"""The default queue types a profile sets."""
 FULL_ACCESS = ".*"
 GUEST = "guest"
 DEFAULT_VHOST = "/"
@@ -150,13 +153,15 @@ class _Cluster:
         )
 
 
-def _vhost_command(cluster: _Cluster, name: str, tags: list[str]) -> list[str] | None:
+def _vhost_command(
+    cluster: _Cluster, name: str, tags: list[str], default_queue_type: str
+) -> list[str] | None:
     """Return the command that gives a declared virtual host its metadata, if any."""
-    wanted = ["--default-queue-type", QUORUM, "--tags", ",".join(tags)]
+    wanted = ["--default-queue-type", default_queue_type, "--tags", ",".join(tags)]
     if name not in cluster.vhosts:
         return ["add_vhost", name, *wanted]
     found_tags, queue_type = _vhost_metadata(cluster.vhosts[name])
-    if queue_type != QUORUM or set(found_tags) != set(tags):
+    if queue_type != default_queue_type or set(found_tags) != set(tags):
         return ["update_vhost_metadata", name, *wanted]
     return None
 
@@ -219,7 +224,8 @@ def account_plan(exported: str, declaration: Mapping[str, object]) -> dict[str, 
 
     ``exported`` is ``rabbitmqctl export_definitions -``'s JSON.
     ``declaration`` holds ``vhosts`` (the declared ones, with ``name`` and
-    ``owner``), ``ownerFiles`` (each owner's staged password file),
+    ``owner``), ``defaultQueueType`` (``classic`` or ``quorum``, from the
+    profile), ``ownerFiles`` (each owner's staged password file),
     ``defaultVhostQueues`` (how many queues ``/`` holds), ``managedTag`` and
     ``ownerTagPrefix``. The answer: ``definitions``, the users to import with
     their hashes (empty when every hash is current); ``commands``, each a
@@ -232,13 +238,20 @@ def account_plan(exported: str, declaration: Mapping[str, object]) -> dict[str, 
     managed_tag = str(declaration["managedTag"])
     owner_tag_prefix = str(declaration["ownerTagPrefix"])
     default_vhost_queues = int(cast("int", declaration["defaultVhostQueues"]))
+    default_queue_type = str(declaration["defaultQueueType"])
+    if default_queue_type not in QUEUE_TYPES:
+        message = f"default queue type is not one of {sorted(QUEUE_TYPES)}"
+        raise ValueError(message)
     declared = {str(item["name"]): str(item["owner"]) for item in vhosts}
     owners = set(declared.values())
     imported: list[dict[str, object]] = []
     commands: list[list[str]] = []
     for name, owner in declared.items():
         command = _vhost_command(
-            cluster, name, [managed_tag, f"{owner_tag_prefix}{owner}"]
+            cluster,
+            name,
+            [managed_tag, f"{owner_tag_prefix}{owner}"],
+            default_queue_type,
         )
         if command is not None:
             commands.append(command)

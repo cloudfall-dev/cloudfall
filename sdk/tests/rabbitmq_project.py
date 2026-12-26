@@ -32,7 +32,8 @@ def rabbitmq_service(
 ) -> dict[str, object]:
     """Return the spec's declaration, with ``rabbitmq`` merged into its block.
 
-    A field given as ``None`` is left out.
+    A field given as ``None`` is left out. Three nodes take ``profile:
+    cluster``, as the spec's declaration does, unless ``profile`` is given.
     """
     block: dict[str, object] = {
         "version": "4.4.1",
@@ -42,6 +43,13 @@ def rabbitmq_service(
         "clientAccess": {"allowedSources": ["10.0.0.0/24"]},
     }
     block.update(rabbitmq)
+    nodes = block.get("nodes")
+    if (
+        "profile" not in rabbitmq
+        and isinstance(nodes, list)
+        and len(nodes) == len(CLUSTER)
+    ):
+        block["profile"] = "cluster"
     return {
         "apiVersion": "cloudfall/v1",
         "kind": "Service",

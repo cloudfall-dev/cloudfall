@@ -86,7 +86,8 @@ def config_validate(
     ``MARIADB_VERSION_ENDING``. A MariaDB replica of an outside source
     declared without a CA file gets ``MARIADB_REPLICATION_UNENCRYPTED``. A
     RabbitMQ service gets ``RABBITMQ_VERSION_ENDING`` the same way, and
-    ``RABBITMQ_SINGLE_NODE`` when it is one node in production. A ClickHouse
+    ``RABBITMQ_SINGLE_NODE`` when it is one node of ``profile: cluster`` in
+    production. A ClickHouse
     service gets ``CLICKHOUSE_VERSION_ENDING`` the same way, and
     ``CLICKHOUSE_SINGLE_REPLICA`` when it is one replica in production. A
     Kibana service a Domain publishes gets ``KIBANA_PUBLISHED``. A metric

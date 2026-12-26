@@ -134,7 +134,12 @@ from cloudfall.mariadb import (
     MariadbUserName,
     MariadbVersion,
 )
-from cloudfall.rabbitmq import RabbitmqUserName, RabbitmqVersion, RabbitmqVhostName
+from cloudfall.rabbitmq import (
+    RabbitmqProfile,
+    RabbitmqUserName,
+    RabbitmqVersion,
+    RabbitmqVhostName,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -1530,12 +1535,13 @@ class RabbitmqVhost:
 class RabbitmqService:
     """RabbitMQ-specific service contract: a cluster of one node or three.
 
-    ``nodes`` holds its resolved value: absent in the declaration, it is the
-    service's server.
+    ``nodes`` and ``profile`` hold their resolved values: absent in the
+    declaration, they are the service's server and ``simple``.
     """
 
     version: RabbitmqVersion
     memory_high_watermark_mb: PositiveCount
+    profile: RabbitmqProfile
     nodes: tuple[ResourceId, ...]
     vhosts: tuple[RabbitmqVhost, ...]
     client_access: tuple[IpNetworkCidr, ...] | None = None
@@ -1545,6 +1551,7 @@ class RabbitmqService:
         result: dict[str, object] = {
             "version": self.version.value,
             "memoryHighWatermarkMb": self.memory_high_watermark_mb.value,
+            "profile": self.profile.value,
             "nodes": [node.value for node in self.nodes],
             "vhosts": [vhost.as_dict() for vhost in self.vhosts],
         }
@@ -3281,6 +3288,7 @@ def _rabbitmq_service(
         memory_high_watermark_mb=PositiveCount.from_boundary(
             content.get("memoryHighWatermarkMb")
         ),
+        profile=RabbitmqProfile.from_boundary(content.get("profile")),
         nodes=(
             (server_id,)
             if raw_nodes is None

@@ -16,6 +16,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
+from enum import StrEnum
 
 _VERSION_PART = r"(0|[1-9][0-9]{0,3})"
 _VERSION_PATTERN = re.compile(rf"{_VERSION_PART}\.{_VERSION_PART}\.{_VERSION_PART}")
@@ -28,7 +29,7 @@ VERSION_ENDING_WINDOW = timedelta(days=90)
 WARNING_VERSION_ENDING = "RABBITMQ_VERSION_ENDING"
 """Warning code of a service whose series ends within the window, or has ended."""
 WARNING_SINGLE_NODE = "RABBITMQ_SINGLE_NODE"
-"""Warning code of a production service of one node: one copy of each message."""
+"""Warning code of a production service of one node on ``profile: cluster``."""
 
 NODE_COUNTS = frozenset({1, 3})
 """The sizes a cluster may have: two nodes stop on the loss of either."""
@@ -44,6 +45,30 @@ OWNER_TAG_PREFIX = "cloudfall-owner:"
 """The prefix of the tag that names the owner of a virtual host Cloudfall created."""
 SCRATCH_PREFIX = "cloudfall_"
 """The prefix of the names the restore drill's scratch node uses."""
+
+
+class RabbitmqProfile(StrEnum):
+    """What a RabbitMQ service is for: the number of nodes and the default queue.
+
+    ``simple`` is one node whose virtual hosts default to classic queues;
+    ``cluster`` is three nodes, or one on the way to three, whose virtual
+    hosts default to quorum queues. Absent in a declaration means ``simple``.
+    """
+
+    SIMPLE = "simple"
+    CLUSTER = "cluster"
+
+    @property
+    def default_queue_type(self) -> str:
+        """Return what a queue declared with no type becomes in a virtual host."""
+        return "classic" if self is RabbitmqProfile.SIMPLE else "quorum"
+
+    @classmethod
+    def from_boundary(cls, value: object) -> RabbitmqProfile:
+        """Coerce a boundary value into a profile; ``None`` is ``simple``."""
+        if value is None:
+            return cls.SIMPLE
+        return cls(_string(value, "RabbitMQ profile"))
 
 
 @dataclass(frozen=True, slots=True)

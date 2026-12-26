@@ -76,6 +76,12 @@ REFUSALS = (
 
 
 def _service(*vhosts: dict[str, object], **rabbitmq: object) -> dict[str, object]:
+    """Return the service as the inventory renders it, with its profile.
+
+    Three nodes take ``profile: cluster`` and one ``simple``, unless
+    ``profile`` is given.
+    """
+    nodes = cast("list[str]", rabbitmq.get("nodes", ["h1"]))
     return {
         "id": "rabbitmq-main",
         "serviceKind": "rabbitmq",
@@ -85,7 +91,8 @@ def _service(*vhosts: dict[str, object], **rabbitmq: object) -> dict[str, object
         "rabbitmq": {
             "version": "4.4.1",
             "memoryHighWatermarkMb": 2048,
-            "nodes": ["h1"],
+            "profile": "cluster" if len(nodes) > 1 else "simple",
+            "nodes": nodes,
             "vhosts": list(vhosts),
             **rabbitmq,
         },
@@ -578,12 +585,13 @@ def test_s023_5_a_fresh_node_gets_its_vhost_and_owner_and_loses_guest(
     # guest and / are gone (S-023-3)
     assert node.user("guest") is None
     assert node.vhost("/") is None
-    # jobs logs in with its password, and its vhost defaults to quorum queues
+    # jobs logs in with its password; with no profile its vhost defaults to
+    # classic queues (#546 dropped S-023-5's quorum for S-023-22)
     assert _login(node, "jobs", PASSWORD)
     assert not _login(node, "guest", "guest")
     jobs = node.vhost("jobs")
     assert jobs is not None
-    assert jobs["metadata"]["default_queue_type"] == "quorum"
+    assert jobs["metadata"]["default_queue_type"] == "classic"
     assert set(jobs["metadata"]["tags"]) == {MANAGED_TAG, f"{OWNER_TAG_PREFIX}jobs"}
     # Everything in its own vhost, nothing elsewhere, and no tag
     assert node.state["permissions"] == [

@@ -119,6 +119,7 @@ def test_s023_1_inventory_carries_nodes_and_vhost_never_a_password(
     assert rendered["rabbitmq"] == {
         "version": "4.4.1",
         "memoryHighWatermarkMb": 2048,
+        "profile": "cluster",
         "nodes": list(CLUSTER),
         "vhosts": [{"name": "jobs", "owner": "jobs", "passwordRef": JOBS_PASSWORD_REF}],
         "clientAccess": {"allowedSources": ["10.0.0.0/24"]},
@@ -136,6 +137,7 @@ def test_s023_1_absent_nodes_resolve_to_the_server(tmp_path: Path) -> None:
     assert service.as_dict()["rabbitmq"] == {
         "version": "4.4.1",
         "memoryHighWatermarkMb": 2048,
+        "profile": "simple",
         "nodes": ["h1"],
         "vhosts": [],
     }
@@ -502,7 +504,9 @@ def test_node_port_taken_by_another_service_is_refused(
 def test_s023_18_one_node_in_production_warns_single_node(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    project = write_project(tmp_path / "project", _one_node(), servers=ONE_NODE)
+    project = write_project(
+        tmp_path / "project", _one_node(profile="cluster"), servers=ONE_NODE
+    )
 
     exit_code, document = _validate(project, capsys)
 
@@ -519,7 +523,9 @@ def test_one_node_outside_production_does_not_warn(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     project = write_project(
-        tmp_path / "project", _one_node(environment="staging"), servers=ONE_NODE
+        tmp_path / "project",
+        _one_node(environment="staging", profile="cluster"),
+        servers=ONE_NODE,
     )
     for server in ONE_NODE:
         edit_server(project, server, environment="staging")

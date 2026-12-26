@@ -45,6 +45,12 @@ argument_specs:
               memoryHighWatermarkMb:
                 type: int
                 required: true
+              profile:
+                type: str
+                choices:
+                  - simple
+                  - cluster
+                required: true
               nodes:
                 type: list
                 elements: str
