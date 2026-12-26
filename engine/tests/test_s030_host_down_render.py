@@ -16,6 +16,7 @@ held to the templates below.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -79,8 +80,12 @@ H2_APPLICATIONS = {
 _MATCHER = re.compile(
     r'(?P<name>[a-z_]+)(?P<operator>=~|!~|!=|=)"(?P<value>(?:[^"\\]|\\.)*)"'
 )
+# CI installs promtool and sets CLOUDFALL_REQUIRE_PROMTOOL, so there a missing
+# promtool fails the test instead of skipping it
 requires_promtool = pytest.mark.skipif(
-    shutil.which("promtool") is None, reason="promtool is not on PATH"
+    shutil.which("promtool") is None
+    and "CLOUDFALL_REQUIRE_PROMTOOL" not in os.environ,
+    reason="promtool is not on PATH",
 )
 
 
@@ -622,7 +627,7 @@ def test_s030_16_promtool_passes_its_cases_on_the_rendered_rule(
     host_down: Path, tmp_path: Path
 ) -> None:
     promtool = shutil.which("promtool")
-    assert promtool is not None
+    assert promtool is not None, "promtool is not on PATH"
     directory = tmp_path / "promtool"
     directory.mkdir()
     (directory / "cloudfall-rules.yaml").write_text(
