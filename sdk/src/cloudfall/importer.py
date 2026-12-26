@@ -451,7 +451,8 @@ def _systemd_command(raw_start: str) -> list[str]:
 
     Render runs ``startCommand`` in a shell, which expands ``$NAME`` anywhere in
     a word; systemd expands a braceless ``$NAME`` only as a whole word and
-    ``${NAME}`` anywhere, so a ``$NAME`` inside a larger word is braced.
+    ``${NAME}`` anywhere, so a ``$NAME`` inside a larger word is braced. A ``$``
+    the shell kept literal is written ``$$``, systemd's literal dollar sign.
     """
     return [_systemd_word(word) for word in _ShellTokenizer(raw_start).words()]
 
@@ -462,7 +463,7 @@ def _systemd_word(word: _ShellWord) -> str:
     index = 0
     while index < len(text):
         if index not in word.expanding:
-            parts.append(text[index])
+            parts.append("$$" if text[index] == "$" else text[index])
             index += 1
             continue
         following = text[index + 1 : index + 2]
@@ -479,7 +480,7 @@ def _systemd_word(word: _ShellWord) -> str:
             raise _UncarriedShellSyntaxError(syntax)
         bare = _SHELL_NAME.match(text, index + 1)
         if bare is None:
-            parts.append("$")
+            parts.append("$$")
             index += 1
             continue
         end = next(
