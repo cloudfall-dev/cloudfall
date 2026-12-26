@@ -30,6 +30,8 @@ from cloudfall.requirements import CertificateRequirement, CertificateUsage
 from cloudfall.secrets import SecretsError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cloudfall.domain import ResourceId
     from cloudfall.secret_store import SecretStore
 
@@ -162,23 +164,7 @@ class ProjectCa:
         now: dt.datetime,
     ) -> CertificateState:
         """Return what the certificate a host holds at the requirement's path needs."""
-        if certificate_pem is None:
-            return CertificateState.WILL_CREATE
-        try:
-            held = x509.load_pem_x509_certificate(certificate_pem.encode())
-        except ValueError:
-            return CertificateState.WILL_RENEW
-        if not self._issued(held):
-            return CertificateState.FOREIGN
-        names = {
-            name.value.removesuffix(".").lower() for name in requirement.subject_names
-        }
-        current = (
-            held.not_valid_after_utc - now > RENEW_BEFORE
-            and certificate_names(held) == names
-            and _usage(held) is requirement.usage
-        )
-        return CertificateState.MET if current else CertificateState.WILL_RENEW
+        return certificate_state(certificate_pem, requirement, now, self._issued)
 
     def _issued(self, held: x509.Certificate) -> bool:
         if held.issuer != self.certificate.subject:
@@ -188,6 +174,44 @@ class ProjectCa:
         except ValueError, TypeError, InvalidSignature:
             return False
         return True
+
+
+def certificate_state(
+    certificate_pem: str | None,
+    requirement: CertificateRequirement,
+    now: dt.datetime,
+    issued: Callable[[x509.Certificate], bool],
+) -> CertificateState:
+    """Return what a held certificate needs; ``issued`` says the CA signed it."""
+    if certificate_pem is None:
+        return CertificateState.WILL_CREATE
+    try:
+        held = x509.load_pem_x509_certificate(certificate_pem.encode())
+    except ValueError:
+        return CertificateState.WILL_RENEW
+    if not issued(held):
+        return CertificateState.FOREIGN
+    names = {
+        name.value.removesuffix(".").lower() for name in requirement.subject_names
+    }
+    current = (
+        held.not_valid_after_utc - now > RENEW_BEFORE
+        and certificate_names(held) == names
+        and _usage(held) is requirement.usage
+    )
+    return CertificateState.MET if current else CertificateState.WILL_RENEW
+
+
+def ca_name(environment: ResourceId) -> x509.Name:
+    """Return the subject of the environment's CA, the issuer of what it signs."""
+    return x509.Name(
+        [
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Cloudfall"),
+            x509.NameAttribute(
+                NameOID.COMMON_NAME, f"Cloudfall {environment.value} CA"
+            ),
+        ]
+    )
 
 
 def ca_reference(environment: ResourceId) -> SecretValueReference:
@@ -223,14 +247,7 @@ def load_or_create_ca(
             store, environment, key_reference, certificate_reference
         ), False
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name(
-        [
-            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Cloudfall"),
-            x509.NameAttribute(
-                NameOID.COMMON_NAME, f"Cloudfall {environment.value} CA"
-            ),
-        ]
-    )
+    name = ca_name(environment)
     certificate = (
         x509.CertificateBuilder()
         .subject_name(name)

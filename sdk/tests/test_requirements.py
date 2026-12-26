@@ -191,4 +191,5 @@ def test_requirements_show_answers_the_requirements_by_server(
             },
         },
         "state": "needs-input",
+        "basis": "project",
     }

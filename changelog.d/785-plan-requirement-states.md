@@ -1,0 +1,3 @@
+### Added
+
+- The plan of `cloudfall logging deploy` (without `--yes`) and `cloudfall requirements show` now give volumes, ports, certificates and package pins a real state, read from each server's last observation under the new `--observed` flag (default `tmp/observed`), and never by contacting a host. Volumes show `will-create`, `will-grow` or `met`. Certificates show `will-create`, `will-renew`, `met` or `foreign`. Ports and pins show `will-create` or `met`. Each requirement now names its `basis` (`project`, `observation` or `unobserved`). Each server names its `observation` with `observed_at` and `stale`, which is true past 24 hours. A server with no observation keeps `unchecked`, as does the gateway `dns-name`, which no observation reads (#785)

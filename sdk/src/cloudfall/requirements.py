@@ -150,8 +150,23 @@ class RequirementState(StrEnum):
     WILL_CREATE = "will-create"
     WILL_GROW = "will-grow"
     NEEDS_INPUT = "needs-input"
+    WILL_RENEW = "will-renew"
+    """A certificate the project CA signed that is due, as ``CertificateState``."""
+    FOREIGN = "foreign"
+    """A certificate another CA signed, kept as it is, as ``CertificateState``."""
     UNCHECKED = "unchecked"
-    """No provider observes this type yet."""
+    """Nothing read shows the host's state: no observation, or none of this type."""
+
+
+class StateBasis(StrEnum):
+    """What a requirement's state in the plan was read from (S-011-2)."""
+
+    PROJECT = "project"
+    """The project alone: the secret store's key names, or nothing to open."""
+    OBSERVATION = "observation"
+    """The server's last observation, which may be old."""
+    UNOBSERVED = "unobserved"
+    """The host's state is needed and no observation shows it: ``unchecked``."""
 
 
 @dataclass(frozen=True, slots=True)

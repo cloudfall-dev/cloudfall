@@ -38,6 +38,7 @@ from cloudfall.app import (
     Fleet,
     Payload,
     ProjectArgs,
+    _config_invalid,
     _inside_project,
     _lifecycle_failed,
     _not_writable,
@@ -84,8 +85,10 @@ from cloudfall.operator_certificate import (
     issue_operator_certificate,
 )
 from cloudfall.pki import PkiError, load_ca, load_or_create_ca
+from cloudfall.requirement_plan import plan_observations
 from cloudfall.secret_store import SecretStore
 from cloudfall.secrets import SecretsError
+from cloudfall.validation import ConfigValidationError
 from cloudfall.volumes import ACTIONS_VARIABLE as VOLUME_ACTIONS_VARIABLE
 from cloudfall.volumes import FACTS_PLAYBOOK as VOLUME_FACTS_PLAYBOOK
 from cloudfall.volumes import (
@@ -134,6 +137,24 @@ class LoggingDeployArgs(EngineArgs):
         _inside_project(self.secrets_dir, "secrets-dir")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class LoggingDeployPlanArgs(LoggingDeployArgs):
+    """Arguments of ``logging deploy``: the plan also reads the observations."""
+
+    observed: Path = Flag(
+        default=Path("tmp/observed"),
+        description=(
+            "Server snapshot directory the plan reads host states from, as "
+            "observe writes it (default: tmp/observed)"
+        ),
+    )
+
+    def __post_init__(self) -> None:
+        """Keep relative paths inside the project."""
+        LoggingDeployArgs.__post_init__(self)
+        _inside_project(self.observed, "observed")
+
+
 class LoggingDeployPayload(Payload):
     """``logging deploy``: the plan, or what was generated and delivered."""
 
@@ -153,7 +174,10 @@ class LoggingDeployPayload(Payload):
         "secret its applications' receivers name; a stored GitHub token that "
         "is not fine-grained exits PRECONDITION, error.context.code "
         "github_token_not_fine_grained, before any server is touched. "
-        "Without --yes it shows the plan"
+        "Without --yes it shows the plan and contacts no server: each "
+        "requirement's state comes from the project and, where it needs the "
+        "host's, from the server's last observation, which each server names "
+        "with its time and whether it is stale"
     ),
     danger_level="mutating",
     exit_codes=_LIFECYCLE_EXIT_CODES,
@@ -167,7 +191,7 @@ class LoggingDeployPayload(Payload):
     ],
 )
 def logging_deploy_command(
-    args: LoggingDeployArgs, ctx: Ctx, fleet: Fleet
+    args: LoggingDeployPlanArgs, ctx: Ctx, fleet: Fleet
 ) -> LoggingDeployPayload:
     """Deploy the logging stack, or show the plan."""
     store = SecretStore(
@@ -178,9 +202,17 @@ def logging_deploy_command(
     inventory = fleet.inventory
     try:
         if not args.yes:
+            try:
+                observations = plan_observations(
+                    fleet.path(args.observed), args.schemas
+                )
+            except ConfigValidationError as error:
+                raise _config_invalid(error) from error
             return LoggingDeployPayload(
                 {
-                    **preview_logging_deploy(inventory, store),
+                    **preview_logging_deploy(
+                        inventory, store, observations, datetime.now(UTC)
+                    ),
                     "instruction": _PLAN_INSTRUCTION,
                     "effect": "would_update",
                 }

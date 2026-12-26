@@ -280,7 +280,7 @@ def audit_inventory(
             ),
             environment_receipts=receipts,
             snapshot=observations.for_server(server.resource_id),
-            source_restricted_rules=_source_restricted_rules(server, inventory),
+            source_restricted_rules=source_restricted_rules(server, inventory),
             certificates=certificates.get(server.resource_id.value, ()),
             volumes=volumes.get(server.resource_id.value, ()),
             logging_packages=logging_packages.get(server.resource_id.value, ()),
@@ -639,7 +639,7 @@ def _audit_services(
 
 
 @dataclass(frozen=True, slots=True)
-class _ObservedFirewallTable:
+class ObservedFirewallTable:
     """Managed nftables table facts parsed from observation evidence."""
 
     input_policy: str | None
@@ -656,7 +656,7 @@ def _audit_firewall(
     nft_available = evidence.get("nftAvailable") is True
     raw_table = evidence.get("managedTableJson")
     table = (
-        _parse_managed_firewall_table(raw_table)
+        parse_managed_firewall_table(raw_table)
         if nft_available and isinstance(raw_table, str)
         else None
     )
@@ -701,7 +701,7 @@ def _audit_firewall(
     )
 
 
-def _source_restricted_rules(
+def source_restricted_rules(
     server: ServerInventory, inventory: PlatformInventory
 ) -> tuple[SourceRestrictedFirewallRule, ...]:
     """Return the source-restricted rules the engine renders for ``server``."""
@@ -1013,7 +1013,8 @@ def _inbound_label(rule: tuple[str, int, str]) -> str:
     return f"{protocol}/{port} from {source}"
 
 
-def _parse_managed_firewall_table(raw: str) -> _ObservedFirewallTable | None:
+def parse_managed_firewall_table(raw: str) -> ObservedFirewallTable | None:
+    """Read the managed nftables table an observation holds; ``None`` without one."""
     try:
         parsed: object = json.loads(raw)
     except json.JSONDecodeError:
@@ -1048,7 +1049,7 @@ def _parse_managed_firewall_table(raw: str) -> _ObservedFirewallTable | None:
                 allowed.append(endpoint)
     if not table_present:
         return None
-    return _ObservedFirewallTable(
+    return ObservedFirewallTable(
         input_policy=input_policy,
         allowed_inbound=tuple(allowed),
     )

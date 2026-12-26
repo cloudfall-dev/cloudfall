@@ -30,7 +30,9 @@ _TASK_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9:.-]{0,127}$")
 _PERSISTENT_FILESYSTEMS = frozenset(
     {"btrfs", "ext2", "ext3", "ext4", "f2fs", "xfs", "zfs"}
 )
-_STALE_WARNING_AFTER = timedelta(hours=24)
+STALE_OBSERVATION_AFTER = timedelta(hours=24)
+"""An observation older than this is stale: the operations view and the plan say so."""
+_STALE_WARNING_AFTER = STALE_OBSERVATION_AFTER
 _STALE_CRITICAL_AFTER = timedelta(days=7)
 _FILESYSTEM_WARNING_BASIS_POINTS = 8_500
 _FILESYSTEM_CRITICAL_BASIS_POINTS = 9_500
