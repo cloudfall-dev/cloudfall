@@ -23,7 +23,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from cloudfall.audit import parse_managed_firewall_table, source_restricted_rules
+from cloudfall.audit import (
+    inbound_entries,
+    parse_managed_firewall_table,
+    source_restricted_rules,
+)
 from cloudfall.domain import ResourceKind
 from cloudfall.observation import ObservationSet, load_observations
 from cloudfall.operations import STALE_OBSERVATION_AFTER
@@ -182,10 +186,10 @@ def _port_state(
     source on this server) is ``met`` from the project alone.
     """
     wanted = {
-        (rule.protocol.value, rule.port.value, source.value)
+        entry
         for rule in source_restricted_rules(server, inventory)
         if rule.port == spec.port and rule.protocol == spec.protocol
-        for source in rule.sources
+        for entry in inbound_entries(rule)
     }
     if not wanted:
         return RequirementState.MET, StateBasis.PROJECT
