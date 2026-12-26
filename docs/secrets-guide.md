@@ -165,8 +165,8 @@ store lacks. `input` asks for one value at a terminal with echo off; a script
 passes it through `--value-from-file` or `--value-from-env` instead, never on
 the command line. Off a terminal without either it exits 4 with
 `INPUT_REQUIRED`. Neither overwrites a stored key unless `input` is given
-`--replace`, and their answers name the key and the value's SHA-256, never the
-value.
+`--replace`, and their answers name the reference and the key, never the
+value or its SHA-256, which would be enough to find a short value by guessing.
 
 The GitHub token and the signing key an application's alert receivers name
 are input secrets too, kept per application in
@@ -193,8 +193,8 @@ uv run cloudfall secrets input github-issues-token --owner Application/crm --rep
 uv run cloudfall logging deploy --yes
 ```
 
-The answer carries `replaced: true` and the new value's SHA-256, never the
-value; the other keys of the file are kept, and the file is rewritten whole
+The answer carries `replaced: true` and the reference, never the value or
+its SHA-256; the other keys of the file are kept, and the file is rewritten whole
 or not at all. `--replace` for a name and owner with nothing stored exits 4
 with `secrets_key_missing` and stores nothing, so a typo can't create a new
 secret.
