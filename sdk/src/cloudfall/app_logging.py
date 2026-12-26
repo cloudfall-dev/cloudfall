@@ -46,7 +46,7 @@ from cloudfall.app import (
     _sops_encrypt,
     app,
 )
-from cloudfall.domain import ResourceId, TcpPort
+from cloudfall.domain import ResourceId, ResourceKind, TcpPort
 from cloudfall.lifecycle import EngineContext, LifecycleError, run_engine_playbook
 from cloudfall.logging_deploy import (
     PLAYBOOK,
@@ -56,10 +56,12 @@ from cloudfall.logging_deploy import (
     CertificateOutcome,
     InputMissingError,
     LoggingDeployError,
+    MissingInput,
     certificate_files,
     certificate_requests,
     channel_token_files,
     declared_stack,
+    input_commands,
     outside_watch_url_files,
     prepare_secrets,
     preview_logging_deploy,
@@ -86,6 +88,7 @@ from cloudfall.operator_certificate import (
 )
 from cloudfall.pki import PkiError, load_ca, load_or_create_ca
 from cloudfall.requirement_plan import plan_observations
+from cloudfall.requirements import TELEGRAM_TOKEN_NAME, RequirementOwner
 from cloudfall.secret_store import SecretStore
 from cloudfall.secrets import SecretsError
 from cloudfall.validation import ConfigValidationError
@@ -276,10 +279,7 @@ def logging_deploy_command(
             context={
                 "code": "INPUT_REQUIRED",
                 "missing": [item.name for item in error.inputs],
-                "inputs": [
-                    {"name": item.name, "command": item.command}
-                    for item in error.inputs
-                ],
+                "inputs": input_commands(error.inputs),
             },
             suggestion=(
                 "a person runs `cloudfall secrets input <name> --owner "
@@ -536,10 +536,23 @@ def run_baseline(
 
 
 def _token_missing(error: TokenMissingError) -> Exception:
-    # Exit 4 like the framework's INPUT_REQUIRED; agents branch on the code
+    # Exit 4 like the framework's INPUT_REQUIRED; agents branch on the code,
+    # and each input's name is its entry in ``missing``
+    inputs = tuple(
+        MissingInput(
+            {"name": channel},
+            TELEGRAM_TOKEN_NAME,
+            RequirementOwner(ResourceKind.ALERT_CHANNEL, ResourceId(channel)),
+        )
+        for channel in error.channels
+    )
     return Exit.PRECONDITION(
         str(error),
-        context={"code": "INPUT_REQUIRED", "missing": list(error.channels)},
+        context={
+            "code": "INPUT_REQUIRED",
+            "missing": list(error.channels),
+            "inputs": input_commands(inputs),
+        },
         suggestion=(
             "a person runs `cloudfall secrets input telegram-bot-token --owner "
             "AlertChannel/<channel>` for each missing channel"

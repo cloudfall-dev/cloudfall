@@ -126,6 +126,31 @@ def test_s015_3_a_missing_token_stops_before_any_server(tmp_path: Path) -> None:
     assert not (tmp_path / "record.json").exists()
 
 
+def test_a_missing_token_names_the_command_that_supplies_it(tmp_path: Path) -> None:
+    project, environment = _project(tmp_path)
+
+    code, envelope = _cloudfall(project, environment, "baseline", "converge", "--yes")
+
+    assert code == 4
+    error = envelope["error"]
+    assert isinstance(error, dict)
+    assert error["context"]["code"] == "INPUT_REQUIRED"
+    assert error["context"]["missing"] == ["operations"]
+    assert error["context"]["inputs"] == [
+        {
+            "name": "operations",
+            "command": (
+                "cloudfall secrets input telegram-bot-token "
+                "--owner AlertChannel/operations"
+            ),
+        }
+    ]
+    assert error["suggestion"] == (
+        "a person runs `cloudfall secrets input telegram-bot-token --owner "
+        "AlertChannel/<channel>` for each missing channel"
+    )
+
+
 def test_s015_3_the_token_reaches_each_host_in_a_private_file(
     tmp_path: Path,
 ) -> None:
