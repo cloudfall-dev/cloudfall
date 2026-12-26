@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 _VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)\.(\d+)$")
 _SERIES = re.compile(r"^(\d+)\.(\d+)$")
 _INSTALLED = "installed|"
+# How the kernel links a process's executable once its file was replaced
+_REPLACED = " (deleted)"
+REPLACED_BUILD = "a build replaced since it started"
 
 
 class VersionReadError(ValueError):
@@ -113,6 +116,62 @@ def version_due(versions: dict[str, str | None], declared: str) -> bool:
     return any(version not in ("", None, declared) for version in versions.values())
 
 
+def running_builds(
+    results: list[dict[str, object]],
+    replicas: list[str],
+    installed: dict[str, str | None],
+) -> dict[str, str]:
+    """Return the build each server of the service runs, by server id.
+
+    ``results`` are the looped reads of the home, one per server (``item``):
+    a replica's ``SELECT version()``, and the third voter's link to the
+    executable its Keeper process started from. That Keeper runs the build of
+    its ``installed`` package while the link names the installed file, and
+    ``REPLACED_BUILD`` once a package install replaced the file. ``''`` is a
+    server that runs none: a replica that does not answer, a stopped Keeper.
+    A server the read could not reach is left out.
+    """
+    found: dict[str, str] = {}
+    for result in results:
+        server = result.get("item")
+        if not isinstance(server, str) or not server:
+            message = "a read of a running build names no server"
+            raise VersionReadError(message)
+        if result.get("unreachable"):
+            continue
+        stdout = result.get("stdout")
+        text = stdout.strip() if isinstance(stdout, str) else ""
+        if server in replicas:
+            if result.get("rc") != 0:
+                found[server] = ""
+                continue
+            _parts(text)
+            found[server] = text
+            continue
+        if result.get("rc") != 0 or not isinstance(stdout, str):
+            message = f"the Keeper process of {server} could not be read"
+            raise VersionReadError(message)
+        if not text:
+            found[server] = ""
+        elif text.endswith(_REPLACED):
+            found[server] = REPLACED_BUILD
+        else:
+            package = installed.get(server)
+            if not package:
+                message = f"{server} runs Keeper from {text} and has no Keeper package"
+                raise VersionReadError(message)
+            found[server] = package
+    return found
+
+
+def running_behind(running: dict[str, str], declared: str) -> list[str]:
+    """Return the servers that run a build other than the declared one."""
+    _parts(declared)
+    return sorted(
+        server for server, build in running.items() if build not in ("", declared)
+    )
+
+
 def unreached(versions: dict[str, str | None]) -> list[str]:
     """Return the servers whose package the home could not read."""
     return sorted(server for server, version in versions.items() if version is None)
@@ -134,6 +193,8 @@ class FilterModule:
             "cloudfall_clickhouse_version_refusal": version_refusal,
             "cloudfall_clickhouse_installed_versions": installed_versions,
             "cloudfall_clickhouse_version_due": version_due,
+            "cloudfall_clickhouse_running_builds": running_builds,
+            "cloudfall_clickhouse_running_behind": running_behind,
             "cloudfall_clickhouse_unreached": unreached,
             "cloudfall_clickhouse_known_versions": known,
         }

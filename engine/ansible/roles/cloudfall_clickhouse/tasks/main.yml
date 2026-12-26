@@ -222,6 +222,32 @@
   check_mode: false
   when: cloudfall_clickhouse_home | bool
 
+# And the build each of them runs: a turn that installed a server's package
+# and stopped before its restart left it on the old build, so the change is
+# due until it runs the declared one (S-022-13). A replica that does not
+# answer, or a stopped Keeper, runs none; its own converge starts it.
+- name: Read the build every server of the service runs
+  ansible.builtin.command:
+    argv: >-
+      {{
+        [cloudfall_clickhouse_client, '--config-file',
+         cloudfall_clickhouse_client_config_path, '--query', 'SELECT version()']
+        if item in cloudfall_clickhouse_service.clickhouse.replicas
+        else cloudfall_clickhouse_keeper_running_command
+      }}
+  delegate_to: "{{ item }}"
+  loop: "{{ cloudfall_clickhouse_version_servers }}"
+  register: cloudfall_clickhouse_service_running
+  ignore_unreachable: true
+  # A replica's server that does not answer runs nothing the change waits on
+  failed_when: >-
+    not (cloudfall_clickhouse_service_running.unreachable | default(false))
+    and item not in cloudfall_clickhouse_service.clickhouse.replicas
+    and cloudfall_clickhouse_service_running.rc != 0
+  changed_when: false
+  check_mode: false
+  when: cloudfall_clickhouse_home | bool
+
 - name: Refuse a version change a server of the service can't make
   ansible.builtin.assert:
     that:

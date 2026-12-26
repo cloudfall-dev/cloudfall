@@ -39,6 +39,18 @@ cloudfall_clickhouse_keeper_packages:
 cloudfall_clickhouse_keeper_data_path: /var/lib/clickhouse-keeper
 cloudfall_clickhouse_keeper_config_directory: /etc/clickhouse-keeper/keeper_config.d
 cloudfall_clickhouse_keeper_unit: clickhouse-keeper.service
+# What the third voter's Keeper runs: the kernel's link to the executable its
+# unit's main process started from. It names the installed file until a
+# package install replaces that file, then ends in ' (deleted)'; nothing is
+# printed while Keeper is stopped.
+cloudfall_clickhouse_keeper_running_command:
+  - /bin/sh
+  - -c
+  - >-
+    pid="$(systemctl show --property MainPID --value "$1")" || exit 1;
+    if [ "$pid" -gt 0 ]; then exec readlink "/proc/$pid/exe"; fi
+  - cloudfall-keeper-running
+  - "{{ cloudfall_clickhouse_keeper_unit }}"
 # The settings only a pair has: TLS with the server's certificate.
 cloudfall_clickhouse_pair_config_files:
   - 96-cloudfall-tls.xml
@@ -268,13 +280,39 @@ cloudfall_clickhouse_version_refused: >-
         cloudfall_clickhouse_service.clickhouse.version,
         cloudfall_clickhouse_supported_series)
   }}
+# The build each server with a package runs, as the home read it before any
+# host changed: a replica's server answers it, the third voter's Keeper runs
+# its installed package's build until a package install replaced the file it
+# started from. '' for a server that runs none; only the home reads it.
+cloudfall_clickhouse_running_builds: >-
+  {{
+    cloudfall_clickhouse_service_running.results
+    | cloudfall_clickhouse_running_builds(
+        cloudfall_clickhouse_service.clickhouse.replicas,
+        cloudfall_clickhouse_service_versions)
+    if cloudfall_clickhouse_service_running is defined
+    and cloudfall_clickhouse_service_running.results is defined
+    else {}
+  }}
+# The servers still running another build than the declared one, such as one
+# whose turn installed the package and stopped before the restart: their turn
+# runs again, its restart inside the same health gates.
+cloudfall_clickhouse_version_behind: >-
+  {{
+    cloudfall_clickhouse_running_builds
+    | cloudfall_clickhouse_running_behind(cloudfall_clickhouse_service.clickhouse.version)
+  }}
 # The change is due on the home when a server of the service has another
-# version installed; the other servers find the declared one on their turn.
+# version installed, or runs another build; the other servers find the
+# declared one on their turn.
 cloudfall_clickhouse_version_change: >-
   {{
     cloudfall_clickhouse_home | bool
-    and cloudfall_clickhouse_service_versions
-    | cloudfall_clickhouse_version_due(cloudfall_clickhouse_service.clickhouse.version)
+    and (
+      cloudfall_clickhouse_service_versions
+      | cloudfall_clickhouse_version_due(cloudfall_clickhouse_service.clickhouse.version)
+      or cloudfall_clickhouse_version_behind | length > 0
+    )
   }}
 # In a dry run the home only previews the turn of each other server, which
 # still holds the package the change would move: it is left as it is there,

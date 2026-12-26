@@ -1,8 +1,9 @@
 ---
 # One server's turn in a rolling change of version (S-022, Supported
 # versions), run from the service's home and delegated to the server. A
-# server that already has the declared package, or has none yet, is left
-# alone: it installs the declared version on its own turn of services.yml.
+# server that already has the declared package and runs it, or has none yet,
+# is left alone: it installs the declared version on its own turn of
+# services.yml.
 # The third voter changes its Keeper package alone; a replica its server.
 - name: Read the ClickHouse package of {{ cloudfall_clickhouse_version_server }}
   ansible.builtin.command:
@@ -68,9 +69,13 @@
       }}
     cloudfall_clickhouse_step_has_tables: >-
       {{ cloudfall_clickhouse_service.clickhouse.databases | length > 0 }}
+  # A server whose earlier turn installed the declared package and stopped
+  # before the restart still runs the old build: its turn runs again
   when:
     - cloudfall_clickhouse_step_version | length > 0
-    - cloudfall_clickhouse_step_version != cloudfall_clickhouse_package_version
+    - >-
+      cloudfall_clickhouse_step_version != cloudfall_clickhouse_package_version
+      or cloudfall_clickhouse_version_server in cloudfall_clickhouse_version_behind
   block:
     # The replica that takes the writes while this server restarts is
     # healthy first: not read-only, nothing old in its queue, not behind
@@ -97,8 +102,10 @@
 
     # The packages are held so an unattended upgrade never restarts a
     # server; the change releases the hold and holds the new version again,
-    # and holds the packages it found when the install fails
+    # and holds the packages it found when the install fails. A turn that
+    # only restarts a server on the declared package leaves the packages alone
     - name: Install the declared packages under a released hold
+      when: cloudfall_clickhouse_step_version != cloudfall_clickhouse_package_version
       block:
         - name: Release the hold of the ClickHouse packages
           ansible.builtin.dpkg_selections:

@@ -48,8 +48,24 @@
   changed_when: false
   when: not ansible_check_mode
 
+# The package alone is not what runs: a Keeper that started before the
+# install still runs the build the install replaced
+- name: Read the build the third voter's Keeper runs
+  ansible.builtin.command:
+    argv: "{{ cloudfall_clickhouse_keeper_running_command }}"
+  delegate_to: "{{ item }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_service.clickhouse.keeper.servers
+      | reject('in', cloudfall_clickhouse_service.clickhouse.replicas)
+      | select('in', cloudfall_clickhouse_version_servers) | list
+    }}
+  register: cloudfall_clickhouse_voter_running
+  changed_when: false
+  when: not ansible_check_mode
+
 # Every server of the service the change moved reports the new version
-# (S-022-13): each replica's server, and the third voter's installed Keeper
+# (S-022-13): each replica's server, and the Keeper the third voter runs
 - name: Require the declared version on every server
   ansible.builtin.assert:
     that:
@@ -73,7 +89,10 @@
                 | map(attribute='stdout') | map('trim'))
         )
         | combine(
-            cloudfall_clickhouse_voter_versions.results
-            | cloudfall_clickhouse_installed_versions)
+            cloudfall_clickhouse_voter_running.results
+            | cloudfall_clickhouse_running_builds(
+                cloudfall_clickhouse_service.clickhouse.replicas,
+                cloudfall_clickhouse_voter_versions.results
+                | cloudfall_clickhouse_installed_versions))
       }}
   when: not ansible_check_mode
