@@ -37,6 +37,9 @@ owner of the declaration chooses.
 
 ## Behaviour
 
+Adds: `interNodeTraffic`, `RABBITMQ_INTER_NODE_UNENCRYPTED`
+Adds: `service_rabbitmq_inter_node_traffic`, `service_rabbitmq_inter_node_traffic_change`
+
 ### Declaration
 
 ```yaml
@@ -80,6 +83,7 @@ spec:
 | `memoryHighWatermarkMb` | yes | `vm_memory_high_watermark.absolute` of each node, 512 or more: above it the node stops taking messages from publishers until it is below again |
 | `profile` | no | `simple` or `cluster` (below). Absent means `simple` |
 | `nodes` | no | The servers of the service: one, or three with `profile: cluster`; must contain `spec.server`. Absent means `[spec.server]` |
+| `interNodeTraffic` | no | `tls` or `plain`, with `profile: cluster` only (Traffic between nodes). Absent means `tls` |
 | `vhosts` | no | The virtual hosts and their owners: `name`, `owner`, `passwordRef` (the S-006 owner form) |
 | `clientAccess` | no | `allowedSources`: the addresses that may connect to every node from outside its server (below) |
 
@@ -249,7 +253,7 @@ The kind yields S-011 requirements per node, so nothing below is prepared by han
 | `package` | `rabbitmq-server` at `version`, and the Erlang packages of the Debian release |
 | `volume` | `rabbitmq`, 20G unless overridden, `mirrored` for one node and `expendable` for three (the copies are on the other servers), mounted at `/var/lib/rabbitmq`, needed by `rabbitmq-server.service`; a node that was alone keeps its mirrored volume when the service grows (D-18) |
 | `port` | with three nodes, the node discovery port and the inter-node port from the other nodes only; with `clientAccess`, the TLS client port from `allowedSources` only |
-| `certificate` | with three nodes or `clientAccess`, one per server from the project CA, usage server and client, names: the server's hostname and addresses |
+| `certificate` | with three nodes on `interNodeTraffic: tls`, or with `clientAccess`, one per server from the project CA, usage server and client, names: the server's hostname and addresses |
 | `secret` | `generate`: the Erlang cookie the nodes and the command-line tools share, landing as `/var/lib/rabbitmq/.erlang.cookie`, `0400`, owned by `rabbitmq` |
 
 The ports are RabbitMQ's defaults: 5672 (AMQP 0-9-1 and 1.0) on loopback, 5671 for the same
@@ -269,11 +273,50 @@ meets the host:
 - `disk_free_limit` is 2 GB, not RabbitMQ's 50 MB: below it the node stops taking messages
   while there is still room to drain the queues
 
-Between nodes every connection is encrypted and verified against the project CA in both
-directions, and the command-line tools use the same certificates. With one node and no
-`clientAccess` nothing listens outside loopback and no certificate is issued.
+With `interNodeTraffic: tls`, the default, every connection between nodes is encrypted and
+verified against the project CA in both directions, and the command-line tools use the same
+certificates. With `interNodeTraffic: plain` the nodes and the tools speak RabbitMQ's stock
+distribution, guarded by the port rules and the Erlang cookie only (Traffic between nodes).
+With one node and no `clientAccess` nothing listens outside loopback and no certificate is
+issued; with three nodes on `plain` and no `clientAccess`, no certificate is issued either.
 
 One server holds at most one RabbitMQ node: the Debian package runs one instance per host.
+
+### Traffic between nodes
+
+The nodes of a cluster meet over TLS unless the owner of the declaration says otherwise.
+RabbitMQ does not require it: its stock cluster runs on the Erlang cookie and the firewall.
+TLS costs every byte between nodes CPU, and a quorum queue sends each message to the other
+two nodes, so the cost follows the publish rate (measured in cloudfall-dev/cloudfall#550).
+Whether that is worth it on the network the nodes share is the owner's call, and the risk of
+declining it is theirs; Cloudfall makes TLS the default and says what is left without it.
+
+| `interNodeTraffic` | Between nodes |
+|---|---|
+| `tls` (the default) | Erlang distribution over TLS (`-proto_dist inet_tls` with `inter_node_tls.config`), each side verified against the project CA; a node certificate on every node |
+| `plain` | RabbitMQ's stock distribution: no `-proto_dist inet_tls`, no `inter_node_tls.config`, and a node certificate only when `clientAccess` asks for one |
+
+- **Only the `cluster` profile has the field.** `simple` has one node and no link between
+  nodes, so `interNodeTraffic` with `profile: simple`, or with no `profile`, is refused
+  (Validation) rather than accepted and ignored
+- **The same in both modes:** ports 4369 and 25672 admitted from the other nodes only, the
+  generated Erlang cookie, TLS to clients with `clientAccess` (S-023-19), and everything
+  else in this spec
+- **`plain` is a warning, not a refusal.** `config validate` warns
+  `RABBITMQ_INTER_NODE_UNENCRYPTED` in every environment, in the shape of
+  `MARIADB_REPLICATION_UNENCRYPTED`: messages, definitions and the password hashes that pass
+  between nodes travel in plain text, what is left is the port rules and the Erlang cookie,
+  and between servers with no private network the traffic crosses the internet in plain text
+- **The mode is chosen when the cluster is created.** A plain node and a TLS node do not
+  connect, in either direction, so the mode can't change one node at a time. On a service
+  whose cluster has more than one member, a converge that finds the running nodes in the
+  other mode than the declared one refuses before anything changes on any node, with
+  `service_rabbitmq_inter_node_traffic_change` and `PRECONDITION`; the message names the
+  running mode and the declared one, and says to put the declaration back. On one node of
+  `profile: cluster` there is no link yet, so a change converges, and the two nodes that join
+  later meet it in the declared mode
+- A node that replaces a lost one (Adding, replacing and losing a node), and a node that
+  comes back empty, join in the mode the cluster runs, which is the declared one
 
 ### Access
 
@@ -343,6 +386,10 @@ tools.
 - three nodes without `profile: cluster`, absent `profile` included
   (`service_rabbitmq_profile`): the message names the fix, `profile: cluster`, and says
   that without it no queue declared with no type is copied
+- `interNodeTraffic` other than `tls` or `plain` (the schema's enum)
+- `interNodeTraffic`, of either value, without `profile: cluster`
+  (`service_rabbitmq_inter_node_traffic`): the message says the `simple` profile has no
+  link between nodes
 - a server that is a node of two RabbitMQ services (`service_rabbitmq_server_shared`)
 - a node in another environment than the service (`service_rabbitmq_environment`)
 - two nodes of a service with the same hostname (`service_rabbitmq_hostname`)
@@ -364,6 +411,12 @@ restart stops the service. One node on `profile: simple` gets no warning in any 
 one copy of every message and a stop on every restart are what that profile is, and the
 owner chose it.
 
+It warns `RABBITMQ_INTER_NODE_UNENCRYPTED`, with the service id in its context, for a
+service with `interNodeTraffic: plain`, in every environment and with one node or three: the
+message says the traffic between nodes is not encrypted, names what is left (the port rules
+on 4369 and 25672 and the Erlang cookie), and says that between servers with no private
+network it crosses the internet in plain text. `tls`, absent included, gets no such warning.
+
 ### Audit and metrics
 
 - `audit` reports drift when a node's installed version differs from `version`, when
@@ -372,6 +425,11 @@ owner chose it.
   an address the declaration does not name, when a requirement of a server is unmet
   (S-011), and when a declared virtual host's default queue type is not the one its profile
   sets
+- `inspect` records, for each node of a service of three, the mode its running Erlang
+  distribution uses (`tls` when the node runs `-proto_dist inet_tls`, `plain` otherwise), and
+  `audit` reports that mode for each node beside the declared `interNodeTraffic`; a node
+  that runs the other mode than the declared one is drift, naming the node, the declared
+  mode and the running one
 - It reports the state of the cluster: a declared node that is not a running member, a
   member that is not declared, a cluster without majority, a partition, a memory or disk
   alarm, a quorum queue with fewer members online than the service has nodes, a stream
@@ -392,7 +450,11 @@ choosing a profile, declaring one node, growing from `simple` to `cluster` (exis
 queues are not copied, and how to move one), what an application lists in its client,
 publisher confirms and manual acknowledgements, which queues are copied and which are not, a
 version change inside a series and to the next one, replacing a lost node, what a team sees
-while the cluster has no majority, and restoring definitions from an export.
+while the cluster has no majority, and restoring definitions from an export. It covers
+`interNodeTraffic: plain`: when it is reasonable (nodes on a private network the team
+trusts, a publish rate at which TLS is the limit), what it leaves unprotected (messages,
+definitions and password hashes readable on the wire, only the port rules and the cookie in
+the way), and that the mode is chosen when the cluster is created.
 
 Choosing a profile is the owner's, and the guide gives the four questions to choose by, with
 what each answer points to:
@@ -411,7 +473,8 @@ Touches `config/schemas/v1/service.schema.json`, `config/examples/services/`,
 `sdk/src/cloudfall/validation.py`, `sdk/src/cloudfall/requirements.py`,
 `sdk/src/cloudfall/secrets.py`, `sdk/src/cloudfall/audit.py`,
 `engine/src/cloudfall_engine/ansible_inventory.py`, a new role
-`engine/ansible/roles/cloudfall_rabbitmq`, `engine/ansible/playbooks/services.yml`,
+`engine/ansible/roles/cloudfall_rabbitmq`, `engine/ansible/roles/cloudfall_inspect`,
+`engine/ansible/playbooks/services.yml`,
 `engine/ansible/playbooks/backup.yml`,
 `engine/ansible/roles/cloudfall_logging_collector/templates/config.alloy.j2`,
 `engine/ansible/roles/cloudfall_logging_backend/files/dashboards/cloudfall-services.json`,
@@ -449,8 +512,9 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
   running nodes; a durable queue declared on `h1` has three members; a message published to
   it through `h1` with a publisher confirm is consumed through `h3`
 - S-023-9: Each server's ruleset admits ports 4369 and 25672 from the other two nodes only;
-  a connection between nodes is encrypted and verified against the project CA; a node
-  started with another cookie, or with a certificate from another CA, does not join
+  with `interNodeTraffic: tls`, the default, a connection between nodes is encrypted and
+  verified against the project CA; a node started with another cookie, or with a
+  certificate from another CA, does not join; the same under `plain` is S-023-29
 - S-023-10: Adding two nodes to the service of S-023-23 (one node already on
   `profile: cluster`) and converging gives the cluster of
   S-023-8 with every queue and message the first node held, each quorum queue grown to three
@@ -529,6 +593,38 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
   again with no type by `jobs` without an error; a durable queue declared with no type after
   the change is a quorum queue of three members; `audit` lists `before` as not copied; a
   second converge changes nothing
+- S-023-27: `cloudfall-engine inventory render` carries the `interNodeTraffic` of every
+  RabbitMQ service on `profile: cluster`, `tls` when the declaration has none;
+  `interNodeTraffic: none` fails `cloudfall config validate` with `CONFIG_INVALID`;
+  `interNodeTraffic: plain`, and `interNodeTraffic: tls`, each fail with `CONFIG_INVALID` and
+  `service_rabbitmq_inter_node_traffic` on a service with `profile: simple` and on one with
+  no `profile`
+- S-023-28: The declaration above with `interNodeTraffic: plain` passes `cloudfall config
+  validate` with exit 0 and one warning `RABBITMQ_INTER_NODE_UNENCRYPTED` whose context
+  names `rabbitmq-main` and whose message names the port rules, the Erlang cookie and the
+  internet; the same warning is given in a non-production environment and on one node of
+  `profile: cluster`; with `interNodeTraffic: tls` and with no `interNodeTraffic`, no
+  `RABBITMQ_INTER_NODE_UNENCRYPTED` is given
+- S-023-29: Converging the declaration above with `interNodeTraffic: plain` and no
+  `clientAccess` on three hosts gives the cluster of S-023-8, a message published through
+  `h1` with a publisher confirm consumed through `h3`; no node's
+  `/etc/rabbitmq/rabbitmq-env.conf` holds `-proto_dist inet_tls`, no
+  `/etc/rabbitmq/cloudfall/inter_node_tls.config` exists, and no node certificate is
+  issued or installed; each ruleset admits ports 4369 and 25672 from the other two nodes
+  only; a node started with another cookie does not join; a second converge changes nothing
+- S-023-30: The same service with `clientAccess` of `allowedSources: [10.0.0.0/24]` gives
+  each node a certificate from the project CA, serves clients on 5671 as in S-023-19, and
+  still holds no `-proto_dist inet_tls` and no `inter_node_tls.config` on any node
+- S-023-31: On a running cluster of three, changing `interNodeTraffic` from `tls` to `plain`,
+  and from `plain` to `tls`, each stops the converge with `PRECONDITION` and
+  `service_rabbitmq_inter_node_traffic_change`, the message naming the running and the
+  declared mode, with no node restarted and no managed file changed, and the cluster keeps
+  taking publishes; on the one node of S-023-23, setting `interNodeTraffic: plain`
+  converges, and adding `h2` and `h3` then gives the cluster of S-023-29
+- S-023-32: `cloudfall audit` reports the running inter-node mode of each node of a cluster
+  of three beside the declared `interNodeTraffic`, with no drift when they match; on a
+  cluster declared `tls`, a node restarted by hand without `-proto_dist inet_tls` is
+  reported as drift naming the node, `tls` declared and `plain` running
 
 ## Out of scope
 
@@ -559,6 +655,10 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
 - Connections between components and stores with a generated user per connection:
   cloudfall-dev/cloudfall#216
 - Deleting a virtual host or a user
+- Changing `interNodeTraffic` on a running cluster of three, by a stop of every node or any
+  other way: the mode is chosen when the cluster is created
+- Encryption between nodes by other means (WireGuard, IPsec), and kernel TLS (`ktls`) to
+  lower the cost of `tls`
 
 ## Decisions relied on
 
@@ -567,7 +667,8 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
 - D-14: a change after which a validating config stops validating is Breaking; refusing
   three nodes without `profile: cluster` is not, because no stable release carries the
   RabbitMQ kind: it ships first in 0.8.0, and a config written against a 0.8.0 release
-  candidate adds `profile: cluster`
+  candidate adds `profile: cluster`. Refusing `interNodeTraffic` without `profile: cluster`
+  is not Breaking either: the field is new, so no config that validates today sets it
 - D-18: a mirrored volume meets an expendable requirement
 - D-25: a password hash converges by reusing the stored salt; stated for PostgreSQL, applied
   here to RabbitMQ's salted hash
@@ -582,6 +683,7 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
 - cloudfall-dev/cloudfall#510: S-023-14, S-023-15
 - cloudfall-dev/cloudfall#511: S-023-16, S-023-17
 - cloudfall-dev/cloudfall#512: S-023-20, S-023-21, S-023-25
+- cloudfall-dev/cloudfall#550: S-023-27, S-023-28, S-023-29, S-023-30, S-023-31, S-023-32
 
 ## Verification
 
