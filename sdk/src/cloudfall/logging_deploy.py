@@ -163,15 +163,17 @@ class StagedFile:
     group: str | None = None
     """The group that reads it, when not the role's default (``root``)."""
     credential: bool = False
-    """A credential alone (a receiver's token or signing key): the deploy's
-    answer leaves its digest out, which would let a short one be found (#709)."""
+    """A stored secret (a password, a token, a signing key, the outside watch
+    URL): the deploy's answer leaves its digest out, which would let a short
+    one be found (#709, #778)."""
 
 
 @dataclass(frozen=True, slots=True)
 class DeliveredFile:
     """One file staged for a server: where it lands and its hash, never the content.
 
-    A credential file has no ``sha256``: the digest of a short key finds it.
+    A credential file has no ``sha256``: the digest of a short secret finds it.
+    A certificate, which holds no secret, keeps its digest.
     """
 
     server: ResourceId
@@ -379,6 +381,7 @@ def secret_files(
             store.value(requirement.spec.reference),
             _PRIVATE_MODE,
             force=False,
+            credential=True,
         )
         for server in servers
         for requirement in server.requirements
@@ -436,6 +439,7 @@ def outside_watch_url_files(
             "0640",
             force=True,
             group="prometheus",
+            credential=True,
         )
     ]
 
@@ -516,6 +520,7 @@ def channel_token_files(
             "0640",
             force=True,
             group="prometheus",
+            credential=True,
         )
         for channel, spec in receivers
     ]

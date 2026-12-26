@@ -432,9 +432,11 @@ changed.
 No token and no signing key appears in a command's answer, a receipt, the
 rendered inventory, the bridge's configuration or a log line. The deploy's
 answer lists each delivered secret under `data.delivered` with its path and
-never the value. A token's or a signing key's entry carries no `sha256`,
-since the digest of a short key is enough to find it; every other delivered
-file's entry carries the SHA-256 of its content.
+never the value. No entry that holds a secret carries a `sha256`, since the
+digest of a short secret is enough to find it: not a token, a signing key, a
+stack password, an alert channel's token or the outside watch URL. Only a
+certificate's entry, which holds no secret, carries the SHA-256 of its
+content.
 
 The deploy ends only once the bridge reports every receiver ready, and
 otherwise fails naming the receivers that are not.

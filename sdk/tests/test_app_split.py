@@ -75,7 +75,7 @@ BEFORE_THE_SPLIT = {
     "requirements.show": "847e2577b9d9bde5",
     "restart": "6fdf410f72043a14",
     "rollback": "9c870e0fd7eb0187",
-    "secrets.generate": "c054f39183b0e774",
+    "secrets.generate": "9cf1ff05fdd7b647",
     "secrets.input": "541857b08b0d9677",
     "secrets.render": "7364484ae66848b3",
     "services.observe": "0f7355c72dcd2c7a",
