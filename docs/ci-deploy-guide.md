@@ -316,6 +316,10 @@ differences in its declaration:
     attempts: 5
 ```
 
+The arguments of `command:` reach the program as written, `%` and `\`
+included, except `$NAME` and `${NAME}`, which systemd fills from the
+release's environment file; write `$$` for a literal dollar sign.
+
 A task longer than 1800 seconds still dies on a deploy; such a task needs a
 queue that redelivers it, as Celery's `acks_late` does, and must be safe to
 run twice.
