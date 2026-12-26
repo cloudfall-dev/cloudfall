@@ -314,12 +314,15 @@ def test_s011_3_off_a_terminal_the_refusal_names_each_input_and_its_command(
             "name": "smtp-password-operations-email",
             "command": (
                 "cloudfall secrets input smtp-password-operations-email "
-                "--owner operations"
+                "--owner LoggingStack/operations"
             ),
         },
         {
             "name": "telegram-bot-token of operations",
-            "command": "cloudfall secrets input telegram-bot-token --owner operations",
+            "command": (
+                "cloudfall secrets input telegram-bot-token "
+                "--owner AlertChannel/operations"
+            ),
         },
     ]
 
