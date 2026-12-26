@@ -138,6 +138,12 @@ class Fleet:
             for snapshot in load_observations(self.observed, SCHEMAS).snapshots
         }
 
+    def accounts(self) -> object:
+        """Return the account evidence of h1, the services' home."""
+        snapshots = load_observations(self.observed, SCHEMAS).snapshots
+        (home,) = (item for item in snapshots if item.server_id.value == "h1")
+        return home.spec.get("rabbitmqAccounts")
+
     def asked_for_the_cluster(self) -> int:
         """Return how many times the cluster's members were read."""
         calls = self.log.read_text(encoding="utf-8").splitlines()
@@ -196,6 +202,17 @@ def test_a_cluster_of_three_is_read_on_its_home_and_the_next_server_follows(
         "h2": None,
     }
     assert fleet.asked_for_the_cluster() == 1
+    read = {
+        "available": True,
+        "users": ["guest"],
+        "usersWithoutPassword": [],
+        "vhosts": ["/"],
+        "vhostTags": ["/|"],
+    }
+    assert fleet.accounts() == [
+        {"service": "rabbitmq-alone", **read},
+        {"service": "rabbitmq-main", **read},
+    ]
 
 
 @requires_ansible
@@ -203,6 +220,8 @@ def test_a_cluster_whose_home_does_not_answer_is_reported_as_not_read(
     tmp_path: Path,
 ) -> None:
     fleet = Fleet(tmp_path, None)
+    # Both tools fail on a node that does not run
+    fleet.ctl.write_text("#!/bin/sh\nexit 69\n", encoding="utf-8")
 
     done = fleet.inspect([_service(["h1", "h2", "h3"])])
 
@@ -211,3 +230,4 @@ def test_a_cluster_whose_home_does_not_answer_is_reported_as_not_read(
         "h1": [{"service": "rabbitmq-main", "available": False}],
         "h2": None,
     }
+    assert fleet.accounts() == [{"service": "rabbitmq-main", "available": False}]
