@@ -78,6 +78,7 @@ from cloudfall.ansible_api import (
     read_inventory,
 )
 from cloudfall.ansible_reader import FleetRead, read_fleet
+from cloudfall.ansible_start import ansible_starts
 from cloudfall.commands import (
     CLI_COMMANDS,
     KEY_PROPERTIES,
@@ -203,6 +204,7 @@ app: App = App(
     # interface changes here, beside the manifest snapshot it diffs against.
     schema_changelog=Path(__file__).with_name("schema-changelog.json"),
     dependencies=[ANSIBLE_PLAYBOOK],
+    checks=[ansible_starts],
     mcp=McpServe(
         args=McpServeArgs,
         setup=_serve_setup,
