@@ -17,8 +17,10 @@ umask 077
 shopt -s nullglob
 export LC_ALL=C
 
-backup_directory="{{ cloudfall_mariadb_service.backup.directory }}"
-retention_days="{{ cloudfall_mariadb_service.backup.retentionDays }}"
+# Each declared value is one literal shell word (#807).
+service={{ cloudfall_mariadb_service.id | quote }}
+backup_directory={{ cloudfall_mariadb_service.backup.directory | quote }}
+retention_days={{ cloudfall_mariadb_service.backup.retentionDays | quote }}
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 summary=""
 
@@ -158,7 +160,7 @@ held="$(mariadb --batch --raw --skip-column-names --execute "
     AND SCHEMA_NAME NOT LIKE '{{ cloudfall_mariadb_no_database_pattern }}'
   ORDER BY SCHEMA_NAME")"
 if [ -z "${held}" ]; then
-  echo "replica {{ cloudfall_mariadb_service.id }} holds no database to back up" >&2
+  echo "replica ${service} holds no database to back up" >&2
   exit 1
 fi
 databases=()
@@ -173,14 +175,14 @@ for database in "${databases[@]}"; do
 done
 printf '%s' "${summary}"
 {% elif cloudfall_mariadb_service.mariadb.databases | length == 0 %}
-echo "service {{ cloudfall_mariadb_service.id }} declares no database to back up" >&2
+echo "service ${service} declares no database to back up" >&2
 exit 1
 {% else %}
 {% for database in cloudfall_mariadb_service.mariadb.databases %}
-dump_database "{{ database.name }}"
+dump_database {{ database.name | quote }}
 {% endfor %}
 {% for database in cloudfall_mariadb_service.mariadb.databases %}
-prune_database "{{ database.name }}"
+prune_database {{ database.name | quote }}
 {% endfor %}
 printf '%s' "${summary}"
 {% endif %}

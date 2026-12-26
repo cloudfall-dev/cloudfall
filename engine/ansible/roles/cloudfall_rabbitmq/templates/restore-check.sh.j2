@@ -15,17 +15,18 @@ umask 077
 shopt -s nullglob
 export LC_ALL=C
 
-service="{{ cloudfall_rabbitmq_service.id }}"
-backup_directory="{{ cloudfall_rabbitmq_service.backup.directory }}"
-bin_directory="{{ cloudfall_rabbitmq_bin_directory }}"
-scratch="{{ cloudfall_rabbitmq_scratch_directory }}"
-node="{{ cloudfall_rabbitmq_scratch_node_name }}"
-user="{{ cloudfall_rabbitmq_user }}"
-amqp_port="{{ cloudfall_rabbitmq_scratch_ports.amqp }}"
-distribution_port="{{ cloudfall_rabbitmq_scratch_ports.distribution }}"
-epmd_port="{{ cloudfall_rabbitmq_scratch_ports.epmd }}"
-watermark_mb="{{ cloudfall_rabbitmq_scratch_watermark_mb }}"
-meminfo="{{ cloudfall_rabbitmq_meminfo_path }}"
+# Each declared value is one literal shell word (#807).
+service={{ cloudfall_rabbitmq_service.id | quote }}
+backup_directory={{ cloudfall_rabbitmq_service.backup.directory | quote }}
+bin_directory={{ cloudfall_rabbitmq_bin_directory | quote }}
+scratch={{ cloudfall_rabbitmq_scratch_directory | quote }}
+node={{ cloudfall_rabbitmq_scratch_node_name | quote }}
+user={{ cloudfall_rabbitmq_user | quote }}
+amqp_port={{ cloudfall_rabbitmq_scratch_ports.amqp | quote }}
+distribution_port={{ cloudfall_rabbitmq_scratch_ports.distribution | quote }}
+epmd_port={{ cloudfall_rabbitmq_scratch_ports.epmd | quote }}
+watermark_mb={{ cloudfall_rabbitmq_scratch_watermark_mb | quote }}
+meminfo={{ cloudfall_rabbitmq_meminfo_path | quote }}
 pattern='^definitions-[0-9]{8}T[0-9]{6}Z\.json$'
 made_scratch=0
 # root's own files of the drill: the scratch directory is the rabbitmq
@@ -236,7 +237,7 @@ as_scratch "${bin_directory}/rabbitmqctl" --quiet export_definitions - \
   --format json > "${work}/restored.json"
 
 # The scratch node is no member of the cluster.
-members="$("{{ cloudfall_rabbitmq_ctl }}" --quiet cluster_status --formatter json)"
+members="$({{ cloudfall_rabbitmq_ctl | quote }} --quiet cluster_status --formatter json)"
 if grep -qF -- "${node}" <<<"${members}"; then
   echo "restore check failed for ${service}: the scratch node ${node} is a" \
     "member of the cluster" >&2

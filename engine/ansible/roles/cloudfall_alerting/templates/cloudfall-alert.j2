@@ -8,7 +8,8 @@
 # The bot token stays in its file and reaches curl on stdin, never in argv or a log.
 set -euo pipefail
 
-directory={{ cloudfall_alerting_root }}/{{ cloudfall_alerting_channel.id }}
+# One literal shell word (#807)
+directory={{ (cloudfall_alerting_root ~ '/' ~ cloudfall_alerting_channel.id) | quote }}
 token_file=$directory/bot-token
 chat_file=$directory/chat-id
 # A host whose name does not resolve still sends, under its short name

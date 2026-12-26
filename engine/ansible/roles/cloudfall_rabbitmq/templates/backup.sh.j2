@@ -18,9 +18,10 @@ umask 077
 shopt -s nullglob
 export LC_ALL=C
 
-service="{{ cloudfall_rabbitmq_service.id }}"
-backup_directory="{{ cloudfall_rabbitmq_service.backup.directory }}"
-retention_days="{{ cloudfall_rabbitmq_service.backup.retentionDays }}"
+# Each declared value is one literal shell word (#807).
+service={{ cloudfall_rabbitmq_service.id | quote }}
+backup_directory={{ cloudfall_rabbitmq_service.backup.directory | quote }}
+retention_days={{ cloudfall_rabbitmq_service.backup.retentionDays | quote }}
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 export_path="${backup_directory}/definitions-${timestamp}.json"
 part="${export_path}.part"
@@ -32,7 +33,7 @@ remove_part() {
 }
 trap remove_part EXIT
 
-"{{ cloudfall_rabbitmq_ctl }}" --quiet export_definitions - --format json \
+{{ cloudfall_rabbitmq_ctl | quote }} --quiet export_definitions - --format json \
   > "${part}"
 chmod 0600 "${part}"
 
@@ -71,7 +72,7 @@ print(
     )
 )
 PY
-summary="$(python3 -I -c "${count}" "${part}"{% for vhost in cloudfall_rabbitmq_service.rabbitmq.vhosts %} "{{ vhost.name }}"{% endfor %})"
+summary="$(python3 -I -c "${count}" "${part}"{% for vhost in cloudfall_rabbitmq_service.rabbitmq.vhosts %} {{ vhost.name | quote }}{% endfor %})"
 mv -- "${part}" "${export_path}"
 
 # The exports older than retentionDays, except the newest, whatever its age.
