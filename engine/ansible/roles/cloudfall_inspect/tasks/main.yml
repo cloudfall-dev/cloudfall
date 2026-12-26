@@ -840,13 +840,13 @@
       }}
   when: cloudfall_inspect_clickhouse_services | length > 0
 
+# A cluster is a service with a second node; one node has no cluster to read
 - name: Collect RabbitMQ cluster evidence
   ansible.builtin.include_tasks: rabbitmq_cluster.yml
   loop: >-
     {{
       cloudfall_inspect_rabbitmq_services
-      | selectattr('rabbitmq.nodes', 'defined')
-      | selectattr('rabbitmq.nodes', 'length', '>', 1)
+      | selectattr('rabbitmq.nodes.1', 'defined')
       | list
     }}
   loop_control:
