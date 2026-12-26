@@ -21,7 +21,7 @@ COMPLIANT = ROOT / "config" / "tests" / "observed" / "compliant"
 TASKS = ROOT / "engine/ansible/roles/cloudfall_inspect/tasks/hosts_file.yml"
 
 
-def _inspect(tmp_path: Path, hosts: Path) -> object:
+def _inspect(tmp_path: Path, hosts: Path) -> dict[str, object]:
     output = tmp_path / "out.json"
     playbook = tmp_path / "play.yml"
     playbook.write_text(
@@ -61,7 +61,8 @@ def _inspect(tmp_path: Path, hosts: Path) -> object:
         check=True,
         timeout=300,
     )
-    return json.loads(output.read_text(encoding="utf-8"))["spec"]["hostsFile"]
+    spec: dict[str, object] = json.loads(output.read_text(encoding="utf-8"))["spec"]
+    return spec
 
 
 def test_s011_2_inspect_records_only_the_lines_the_dns_provider_wrote(
@@ -76,7 +77,7 @@ def test_s011_2_inspect_records_only_the_lines_the_dns_provider_wrote(
         encoding="utf-8",
     )
 
-    evidence = _inspect(tmp_path, hosts)
+    evidence = _inspect(tmp_path, hosts)["hostsFile"]
 
     assert evidence == {
         "path": str(hosts),
@@ -97,6 +98,6 @@ def test_s011_2_inspect_records_only_the_lines_the_dns_provider_wrote(
 def test_s011_2_inspect_records_no_lines_without_a_hosts_file(
     tmp_path: Path,
 ) -> None:
-    gone = tmp_path / "gone"
-
-    assert _inspect(tmp_path, gone) == {"path": str(gone), "managedEntries": []}
+    # The provider's lineinfile fails on a missing file, so recording no pins
+    # would make the plan promise a pin the deploy cannot write
+    assert "hostsFile" not in _inspect(tmp_path, tmp_path / "gone")
