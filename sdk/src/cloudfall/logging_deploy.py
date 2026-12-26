@@ -116,7 +116,7 @@ class MissingInput:
     entry: dict[str, object]
     """The input as the plan's ``missing`` lists it; ``entry["name"]`` names it."""
     secret: RequirementName
-    owner: ResourceId
+    owner: RequirementOwner
 
     @property
     def name(self) -> str:
@@ -125,9 +125,14 @@ class MissingInput:
 
     @property
     def command(self) -> str:
-        """Return the ``secrets input`` call a person runs to supply it (S-011-3)."""
+        """Return the ``secrets input`` call a person runs to supply it (S-011-3).
+
+        The owner is always ``<Kind>/<id>``: a bare id that owners of more
+        than one kind share is refused by ``secrets input`` (#806).
+        """
         return (
-            f"cloudfall secrets input {self.secret.value} --owner {self.owner.value}"
+            f"cloudfall secrets input {self.secret.value} "
+            f"--owner {self.owner.selector}"
         )
 
 
@@ -321,8 +326,9 @@ def missing_inputs(
     ``answered`` holds the stack's own requirements, so the stack owns each
     of its secrets.
     """
+    owner = RequirementOwner(ResourceKind.LOGGING_STACK, stack.resource_id)
     return [
-        MissingInput(item, RequirementName(str(item["name"])), stack.resource_id)
+        MissingInput(item, RequirementName(str(item["name"])), owner)
         for item in needs_input(answered)
     ] + missing_channel_tokens(receivers, store)
 
@@ -396,11 +402,12 @@ def stored_outside_watch_url(
     try:
         return OutsideWatchUrl(store.value(requirement.reference))
     except ValueError as error:
+        owner = RequirementOwner(ResourceKind.LOGGING_STACK, stack.resource_id)
         message = (
             f"the stored {requirement.name.value} of LoggingStack "
             f"{stack.resource_id.value} is invalid: {error}. Store the URL of the "
             f"outside check with `cloudfall secrets input {requirement.name.value} "
-            f"--owner {stack.resource_id.value}`"
+            f"--owner {owner.selector}`"
         )
         raise LoggingDeployError(ERROR_OUTSIDE_WATCH_URL_INVALID, message) from None
 
@@ -478,7 +485,9 @@ def missing_channel_tokens(
     """
     return [
         MissingInput(
-            {"name": f"telegram-bot-token of {channel.value}"}, spec.name, channel
+            {"name": f"telegram-bot-token of {channel.value}"},
+            spec.name,
+            RequirementOwner(ResourceKind.ALERT_CHANNEL, channel),
         )
         for channel, spec in receivers
         if not store.holds(spec.reference)
@@ -518,14 +527,14 @@ def missing_receiver_secrets(
     """Name each secret of an application's receiver that is not in the store.
 
     Named ``<secret> of <application>``, the two words of
-    ``cloudfall secrets input <secret> --owner <application>``.
+    ``cloudfall secrets input <secret> --owner Application/<application>``.
     """
     stack = declared_stack(inventory)
     return [
         MissingInput(
             {"name": f"{credential.secret.value} of {credential.application.value}"},
             RequirementName(credential.secret.value),
-            credential.application,
+            RequirementOwner(ResourceKind.APPLICATION, credential.application),
         )
         for credential in receiver_credentials(inventory, stack)
         if not store.holds(credential.reference(stack.environment))
