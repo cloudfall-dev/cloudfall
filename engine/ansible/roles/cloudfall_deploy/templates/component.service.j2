@@ -11,8 +11,10 @@ After=network.target
 Type=exec
 User={{ cloudfall_deploy_component.application_user }}
 Group={{ cloudfall_deploy_component.application_user }}
-WorkingDirectory={{ cloudfall_deploy_component.install_root }}/current
-EnvironmentFile=-{{ cloudfall_deploy_environment_path }}
+{# systemd reads % as a specifier in these paths and takes each value whole,
+   with no backslash escapes, so only % is doubled (#816). #}
+WorkingDirectory={{ cloudfall_deploy_component.install_root | replace('%', '%%') }}/current
+EnvironmentFile=-{{ cloudfall_deploy_environment_path | replace('%', '%%') }}
 {# systemd reads \ as an escape and % as a specifier in every ExecStart word;
    $NAME stays unescaped so it expands from the environment file (#811). #}
 ExecStart={{ executable | replace('\\', '\\\\') | replace('%', '%%') }}{% for argument in command[1:] %} "{{ argument | replace('\\', '\\\\') | replace('%', '%%') }}"{% endfor %}
