@@ -168,7 +168,7 @@ class RenderedSecretsPayload(Payload):
 
 
 class SecretsWrittenPayload(Payload):
-    """What ``secrets generate`` and ``input`` wrote: references and hashes only."""
+    """What ``secrets generate`` and ``input`` wrote: references only, never hashes."""
 
     writes = True
 
