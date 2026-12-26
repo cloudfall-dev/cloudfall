@@ -1,0 +1,122 @@
+---
+# The third voter of a pair (S-022, Keeper): clickhouse-keeper alone, at the
+# declared version and held, on its own volume, holding no table data. Its
+# client port and Raft listen over TLS on the server's IPv4 alone.
+- name: Install ClickHouse's repository on the third voter
+  ansible.builtin.import_tasks: package.yml
+
+- name: Prepare the Keeper volume
+  ansible.builtin.import_tasks: storage.yml
+  vars:
+    cloudfall_clickhouse_volume_name: clickhouse-keeper
+    cloudfall_clickhouse_data_path: "{{ cloudfall_clickhouse_keeper_data_path }}"
+
+- name: Install the pinned ClickHouse Keeper package
+  ansible.builtin.apt:
+    name: >-
+      {{
+        cloudfall_clickhouse_keeper_packages
+        | map('regex_replace', '$', '=' ~ cloudfall_clickhouse_package_version)
+        | list
+      }}
+    state: present
+    # Nothing starts during the install: the handler starts Keeper once,
+    # with the managed settings in place
+    policy_rc_d: 101
+  notify: Restart ClickHouse Keeper
+
+- name: Hold the ClickHouse Keeper package
+  ansible.builtin.dpkg_selections:
+    name: "{{ item }}"
+    selection: hold
+  loop: "{{ cloudfall_clickhouse_keeper_packages }}"
+
+- name: Give the Keeper directory to Keeper
+  ansible.builtin.file:
+    path: "{{ cloudfall_clickhouse_keeper_data_path }}"
+    state: directory
+    owner: clickhouse
+    group: clickhouse
+    mode: "0750"
+
+- name: Create Keeper's configuration directory
+  ansible.builtin.file:
+    path: "{{ cloudfall_clickhouse_keeper_config_directory }}"
+    state: directory
+    owner: root
+    group: clickhouse
+    mode: "0750"
+
+- name: Install the third voter's certificate
+  ansible.builtin.import_tasks: tls.yml
+
+- name: Install the managed Keeper settings
+  ansible.builtin.template:
+    src: "{{ item.source }}.j2"
+    dest: "{{ cloudfall_clickhouse_keeper_config_directory }}/{{ item.name }}"
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  loop:
+    - source: 90-cloudfall-voter.xml
+      name: 90-cloudfall-keeper.xml
+    - source: 96-cloudfall-tls.xml
+      name: 96-cloudfall-tls.xml
+  loop_control:
+    label: "{{ item.name }}"
+  notify: Restart ClickHouse Keeper
+
+# Keeper reads its ensemble again without a restart (S-022-10)
+- name: Install the third voter's Keeper ensemble
+  ansible.builtin.template:
+    src: "{{ cloudfall_clickhouse_ensemble_file }}.j2"
+    dest: >-
+      {{ cloudfall_clickhouse_keeper_config_directory }}/{{
+        cloudfall_clickhouse_ensemble_file }}
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  vars:
+    cloudfall_clickhouse_ensemble_target: "{{ cloudfall_clickhouse_node }}"
+
+# Added right before it starts, never after: it has no majority of its own
+- name: Add the third voter to the running Keeper ensemble
+  ansible.builtin.import_tasks: ensemble_join.yml
+
+- name: Start Keeper with its settings
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start ClickHouse Keeper
+  ansible.builtin.systemd_service:
+    name: "{{ cloudfall_clickhouse_keeper_unit }}"
+    enabled: true
+    state: started
+
+- name: Read the third voter's listening sockets
+  ansible.builtin.command:
+    argv:
+      - ss
+      - -Htlnp
+  register: cloudfall_clickhouse_voter_sockets
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Refuse a listener of Keeper on an address the declaration does not name
+  ansible.builtin.assert:
+    that:
+      - cloudfall_clickhouse_voter_public | length == 0
+    fail_msg: >-
+      {{ cloudfall_server_id }} has Keeper listening on an address the
+      declaration does not name: {{ cloudfall_clickhouse_voter_public | join(', ') }};
+      a listen_host of a configuration file of its own opens it
+  vars:
+    cloudfall_clickhouse_voter_public: >-
+      {{
+        cloudfall_clickhouse_voter_sockets.stdout
+        | cloudfall_clickhouse_public_listeners(cloudfall_clickhouse_allowed_listeners)
+      }}
+  when: not ansible_check_mode
+
+- name: Wait until the Keeper ensemble holds the third voter
+  ansible.builtin.import_tasks: ensemble_wait.yml
+  when: not ansible_check_mode

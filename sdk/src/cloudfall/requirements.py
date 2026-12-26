@@ -20,6 +20,14 @@ from ipaddress import ip_address
 from typing import TYPE_CHECKING
 
 from cloudfall.application_receivers import receiver_credentials
+from cloudfall.clickhouse_cluster import CA_PATH as CLICKHOUSE_CA_PATH
+from cloudfall.clickhouse_cluster import CERTIFICATE_PATH as CLICKHOUSE_CERTIFICATE_PATH
+from cloudfall.clickhouse_cluster import KEEPER_CLIENT_PORT as CLICKHOUSE_KEEPER_PORT
+from cloudfall.clickhouse_cluster import KEY_PATH as CLICKHOUSE_KEY_PATH
+from cloudfall.clickhouse_cluster import RAFT_PORT as CLICKHOUSE_RAFT_PORT
+from cloudfall.clickhouse_cluster import (
+    REPLICATION_PORT as CLICKHOUSE_REPLICATION_PORT,
+)
 from cloudfall.domain import (
     AbsolutePath,
     BlockDevicePath,
@@ -984,6 +992,39 @@ The file is the ``clickhouse-client`` configuration the role, the backup
 scripts and inspect connect with, so the password is never on a command line.
 """
 CLICKHOUSE_PASSWORD_KEY = SecretKeyName("CLOUDFALL_PASSWORD")
+CLICKHOUSE_KEEPER_PACKAGE = PackageName("clickhouse-keeper")
+"""What the third voter installs, at the declared version and held, and nothing else."""
+CLICKHOUSE_KEEPER_NAME = RequirementName("clickhouse-keeper")
+CLICKHOUSE_KEEPER_VOLUME_PATH = AbsolutePath("/var/lib/clickhouse-keeper")
+CLICKHOUSE_KEEPER_VOLUME_SIZE = ByteSize(5 * GIBIBYTE)
+"""The starting size of the third voter's Keeper volume; it grows, never shrinks."""
+CLICKHOUSE_REPLICATION_NAME = RequirementName("clickhouse-replication")
+CLICKHOUSE_KEEPER_CLIENT_NAME = RequirementName("clickhouse-keeper-client")
+CLICKHOUSE_RAFT_NAME = RequirementName("clickhouse-raft")
+CLICKHOUSE_INTERSERVER_NAME = RequirementName("clickhouse-interserver-password")
+CLICKHOUSE_INTERSERVER_PATH = AbsolutePath(
+    "/etc/clickhouse-server/config.d/94-cloudfall-interserver.xml"
+)
+"""Where each replica of a pair keeps the credentials it presents to the other.
+
+ClickHouse reads them there in plain text, so the file is ``0640`` root,
+group ``clickhouse``.
+"""
+CLICKHOUSE_INTERSERVER_KEY = SecretKeyName("INTERSERVER_PASSWORD")
+
+
+def clickhouse_interserver_reference(
+    environment: ResourceId, service_id: ResourceId
+) -> SecretValueReference:
+    """Return where the store keeps a pair's replication password.
+
+    That is ``/services/<id>``, beside the ``cloudfall`` password.
+    """
+    return SecretValueReference(
+        environment=environment,
+        path=AbsolutePath(f"/services/{service_id.value}"),
+        key=CLICKHOUSE_INTERSERVER_KEY,
+    )
 
 
 def clickhouse_password_reference(
@@ -1008,8 +1049,15 @@ def _clickhouse_requirements(
     ``cloudfall`` password Cloudfall generates; the role writes it on the
     replica and only its SHA-256 into ``users.d``. One replica without
     ``clientAccess`` listens on loopback only and needs no port and no
-    certificate; the third voter's needs, and the ports and certificates of
-    two replicas or ``clientAccess``, come with those (#571, #570).
+    certificate.
+
+    A pair adds the third voter's ``clickhouse-keeper`` package and its
+    expendable Keeper volume, the replication port on each replica from the
+    other, the Keeper client port on each voter from the replicas, the Raft
+    port on each voter from the other voters, one certificate per server
+    from the project CA, usage server and client, and on each replica the
+    replication password Cloudfall generates. The ports and certificates of
+    ``clientAccess`` come with it (#570).
     """
     clickhouse = service.clickhouse
     if clickhouse is None:
@@ -1048,6 +1096,89 @@ def _clickhouse_requirements(
         )
         specs: tuple[RequirementSpec, ...] = (volume, password, *packages)
         placed.extend((replica, Requirement(owner, spec)) for spec in specs)
+    if len(clickhouse.replicas) > 1:
+        placed.extend(_clickhouse_pair_requirements(service, inventory))
+    return placed
+
+
+def _clickhouse_pair_requirements(
+    service: ServiceInventory, inventory: PlatformInventory
+) -> list[tuple[ResourceId, Requirement]]:
+    """Place what a pair adds to each of its servers (S-022, What each server needs)."""
+    clickhouse = service.clickhouse
+    if clickhouse is None:
+        return []
+    owner = RequirementOwner(ResourceKind.SERVICE, service.resource_id)
+    servers = {server.resource_id: server for server in inventory.servers}
+    replicas = clickhouse.replicas
+    voters = clickhouse.keeper_servers
+    interserver = SecretRequirement(
+        CLICKHOUSE_INTERSERVER_NAME,
+        SecretSource.GENERATE,
+        CLICKHOUSE_INTERSERVER_PATH,
+        clickhouse_interserver_reference(service.environment, service.resource_id),
+    )
+    placed: list[tuple[ResourceId, Requirement]] = []
+    for voter in voters:
+        if voter in replicas:
+            continue
+        baseline = inventory.baseline(servers[voter].baseline_id)
+        third: tuple[RequirementSpec, ...] = (
+            VolumeRequirement(
+                CLICKHOUSE_KEEPER_NAME,
+                CLICKHOUSE_KEEPER_VOLUME_PATH,
+                CLICKHOUSE_KEEPER_VOLUME_SIZE,
+                VolumePlacement.EXPENDABLE,
+                (SystemdUnitName("clickhouse-keeper.service"),),
+                _pool(baseline, None, CLICKHOUSE_KEEPER_NAME.value),
+            ),
+            PackageRequirement(
+                CLICKHOUSE_KEEPER_NAME,
+                CLICKHOUSE_KEEPER_PACKAGE,
+                PackageVersion(clickhouse.version.value),
+            ),
+        )
+        placed.extend((voter, Requirement(owner, spec)) for spec in third)
+    for server_id in voters:
+        specs: list[RequirementSpec] = []
+        others = tuple(item for item in replicas if item != server_id)
+        if server_id in replicas:
+            specs.extend(
+                (
+                    interserver,
+                    PortRequirement(
+                        CLICKHOUSE_REPLICATION_NAME,
+                        CLICKHOUSE_REPLICATION_PORT,
+                        NetworkProtocol.TCP,
+                        others,
+                    ),
+                )
+            )
+        specs.extend(
+            (
+                PortRequirement(
+                    CLICKHOUSE_KEEPER_CLIENT_NAME,
+                    CLICKHOUSE_KEEPER_PORT,
+                    NetworkProtocol.TCP,
+                    others,
+                ),
+                PortRequirement(
+                    CLICKHOUSE_RAFT_NAME,
+                    CLICKHOUSE_RAFT_PORT,
+                    NetworkProtocol.TCP,
+                    tuple(item for item in voters if item != server_id),
+                ),
+                CertificateRequirement(
+                    CLICKHOUSE_REQUIREMENT_NAME,
+                    CertificateUsage.SERVER_AND_CLIENT,
+                    elasticsearch_node_names(servers[server_id]),
+                    CLICKHOUSE_CERTIFICATE_PATH,
+                    CLICKHOUSE_KEY_PATH,
+                    CLICKHOUSE_CA_PATH,
+                ),
+            )
+        )
+        placed.extend((server_id, Requirement(owner, spec)) for spec in specs)
     return placed
 
 

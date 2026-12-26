@@ -79,12 +79,17 @@ EVENTS: dict[str, object] = {
 # task that changes the host
 REFUSALS = (
     "Validate ClickHouse service target and declaration",
-    "Refuse a service of two replicas or with client access",
+    "Refuse a service with client access",
+    "Require what a server of a pair meets the others with",
     "Refuse a memory limit above nine tenths of the server's memory",
     "Refuse a series Cloudfall does not install",
     "Require the staged cloudfall password and every owner's hash",
     "Read the installed ClickHouse server package",
     "Refuse a version other than the installed one",
+    "Read whether the third voter holds a ClickHouse server",
+    "Refuse a third voter that holds a ClickHouse server",
+    # Reads on the home and refusals of a pair, before any host changes
+    "Read the running Keeper ensemble",
 )
 
 
@@ -481,22 +486,25 @@ def test_s022_4_the_managed_files_render_the_same_every_time(tmp_path: Path) -> 
     # Only the server's settings and its packages restart it: users.d is read
     # again by the server itself, and the client configuration is cloudfall's
     main = _tasks("main.yml")
-    restarting = {task["name"] for task in main if task.get("notify")}
-    assert restarting == {
+    restarting = {
+        task["name"]: task.get("when", []) for task in main if task.get("notify")
+    }
+    # The move of the Keeper voter is a growing pair's alone
+    move = restarting.pop("Move the only Keeper voter off loopback at the next start")
+    assert move[0] == "cloudfall_clickhouse_pair | bool"
+    assert set(restarting) == {
         "Install the pinned ClickHouse packages",
         "Install the managed server settings",
     }
 
 
-def test_two_replicas_or_client_access_are_refused_for_now(tmp_path: Path) -> None:
-    refuse = _task(
-        "Refuse a service of two replicas or with client access", _tasks("main.yml")
-    )
+def test_client_access_is_refused_for_now(tmp_path: Path) -> None:
+    refuse = _task("Refuse a service with client access", _tasks("main.yml"))
     assert _holds(refuse, _variables(tmp_path))
     pair = _service(
         EVENTS, replicas=["h1", "h2"], keeper={"servers": ["h1", "h2", "h3"]}
     )
-    assert not _holds(refuse, _variables(tmp_path, cloudfall_clickhouse_service=pair))
+    assert _holds(refuse, _variables(tmp_path, cloudfall_clickhouse_service=pair))
     reachable = _service(EVENTS, clientAccess={"allowedSources": ["10.0.0.0/24"]})
     assert not _holds(
         refuse, _variables(tmp_path, cloudfall_clickhouse_service=reachable)

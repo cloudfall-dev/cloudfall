@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+     The credentials each replica of the pair presents to the other, and
+     requires of it, on the replication port; a connection without them is
+     refused. -->
+<clickhouse>
+    <interserver_http_credentials>
+        <user>{{ cloudfall_clickhouse_node.interserverUser }}</user>
+        <password>{{ lookup('ansible.builtin.file', cloudfall_clickhouse_files.interserverPassword) | e }}</password>
+    </interserver_http_credentials>
+</clickhouse>

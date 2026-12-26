@@ -88,10 +88,44 @@ def users(state):
     return {row["name"]: row for row in state["users"]}
 
 
+def unhealthy(state, query):
+    found = re.fullmatch(
+        r"SELECT database, table, is_readonly, absolute_delay, queue_oldest_time "
+        r"FROM system\.replicas WHERE database IN \(((?:'\w+'(?:, )?)+)\) "
+        r"AND \(is_readonly OR absolute_delay >= 300 OR \(queue_size > 0 AND "
+        r"queue_oldest_time < now\(\) - INTERVAL 300 SECOND\)\) FORMAT JSONEachRow",
+        query,
+    )
+    if not found:
+        return None
+    databases = re.findall(r"'(\w+)'", found[1])
+    columns = ("database", "table", "is_readonly", "absolute_delay")
+    rows = [
+        {key: row[key] for key in columns}
+        for row in state.get("replicas", [])
+        if row["database"] in databases
+        and (
+            row["is_readonly"]
+            or row["absolute_delay"] >= 300
+            or (row["queue_size"] > 0 and row["queue_age"] >= 300)
+        )
+    ]
+    return "".join(json.dumps(row) + "\n" for row in rows)
+
+
 def execute(state, statement):
     text = " ".join(statement.split())
     if text == "SELECT version()":
         print(state["version"])
+        return 0
+    answer = unhealthy(state, text)
+    if answer is not None:
+        sys.stdout.write(answer)
+        return 0
+    found = re.fullmatch(f"SYSTEM SYNC DATABASE REPLICA {NAME}", text)
+    if found:
+        if found[1] not in [row["name"] for row in state["databases"]]:
+            return fail(81, f"database {found[1]} does not exist")
         return 0
     answer = select(state, text)
     if answer is not None:

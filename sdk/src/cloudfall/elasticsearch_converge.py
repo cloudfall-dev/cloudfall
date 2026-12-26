@@ -22,6 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from cloudfall.clickhouse_cluster import CA_PATH as CLICKHOUSE_CA_PATH
+from cloudfall.clickhouse_cluster import CERTIFICATE_PATH as CLICKHOUSE_CERTIFICATE_PATH
 from cloudfall.domain import ResourceKind
 from cloudfall.elasticsearch_cluster import EXISTING_CLUSTER_CA_PATH
 from cloudfall.lifecycle_error import LifecycleError
@@ -87,6 +89,11 @@ _MARIADB_PATHS = frozenset({MARIADB_CERTIFICATE_PATH.value, MARIADB_CA_PATH.valu
 RABBITMQ_DELIVERED_VARIABLE = "cloudfall_services_rabbitmq_delivered_files"
 """The same for the RabbitMQ role: a node's certificate and the project CA."""
 _RABBITMQ_PATHS = frozenset({RABBITMQ_CERTIFICATE_PATH.value, RABBITMQ_CA_PATH.value})
+CLICKHOUSE_DELIVERED_VARIABLE = "cloudfall_services_clickhouse_delivered_files"
+"""The same for the ClickHouse role: a server's certificate and the project CA."""
+_CLICKHOUSE_PATHS = frozenset(
+    {CLICKHOUSE_CERTIFICATE_PATH.value, CLICKHOUSE_CA_PATH.value}
+)
 ERROR_PROVIDER = "services_requirement_unmet"
 """A node requirement the controller could not meet; no host changed."""
 
@@ -160,6 +167,22 @@ def clickhouse_volume_requirements(
         if service.clickhouse is not None
     }
     return _owned(inventory, services, VolumeRequirement)
+
+
+def clickhouse_certificate_requirements(
+    inventory: PlatformInventory,
+) -> tuple[ServerRequirements, ...]:
+    """Return the certificate of each server of a ClickHouse pair (S-022).
+
+    The replicas, Keeper's clients and the voters verify each other against
+    the project CA; one replica without ``clientAccess`` needs none.
+    """
+    services = {
+        service.resource_id
+        for service in inventory.services
+        if service.clickhouse is not None
+    }
+    return _owned(inventory, services, CertificateRequirement)
 
 
 def rabbitmq_certificate_requirements(
@@ -357,9 +380,12 @@ def prepared_nodes(
     copies the other's. A RabbitMQ node's data volume is decided in the same
     read, and the certificate of a node of three or with ``clientAccess`` is
     requested and signed with the others and handed to the RabbitMQ role
-    alone (S-023). A ClickHouse replica's data volume is decided in the same
-    read too (S-022). Nothing to meet yields no variable, leaving the run as it
-    was. ``server`` meets that one server's alone, for a run limited to it.
+    alone (S-023). A ClickHouse replica's data volume, and the third voter's
+    Keeper volume, are decided in the same read too, and the certificate of
+    each server of a pair is signed with the others and handed to the
+    ClickHouse role alone (S-022). Nothing to meet yields no variable, leaving
+    the run as it was. ``server`` meets that one server's alone, for a run
+    limited to it.
     """
     servers = tuple(
         found
@@ -380,6 +406,7 @@ def prepared_nodes(
         for found in _merged(
             mariadb_certificate_requirements(inventory),
             rabbitmq_certificate_requirements(inventory),
+            clickhouse_certificate_requirements(inventory),
         )
         if server is None or found.server_id == server
     )
@@ -395,7 +422,8 @@ def prepared_nodes(
             *(
                 item
                 for item in signed
-                if item.path not in _MARIADB_PATHS | _RABBITMQ_PATHS
+                if item.path
+                not in _MARIADB_PATHS | _RABBITMQ_PATHS | _CLICKHOUSE_PATHS
             ),
             *(
                 staged
@@ -405,6 +433,7 @@ def prepared_nodes(
         ]
         database_files = [item for item in signed if item.path in _MARIADB_PATHS]
         broker_files = [item for item in signed if item.path in _RABBITMQ_PATHS]
+        analytics_files = [item for item in signed if item.path in _CLICKHOUSE_PATHS]
     except VolumeRefusedError as error:
         raise LifecycleError(
             error.code,
@@ -417,6 +446,7 @@ def prepared_nodes(
         staged_files(files) as (staged, _),
         staged_files(database_files) as (database_staged, _),
         staged_files(broker_files) as (broker_staged, _),
+        staged_files(analytics_files) as (analytics_staged, _),
     ):
         extra: dict[str, object] = {ACTIONS_VARIABLE: actions}
         if files:
@@ -427,6 +457,10 @@ def prepared_nodes(
             ]
         if broker_files:
             extra[RABBITMQ_DELIVERED_VARIABLE] = broker_staged[
+                DELIVERED_FILES_VARIABLE
+            ]
+        if analytics_files:
+            extra[CLICKHOUSE_DELIVERED_VARIABLE] = analytics_staged[
                 DELIVERED_FILES_VARIABLE
             ]
         yield extra

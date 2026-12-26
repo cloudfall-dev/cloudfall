@@ -5,10 +5,127 @@ cloudfall_clickhouse_service: {}
 # services.yml passes the service's entry of
 # cloudfall_services_clickhouse_files, never an owner's password (S-022, D-9).
 cloudfall_clickhouse_files: {}
-# What the services converge decided for this server's data volume (S-014).
+# What the services converge decided for this server's data volume (S-014):
+# clickhouse on a replica, clickhouse-keeper on the third voter.
+cloudfall_clickhouse_volume_name: clickhouse
 cloudfall_clickhouse_volume_actions: >-
   {{ (cloudfall_volume_actions | default({})).get(cloudfall_server_id, [])
-     | selectattr('name', 'equalto', 'clickhouse') | list }}
+     | selectattr('name', 'equalto', cloudfall_clickhouse_volume_name) | list }}
+# A service of two replicas and three Keeper voters (S-022): its servers meet
+# on their IPv4 over TLS. cloudfall_clickhouse_node is this server's entry of
+# the cloudfall_clickhouse_cluster host variable (address, voters, ports,
+# certificate); a service of one replica has none and stays on loopback.
+cloudfall_clickhouse_pair: >-
+  {{ cloudfall_clickhouse_service.clickhouse.replicas | length > 1 }}
+cloudfall_clickhouse_node: >-
+  {{ (cloudfall_clickhouse_cluster | default({}))
+     .get(cloudfall_clickhouse_service.id, {}) }}
+# Whether this server holds the data; the third voter only votes.
+cloudfall_clickhouse_replica: >-
+  {{ cloudfall_server_id in cloudfall_clickhouse_service.clickhouse.replicas }}
+# What the services converge signed and staged for this server of a pair:
+# its certificate and the CA, only when they are missing or due.
+cloudfall_clickhouse_delivered_files: >-
+  {{ (cloudfall_services_clickhouse_delivered_files | default({}))
+     .get(cloudfall_server_id, []) }}
+# The package that names whether ClickHouse is installed here.
+cloudfall_clickhouse_installed_package: >-
+  {{ 'clickhouse-server' if cloudfall_clickhouse_replica | bool else 'clickhouse-keeper' }}
+# The third voter installs Keeper alone, at the declared version and held
+# (requirements.CLICKHOUSE_KEEPER_PACKAGE), on its own volume; it reads its
+# settings from keeper_config.d.
+cloudfall_clickhouse_keeper_packages:
+  - clickhouse-keeper
+cloudfall_clickhouse_keeper_data_path: /var/lib/clickhouse-keeper
+cloudfall_clickhouse_keeper_config_directory: /etc/clickhouse-keeper/keeper_config.d
+cloudfall_clickhouse_keeper_unit: clickhouse-keeper.service
+# The settings only a pair has: TLS with the server's certificate.
+cloudfall_clickhouse_pair_config_files:
+  - 96-cloudfall-tls.xml
+# The file of the Keeper ensemble's voters, which every voter reads again
+# without a restart, and the replication credentials of a replica, which the
+# server reads again by itself too.
+cloudfall_clickhouse_ensemble_file: 95-cloudfall-ensemble.xml
+cloudfall_clickhouse_interserver_file: 94-cloudfall-interserver.xml
+# Present on the home only while its voter moves off loopback.
+cloudfall_clickhouse_recovery_file: 97-cloudfall-keeper-recovery.xml
+# What the home's Keeper holds as the running ensemble's configuration, read
+# with Keeper's own client from the server's package: system.zookeeper never
+# lists the node. A pair's Keeper answers over TLS on the home's IPv4; that of
+# a service of one replica, which has not grown yet, on loopback.
+cloudfall_clickhouse_ensemble_command:
+  - /usr/bin/clickhouse
+  - keeper-client
+  - --host
+  - >-
+    {{
+      cloudfall_clickhouse_node.voters
+      | selectattr('server', 'equalto', cloudfall_clickhouse_service.server)
+      | map(attribute='address') | first
+    }}
+  - --port
+  - "{{ cloudfall_clickhouse_node.keeperPort | string }}"
+  - --secure
+  - --tls-cert-file
+  - "{{ cloudfall_clickhouse_node.certificatePath }}"
+  - --tls-key-file
+  - "{{ cloudfall_clickhouse_node.keyPath }}"
+  - --tls-ca-file
+  - "{{ cloudfall_clickhouse_node.caPath }}"
+  - --query
+  - get /keeper/config
+cloudfall_clickhouse_ensemble_loopback_command:
+  - /usr/bin/clickhouse
+  - keeper-client
+  - --host
+  - 127.0.0.1
+  - --port
+  - "{{ cloudfall_clickhouse_keeper_port | string }}"
+  - --query
+  - get /keeper/config
+# This server as the Keeper ensemble holds it: its id and its IPv4.
+cloudfall_clickhouse_ensemble_voter: >-
+  {{
+    cloudfall_clickhouse_ensemble_voters
+    | selectattr('server', 'equalto', cloudfall_server_id) | first
+  }}
+# A new voter joins within this, or the converge stops; a later converge
+# resumes it.
+cloudfall_clickhouse_join_retries: 60
+cloudfall_clickhouse_join_delay: 5
+# Healthy: no replicated table of a declared database read-only, with a
+# queue entry older than five minutes, or five minutes or more behind; a
+# joining replica is waited for up to one hour (S-022), then the converge
+# stops with what is behind, and a later converge resumes the wait.
+cloudfall_clickhouse_healthy_retries: 360
+cloudfall_clickhouse_healthy_delay: 10
+cloudfall_clickhouse_unhealthy_query: >-
+  SELECT database, table, is_readonly, absolute_delay, queue_oldest_time
+  FROM system.replicas
+  WHERE database IN ({{
+    "'" ~ (cloudfall_clickhouse_service.clickhouse.databases
+           | map(attribute='name') | join("', '")) ~ "'"
+  }})
+  AND (is_readonly OR absolute_delay >= 300
+  OR (queue_size > 0 AND queue_oldest_time < now() - INTERVAL 300 SECOND))
+  FORMAT JSONEachRow
+# The local addresses a server of a pair listens on by design: the
+# replication port on a replica, Keeper's client port and Raft on each voter,
+# all on its IPv4; with one replica, none (S-022-3).
+cloudfall_clickhouse_allowed_listeners: >-
+  {{
+    (
+      (
+        [cloudfall_clickhouse_node.replicationPort]
+        if cloudfall_clickhouse_replica | bool else []
+      )
+      + [cloudfall_clickhouse_node.keeperPort, cloudfall_clickhouse_node.raftPort]
+    )
+    | map('string')
+    | map('regex_replace', '^', cloudfall_clickhouse_node.address ~ ':')
+    | list
+    if cloudfall_clickhouse_pair | bool else []
+  }}
 cloudfall_clickhouse_series: >-
   {{ cloudfall_clickhouse_service.clickhouse.version.split('.')[:2] | join('.') }}
 # The LTS series Cloudfall installs, the same table as
@@ -54,7 +171,8 @@ cloudfall_clickhouse_http_port: 8123
 # port, both on loopback with one replica.
 cloudfall_clickhouse_keeper_port: 9181
 cloudfall_clickhouse_raft_port: 9234
-# A voter's id is its place in keeper.servers, from 1.
+# A voter's id is its place in keeper.servers, from 1; a pair's running
+# ensemble keeps the id each voter has (ensemble_read.yml).
 cloudfall_clickhouse_keeper_server_id: >-
   {{ cloudfall_clickhouse_service.clickhouse.keeper.servers.index(cloudfall_server_id) + 1 }}
 # Where the declared databases and the users and their grants live in Keeper:

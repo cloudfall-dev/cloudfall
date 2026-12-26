@@ -1,0 +1,68 @@
+---
+# Keeper's recovery setting makes one server decide alone, so it is gone from
+# the home before another voter joins, also when an earlier converge stopped
+# between the move off loopback and its removal
+- name: Remove Keeper's recovery setting from the home
+  ansible.builtin.file:
+    path: "{{ cloudfall_clickhouse_config_directory }}/config.d/{{ cloudfall_clickhouse_recovery_file }}"
+    state: absent
+  delegate_to: "{{ cloudfall_clickhouse_service.server }}"
+  when: not cloudfall_clickhouse_ensemble_plan.moves | bool
+
+# This server's packages and settings are in place and it is not started yet:
+# Keeper retries a new voter for less than two minutes, so it starts next.
+# Each voter the running ensemble holds gets the configuration that names
+# this server too, and reads it again without a restart; its leader then
+# adds this server, which starts afterwards with the same configuration. So
+# a new voter never starts with a majority of its own, and the ensemble never
+# has two leaders (S-022-10). A voter the ensemble already holds finds every
+# file as it is: nothing changes.
+- name: Give every voter of the ensemble the configuration that names this server
+  ansible.builtin.template:
+    src: "{{ cloudfall_clickhouse_ensemble_file }}.j2"
+    dest: >-
+      {{
+        cloudfall_clickhouse_config_directory ~ '/config.d'
+        if item.replica else cloudfall_clickhouse_keeper_config_directory
+      }}/{{ cloudfall_clickhouse_ensemble_file }}
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  vars:
+    cloudfall_clickhouse_ensemble_target: "{{ item }}"
+  delegate_to: "{{ item.server }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_ensemble_voters
+      | rejectattr('server', 'equalto', cloudfall_server_id)
+      | list
+    }}
+  loop_control:
+    label: "{{ item.server }}"
+
+# A replica's Keeper runs inside its server, which reads the file again at
+# once on this; the third voter's Keeper reads its own when it changes. Asked
+# on every converge until the ensemble holds this server: Keeper gives up on
+# a voter that did not answer, and tries again only when it reads the file
+- name: Have each replica read the configuration that names this server
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - SYSTEM RELOAD CONFIG
+  delegate_to: "{{ item.server }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_ensemble_voters
+      | rejectattr('server', 'equalto', cloudfall_server_id)
+      | selectattr('replica')
+      | list
+    }}
+  loop_control:
+    label: "{{ item.server }}"
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - not cloudfall_clickhouse_ensemble_plan.held | bool

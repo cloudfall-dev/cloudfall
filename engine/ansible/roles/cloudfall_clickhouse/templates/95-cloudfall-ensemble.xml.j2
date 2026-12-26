@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+     The Keeper ensemble: every voter it holds, Raft over TLS between them{% if cloudfall_clickhouse_ensemble_target.replica %},
+     and the voters this replica's tables reach over TLS{% endif %}. Keeper
+     reads a change of it again without a restart. -->
+<clickhouse>
+    <keeper_server>
+        <raft_configuration>
+            <secure>true</secure>
+{% for voter in cloudfall_clickhouse_ensemble_voters %}
+            <server>
+                <id>{{ voter.id }}</id>
+                <hostname>{{ voter.address }}</hostname>
+                <port>{{ cloudfall_clickhouse_node.raftPort }}</port>
+            </server>
+{% endfor %}
+        </raft_configuration>
+    </keeper_server>
+{% if cloudfall_clickhouse_ensemble_target.replica %}
+    <zookeeper>
+{% for voter in cloudfall_clickhouse_ensemble_voters %}
+        <node>
+            <host>{{ voter.address }}</host>
+            <port>{{ cloudfall_clickhouse_node.keeperPort }}</port>
+            <secure>1</secure>
+        </node>
+{% endfor %}
+    </zookeeper>
+{% endif %}
+</clickhouse>

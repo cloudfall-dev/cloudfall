@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+     The server's certificate from the project CA. Every connection that
+     leaves the server (to the other replica, to Keeper, between voters) is
+     TLS, and the side that connects verifies the other's certificate
+     against the project CA alone. -->
+<clickhouse>
+    <openSSL>
+        <server>
+            <certificateFile>{{ cloudfall_clickhouse_node.certificatePath }}</certificateFile>
+            <privateKeyFile>{{ cloudfall_clickhouse_node.keyPath }}</privateKeyFile>
+            <caConfig>{{ cloudfall_clickhouse_node.caPath }}</caConfig>
+            <loadDefaultCAFile>false</loadDefaultCAFile>
+            <verificationMode>relaxed</verificationMode>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+            <preferServerCiphers>true</preferServerCiphers>
+            <cacheSessions>true</cacheSessions>
+        </server>
+        <client>
+            <certificateFile>{{ cloudfall_clickhouse_node.certificatePath }}</certificateFile>
+            <privateKeyFile>{{ cloudfall_clickhouse_node.keyPath }}</privateKeyFile>
+            <caConfig>{{ cloudfall_clickhouse_node.caPath }}</caConfig>
+            <loadDefaultCAFile>false</loadDefaultCAFile>
+            <verificationMode>strict</verificationMode>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+            <invalidCertificateHandler>
+                <name>RejectCertificateHandler</name>
+            </invalidCertificateHandler>
+        </client>
+    </openSSL>
+</clickhouse>

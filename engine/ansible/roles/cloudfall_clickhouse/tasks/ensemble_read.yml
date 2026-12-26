@@ -1,0 +1,158 @@
+---
+# A home whose Keeper never started has no ensemble to read, whether its
+# packages are installed or a first converge stopped after them: no Keeper
+# state on its volume, and no ensemble file that names another voter, which
+# would hold the ensemble without it
+- name: Look for the home's Keeper state
+  ansible.builtin.stat:
+    path: "{{ cloudfall_clickhouse_data_path }}/coordination"
+  register: cloudfall_clickhouse_coordination
+  when: cloudfall_clickhouse_home | bool
+
+- name: Read the voters the home's ensemble file names
+  ansible.builtin.command:
+    argv:
+      - grep
+      - --count
+      - --no-messages
+      - <server>
+      - "{{ cloudfall_clickhouse_config_directory }}/config.d/{{ cloudfall_clickhouse_ensemble_file }}"
+  register: cloudfall_clickhouse_ensemble_named
+  # rc 2: there is no such file
+  failed_when: cloudfall_clickhouse_ensemble_named.rc not in [0, 1, 2]
+  changed_when: false
+  check_mode: false
+  when: cloudfall_clickhouse_home | bool
+
+- name: Decide whether the home starts the ensemble
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_ensemble_starts: >-
+      {{
+        cloudfall_clickhouse_home | bool
+        and (
+          cloudfall_clickhouse_installed_version == ''
+          or (not cloudfall_clickhouse_coordination.stat.exists
+              and cloudfall_clickhouse_ensemble_named.stdout | int <= 1)
+        )
+      }}
+
+# Another voter gets its ensemble file, which names the home too, only once the
+# home's Keeper runs. A home that would start beside one was rebuilt, and a
+# second ensemble would have a leader of its own (S-022-10)
+- name: Read the voters each other voter's ensemble file names
+  ansible.builtin.command:
+    argv:
+      - grep
+      - --count
+      - --no-messages
+      - <server>
+      - >-
+        {{
+          cloudfall_clickhouse_config_directory ~ '/config.d'
+          if item.replica else cloudfall_clickhouse_keeper_config_directory
+        }}/{{ cloudfall_clickhouse_ensemble_file }}
+  delegate_to: "{{ item.server }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_node.voters
+      | rejectattr('server', 'equalto', cloudfall_server_id)
+      | list
+    }}
+  loop_control:
+    label: "{{ item.server }}"
+  register: cloudfall_clickhouse_ensemble_elsewhere
+  # rc 2: there is no such file
+  failed_when: cloudfall_clickhouse_ensemble_elsewhere.rc not in [0, 1, 2]
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - cloudfall_clickhouse_ensemble_starts | bool
+
+- name: Refuse to start a second ensemble beside a running one
+  ansible.builtin.assert:
+    that:
+      - cloudfall_clickhouse_others | length == 0
+    fail_msg: >-
+      ClickHouse service {{ cloudfall_clickhouse_service.id }}: the home
+      {{ cloudfall_server_id }} holds no Keeper state, and
+      {{ cloudfall_clickhouse_others | join(', ') }} votes in an ensemble
+      already. Starting the home alone would give the service two leaders.
+      Nothing changed
+  vars:
+    cloudfall_clickhouse_others: >-
+      {{
+        cloudfall_clickhouse_ensemble_elsewhere.results
+        | rejectattr('stdout', 'in', ['', '0', '1'])
+        | map(attribute='item.server') | list
+      }}
+  when:
+    - not ansible_check_mode
+    - cloudfall_clickhouse_ensemble_starts | bool
+
+# The running Keeper ensemble is what the home's Keeper holds at
+# /keeper/config, read on the home, which converges first. The
+# home's own first converge finds none: the ensemble starts with it alone
+# (S-022-10). A dry run changes no host, so it reads nothing.
+- name: Read the running Keeper ensemble on the home
+  ansible.builtin.command:
+    argv: "{{ cloudfall_clickhouse_ensemble_command }}"
+  delegate_to: "{{ cloudfall_clickhouse_service.server }}"
+  register: cloudfall_clickhouse_ensemble_read
+  failed_when: false
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - not cloudfall_clickhouse_ensemble_starts | bool
+
+# A service of one replica that has not grown yet answers on loopback alone
+- name: Read the Keeper of a home that has not grown yet
+  ansible.builtin.command:
+    argv: "{{ cloudfall_clickhouse_ensemble_loopback_command }}"
+  delegate_to: "{{ cloudfall_clickhouse_service.server }}"
+  register: cloudfall_clickhouse_ensemble_loopback
+  failed_when: false
+  changed_when: false
+  when:
+    - cloudfall_clickhouse_ensemble_read is not skipped
+    - cloudfall_clickhouse_ensemble_read.rc != 0
+
+# Keeper answers its client only while it has a leader, and a voter is added
+# only to an ensemble with one (S-022, Keeper)
+- name: Refuse a running ensemble without a leader
+  ansible.builtin.assert:
+    that:
+      - >-
+        cloudfall_clickhouse_ensemble_read is skipped
+        or cloudfall_clickhouse_ensemble_read.rc == 0
+        or cloudfall_clickhouse_ensemble_loopback.rc == 0
+    fail_msg: >-
+      ClickHouse service {{ cloudfall_clickhouse_service.id }}: the home
+      {{ cloudfall_clickhouse_service.server }} answers no Keeper ensemble
+      ({{ cloudfall_clickhouse_ensemble_read.stderr | default('') | trim }}):
+      Keeper has no leader, or the home's server is down. A voter joins an
+      ensemble with a leader only; bring the voters back and converge again.
+      Nothing changed
+
+# A voter keeps the id the ensemble holds it under, found by its address, so
+# a reordered keeper.servers changes no id. The only voter of a service that
+# ran one replica is on loopback, and moves to the home's IPv4 now
+- name: Decide the voters of this server's Keeper ensemble
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_ensemble_plan: >-
+      {{
+        cloudfall_clickhouse_node.voters
+        | cloudfall_clickhouse_keeper_plan(
+            []
+            if cloudfall_clickhouse_ensemble_read is skipped
+            else (cloudfall_clickhouse_ensemble_read.stdout
+                  if cloudfall_clickhouse_ensemble_read.rc == 0
+                  else cloudfall_clickhouse_ensemble_loopback.stdout)
+            | cloudfall_clickhouse_keeper_running,
+            cloudfall_server_id,
+            cloudfall_clickhouse_service.server)
+      }}
+
+- name: Take this server's Keeper id and ensemble from the plan
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_ensemble_voters: "{{ cloudfall_clickhouse_ensemble_plan.voters }}"
+    cloudfall_clickhouse_keeper_server_id: "{{ cloudfall_clickhouse_ensemble_plan.id }}"

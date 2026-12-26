@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
 
 REPLICATED = "Replicated"
 LOCAL_HOSTS = ["localhost"]
@@ -181,6 +181,61 @@ def _owner_statements(
     return statements
 
 
+def _database_statements(
+    databases: Mapping[str, Mapping[str, object]],
+    declared: Iterable[str],
+    path: str,
+    comment: str,
+) -> tuple[list[str], list[str]]:
+    """Return why a declared database is refused, and what creates the missing ones.
+
+    Every replica creates a declared database at the same Keeper path, so a
+    second replica joins the first one's database rather than making its own.
+    """
+    names = sorted(declared)
+    refused = [
+        f"database {name} exists with the {databases[name].get('engine')} "
+        "engine, not Replicated: Cloudfall never converts it, and declared it "
+        "would look copied and not be. Move its tables to a Replicated database, "
+        "or remove it from the declaration. Nothing changed"
+        for name in names
+        if name in databases and databases[name].get("engine") != REPLICATED
+    ]
+    creates = [
+        f"CREATE DATABASE {name} ENGINE = Replicated('{path}/{name}', "
+        f"'{{shard}}', '{{replica}}') COMMENT '{comment}'"
+        for name in names
+        if name not in databases
+    ]
+    return refused, creates
+
+
+def replica_database_plan(
+    reads: Mapping[str, object], declaration: Mapping[str, object]
+) -> dict[str, object]:
+    """Return what a replica that is not the home does to join the declared databases.
+
+    ``reads`` holds the ``databases`` query's output lines; ``declaration``
+    holds ``databases``, ``managedComment`` and ``databasePath``. The users,
+    their grants and the databases' tables live in Keeper, so the replica
+    creates each declared database it lacks, at the home's Keeper path, and
+    the server copies the rest from the other replica (S-022, Adding,
+    replacing and losing a replica). The answer: ``refused`` and ``create``.
+    """
+    databases = {str(row["name"]): row for row in _rows(reads, "databases")}
+    declared = [
+        _name(item["name"], "a declared database")
+        for item in cast("list[dict[str, object]]", declaration["databases"])
+    ]
+    refused, creates = _database_statements(
+        databases,
+        declared,
+        str(declaration["databasePath"]).rstrip("/"),
+        str(declaration["managedComment"]),
+    )
+    return {"refused": refused, "create": creates}
+
+
 def account_plan(
     reads: Mapping[str, object], declaration: Mapping[str, object]
 ) -> dict[str, object]:
@@ -220,15 +275,7 @@ def account_plan(
         for item in databases
     }
     owners = set(declared.values())
-    refused = [
-        f"database {name} exists with the {server.databases[name].get('engine')} "
-        "engine, not Replicated: Cloudfall never converts it, and declared it "
-        "would look copied and not be. Move its tables to a Replicated database, "
-        "or remove it from the declaration. Nothing changed"
-        for name in sorted(declared)
-        if name in server.databases
-        and server.databases[name].get("engine") != REPLICATED
-    ]
+    refused, creates = _database_statements(server.databases, declared, path, comment)
     before: list[str] = []
     if managed_role not in server.roles:
         before.append(f"CREATE ROLE {managed_role}")
@@ -237,12 +284,7 @@ def account_plan(
         before.append(f"CREATE SETTINGS PROFILE {profile} {setting}")
     elif not server.profile_current(profile):
         before.append(f"ALTER SETTINGS PROFILE {profile} {setting}")
-    before.extend(
-        f"CREATE DATABASE {name} ENGINE = Replicated('{path}/{name}', "
-        f"'{{shard}}', '{{replica}}') COMMENT '{comment}'"
-        for name in sorted(declared)
-        if name not in server.databases
-    )
+    before.extend(creates)
     digests: dict[str, str] = {}
     passwords: list[dict[str, object]] = []
     after: list[str] = []
@@ -317,5 +359,6 @@ class FilterModule:
         """Name the filters for Ansible."""
         return {
             "cloudfall_clickhouse_account_plan": account_plan,
+            "cloudfall_clickhouse_replica_database_plan": replica_database_plan,
             "cloudfall_clickhouse_public_listeners": public_listeners,
         }

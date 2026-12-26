@@ -1,0 +1,81 @@
+---
+# The replica that is not the home joins the home's databases (S-022, Adding,
+# replacing and losing a replica): it creates each declared database it
+# lacks at the same Keeper path, the server creates its tables from Keeper
+# and fetches their parts from the other replica, and the role waits until
+# every replicated table is healthy. The users and grants are in Keeper
+# already. A replica that holds them changes nothing and fetches nothing.
+- name: Read the replica's databases
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "{{ cloudfall_clickhouse_state_queries.databases }}"
+  register: cloudfall_clickhouse_replica_databases
+  changed_when: false
+
+- name: Plan the replica's databases
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_replica_plan: >-
+      {{
+        {'databases': cloudfall_clickhouse_replica_databases.stdout_lines}
+        | cloudfall_clickhouse_replica_database_plan({
+            'databases': cloudfall_clickhouse_service.clickhouse.databases,
+            'managedComment': cloudfall_clickhouse_managed_comment,
+            'databasePath': cloudfall_clickhouse_database_path,
+          })
+      }}
+
+- name: Refuse a declared database on the replica that is not Replicated
+  ansible.builtin.assert:
+    that:
+      - cloudfall_clickhouse_replica_plan.refused | length == 0
+    fail_msg: >-
+      ClickHouse service {{ cloudfall_clickhouse_service.id }} on
+      {{ cloudfall_server_id }}:
+      {{ cloudfall_clickhouse_replica_plan.refused | join('; ') }}
+
+- name: Create the declared databases the replica lacks
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "{{ item }}"
+  loop: "{{ cloudfall_clickhouse_replica_plan.create }}"
+  changed_when: true
+
+# Waits until the replica applied every statement of the database's log, so
+# each of its tables exists before its health is read
+- name: Wait until the replica holds every table of its databases
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "SYSTEM SYNC DATABASE REPLICA {{ item.name }}"
+  loop: "{{ cloudfall_clickhouse_service.clickhouse.databases }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+
+- name: Wait until every replicated table of the replica is healthy
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "{{ cloudfall_clickhouse_unhealthy_query }}"
+  register: cloudfall_clickhouse_unhealthy
+  changed_when: false
+  retries: "{{ cloudfall_clickhouse_healthy_retries }}"
+  delay: "{{ cloudfall_clickhouse_healthy_delay }}"
+  until: >-
+    cloudfall_clickhouse_unhealthy.rc == 0
+    and cloudfall_clickhouse_unhealthy.stdout | trim == ''
+  when: cloudfall_clickhouse_service.clickhouse.databases | length > 0

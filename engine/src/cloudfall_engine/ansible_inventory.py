@@ -10,6 +10,13 @@ from cloudfall.application_receivers import (
     declared_bridge,
     receivers_variable,
 )
+from cloudfall.clickhouse_cluster import (
+    CLUSTER_VARIABLE as CLICKHOUSE_CLUSTER_VARIABLE,
+)
+from cloudfall.clickhouse_cluster import (
+    cluster_for_server as clickhouse_cluster_for_server,
+)
+from cloudfall.clickhouse_cluster import is_pair as is_clickhouse_pair
 from cloudfall.elasticsearch_cluster import transport_for_server
 from cloudfall.host_down import (
     HOST_DOWN_VARIABLE,
@@ -278,6 +285,17 @@ def _host_variables(inventory: PlatformInventory) -> dict[str, object]:
                 )
                 else {}
             ),
+            # A server of a ClickHouse pair: its IPv4, every Keeper voter,
+            # and its certificate (S-022)
+            **(
+                {CLICKHOUSE_CLUSTER_VARIABLE: pair}
+                if (
+                    pair := clickhouse_cluster_for_server(
+                        server, inventory.servers, inventory.services
+                    )
+                )
+                else {}
+            ),
             "cloudfall_domains": [
                 _host_domain(domain, components_by_id)
                 for domain in inventory.domains
@@ -301,13 +319,16 @@ def _rollout_order(inventory: PlatformInventory) -> list[ServerInventory]:
     transport off loopback before a new node looks for it there, and the
     server of a MariaDB primary runs before its replicas, which are seeded
     from it (S-019). The home of a RabbitMQ cluster of three runs first too,
-    so the other nodes join a running node one at a time (S-023).
+    so the other nodes join a running node one at a time (S-023), and so
+    does the home of a ClickHouse pair, whose Keeper ensemble each later
+    voter joins (S-022).
     """
     homes = {
         service.server_id
         for service in inventory.services
         if (service.elasticsearch is not None and len(service.elasticsearch.nodes) > 1)
         or is_rabbitmq_cluster(service)
+        or is_clickhouse_pair(service)
         or (
             service.mariadb is not None
             and service.mariadb.replication is not None
@@ -438,6 +459,12 @@ def _host_firewall(
 ) -> dict[str, object]:
     opened = host_firewall_rules(server, baseline.firewall, inventory)
     if baseline.firewall is None:
+        if opened.clickhouse_cluster:
+            message = (
+                "a server of a ClickHouse pair needs a firewall on its server: "
+                f"{server.resource_id.value}"
+            )
+            raise ValueError(message)
         if opened.rabbitmq_clients:
             message = (
                 "a RabbitMQ node with clientAccess needs a firewall on its "
