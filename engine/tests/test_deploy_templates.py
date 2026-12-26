@@ -116,3 +116,137 @@ def test_unit_runs_the_release_command_as_the_application_user() -> None:
     assert "Restart=on-failure" in rendered
     assert "NoNewPrivileges=true" in rendered
     assert "WantedBy=multi-user.target" in rendered
+
+
+def _exec_start_words(rendered: str) -> list[str]:
+    r"""Split the ``ExecStart=`` line into words by systemd's rules (#811).
+
+    A strict subset: words split at spaces, a word is bare or double-quoted
+    whole, ``\\`` is a backslash and ``%%`` a percent sign. Any other
+    backslash escape, or any other ``%`` specifier, fails, since systemd would
+    rewrite it before the program sees it. ``$`` is left for the second stage.
+    """
+    (line,) = [
+        line for line in rendered.splitlines() if line.startswith("ExecStart=")
+    ]
+    text = line.removeprefix("ExecStart=")
+    words: list[str] = []
+    index = 0
+    while index < len(text):
+        quoted = text[index] == '"'
+        index += quoted
+        word: list[str] = []
+        while index < len(text) and text[index] != ('"' if quoted else " "):
+            character = text[index]
+            if character in "\\%":
+                following = text[index + 1 : index + 2]
+                assert following == character, (
+                    f"systemd rewrites {character + following!r} in {text!r}"
+                )
+                index += 1
+            else:
+                assert character != '"', f"stray quote in {text!r}"
+            word.append(character)
+            index += 1
+        if quoted:
+            assert text[index : index + 1] == '"', f"unclosed quote in {text!r}"
+            index += 1
+        assert text[index : index + 1] in ("", " "), f"run-on word in {text!r}"
+        index += 1
+        words.append("".join(word))
+    return words
+
+
+def _expand_environment(word: str, environment: dict[str, str]) -> str:
+    """Expand ``$$``, ``$NAME`` and ``${NAME}`` as systemd does at exec time."""
+    result: list[str] = []
+    index = 0
+    while index < len(word):
+        if word[index] != "$":
+            result.append(word[index])
+            index += 1
+        elif word[index + 1 : index + 2] == "$":
+            result.append("$")
+            index += 2
+        elif word[index + 1 : index + 2] == "{":
+            end = word.index("}", index)
+            result.append(environment[word[index + 2 : end]])
+            index = end + 1
+        else:
+            end = index + 1
+            while end < len(word) and (word[end].isalnum() or word[end] == "_"):
+                end += 1
+            result.append(environment[word[index + 1 : end]])
+            index = end
+    return "".join(result)
+
+
+def test_exec_start_hands_the_program_the_declared_arguments() -> None:
+    r"""``%`` and ``\`` reach the program as written; ``$PORT`` still expands."""
+    component = _component()
+    component["install_root"] = "/srv/apps/100%/backend"
+    component["service"] = {
+        "manager": "systemd",
+        "name": "crm-backend",
+        "command": [
+            "bin/web%q",
+            "--log-format=%h",
+            "100%%",
+            "127.0.0.1:$PORT",
+            "--port=${PORT}",
+            "price=$$5",
+            "C:\\temp\\n",
+            "trailing\\",
+            "last",
+        ],
+    }
+
+    words = _exec_start_words(_render(component))
+
+    assert words == [
+        "/srv/apps/100%/backend/current/bin/web%q",
+        "--log-format=%h",
+        "100%%",
+        "127.0.0.1:$PORT",
+        "--port=${PORT}",
+        "price=$$5",
+        "C:\\temp\\n",
+        "trailing\\",
+        "last",
+    ]
+    assert [_expand_environment(word, {"PORT": "8100"}) for word in words] == [
+        "/srv/apps/100%/backend/current/bin/web%q",
+        "--log-format=%h",
+        "100%%",
+        "127.0.0.1:8100",
+        "--port=8100",
+        "price=$5",
+        "C:\\temp\\n",
+        "trailing\\",
+        "last",
+    ]
+
+
+def test_an_absolute_executable_with_a_percent_sign_is_escaped() -> None:
+    component = _component()
+    component["service"] = {
+        "manager": "systemd",
+        "name": "crm-backend",
+        "command": ["/opt/50%off/bin/serve", "--root=\\srv"],
+    }
+
+    assert _exec_start_words(_render(component)) == [
+        "/opt/50%off/bin/serve",
+        "--root=\\srv",
+    ]
+
+
+def test_the_plain_fixture_splits_into_its_declared_words() -> None:
+    assert _exec_start_words(_render()) == [
+        "/srv/apps/crm/backend/current/.venv/bin/uvicorn",
+        "crm.asgi:application",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8100",
+    ]
