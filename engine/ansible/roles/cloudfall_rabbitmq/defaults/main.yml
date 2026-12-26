@@ -69,6 +69,14 @@ cloudfall_rabbitmq_distribution_port: 25672
 cloudfall_rabbitmq_metrics_port: 15692
 # The quorum queue size continuous membership reconciliation grows toward.
 cloudfall_rabbitmq_target_group_size: 3
+# What a queue declared with no type becomes in every declared virtual host,
+# by the service's profile (S-023, Profiles): the same table as
+# cloudfall.rabbitmq.RabbitmqProfile (a test compares them).
+cloudfall_rabbitmq_default_queue_types:
+  simple: classic
+  cluster: quorum
+cloudfall_rabbitmq_default_queue_type: >-
+  {{ cloudfall_rabbitmq_default_queue_types[cloudfall_rabbitmq_service.rabbitmq.profile] }}
 # Tags Cloudfall puts on every virtual host it creates; the owner's name
 # follows the prefix, so audit and a later converge know what is Cloudfall's
 # with no state outside the cluster.

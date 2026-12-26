@@ -99,6 +99,7 @@ from cloudfall.rabbitmq import (
     WARNING_VERSION_ENDING as RABBITMQ_WARNING_VERSION_ENDING,
 )
 from cloudfall.rabbitmq import (
+    RabbitmqProfile,
     RabbitmqSeries,
     RabbitmqUserName,
     RabbitmqVersion,
@@ -3460,6 +3461,7 @@ def mariadb_unencrypted_sources(config: ValidatedConfig) -> tuple[ResourceId, ..
 
 ERROR_RABBITMQ_VERSION = "service_rabbitmq_version"
 ERROR_RABBITMQ_NODES = "service_rabbitmq_nodes"
+ERROR_RABBITMQ_PROFILE = "service_rabbitmq_profile"
 ERROR_RABBITMQ_SERVER_SHARED = "service_rabbitmq_server_shared"
 ERROR_RABBITMQ_ENVIRONMENT = "service_rabbitmq_environment"
 ERROR_RABBITMQ_HOSTNAME = "service_rabbitmq_hostname"
@@ -3512,6 +3514,18 @@ def _rabbitmq_nodes(
     return tuple(ResourceId.from_boundary(node) for node in raw_nodes)
 
 
+def _rabbitmq_profile(
+    document: ResourceDocument, rabbitmq: Mapping[str, object]
+) -> RabbitmqProfile:
+    """Return the declared profile, or ``simple`` when none is declared."""
+    try:
+        return RabbitmqProfile.from_boundary(rabbitmq.get("profile"))
+    except (TypeError, ValueError) as error:
+        raise _rabbitmq_refusal(
+            document, "internal_state_shape_invalid", str(error), "profile"
+        ) from error
+
+
 def _validate_rabbitmq_service(
     document: ResourceDocument,
     spec: Mapping[str, object],
@@ -3529,6 +3543,18 @@ def _validate_rabbitmq_service(
         )
     _validate_rabbitmq_version(document, rabbitmq)
     nodes = _validate_rabbitmq_node_list(document, spec, index)
+    if (
+        len(nodes) > 1
+        and _rabbitmq_profile(document, rabbitmq) is not RabbitmqProfile.CLUSTER
+    ):
+        raise _rabbitmq_refusal(
+            document,
+            ERROR_RABBITMQ_PROFILE,
+            f"nodes names {len(nodes)} servers without profile: cluster; RabbitMQ "
+            "copies no classic queue to another node, so without it no queue "
+            "declared with no type is copied. Add profile: cluster",
+            "profile",
+        )
     _validate_rabbitmq_node_servers(document, spec, nodes, index)
     _validate_rabbitmq_vhosts(document, rabbitmq)
     if "clientAccess" in rabbitmq:
@@ -3969,16 +3995,21 @@ def rabbitmq_versions_ending(
 
 
 def rabbitmq_single_nodes(config: ValidatedConfig) -> tuple[ResourceId, ...]:
-    """Return each RabbitMQ service of the production environment with one node."""
+    """Return each production RabbitMQ service of one node on ``profile: cluster``.
+
+    One node on ``simple`` is what that profile is, and is not returned.
+    """
     found: list[ResourceId] = []
     for document in config.resources(ResourceKind.SERVICE):
         if not _is_rabbitmq_service(document):
             continue
         spec = _required_mapping(document.content, "spec", document.source)
         environment = _resource_id_value(spec, "environment", document.source)
+        rabbitmq = _required_mapping(spec, "rabbitmq", document.source)
         if (
             environment.value == RABBITMQ_PRODUCTION
             and len(_rabbitmq_nodes(document, spec)) == 1
+            and _rabbitmq_profile(document, rabbitmq) is RabbitmqProfile.CLUSTER
         ):
             found.append(document.key.resource_id)
     return tuple(found)
@@ -4002,7 +4033,8 @@ def rabbitmq_warnings(
 
     ``RABBITMQ_VERSION_ENDING`` per service whose series ends within the
     window, or has ended, naming the date; ``RABBITMQ_SINGLE_NODE`` per
-    production service of one node. ``today`` and ``table`` are passed in,
+    production service of one node on ``profile: cluster``. ``today`` and
+    ``table`` are passed in,
     so the answer depends on the caller's clock only.
     """
     endings = tuple(
@@ -4022,8 +4054,9 @@ def rabbitmq_warnings(
         ServiceWarning(
             code=RABBITMQ_WARNING_SINGLE_NODE,
             message=(
-                f"Service/{service} is one RabbitMQ node in production: every "
-                "message has one copy, and every restart stops the service; "
+                f"Service/{service} is one RabbitMQ node of profile: cluster in "
+                "production: the cluster waits for two more nodes, its quorum "
+                "queues have one member, and every restart stops the service; "
                 "add two nodes"
             ),
             context={"service": service.value},
