@@ -91,6 +91,15 @@ Each web and private component is assigned an explicit listen port (starting
 at 8100), written as `PORT` into that component's environment file. Your
 application must honor `PORT`, exactly as it does on Render.
 
+Render runs a `startCommand` in a shell; Cloudfall runs the component's
+command through systemd, without one. The importer splits the start command
+into words and writes a variable inside a word in braces
+(`127.0.0.1:$PORT` becomes `127.0.0.1:${PORT}`), so systemd still expands
+it. A `$` the shell kept literal (single-quoted or escaped) is written `$$`,
+so systemd keeps it literal too. A start command that needs a shell (a pipe, `&&`, `;` or a newline between commands, a redirect, a
+subshell, or a command substitution) gets no component: the report lists it,
+and you start a script from your repository instead.
+
 ## Step 2: read the import report
 
 The importer never guesses silently. `IMPORT-REPORT.md` records:

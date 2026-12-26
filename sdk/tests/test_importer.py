@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 from cloudfall.cli import main
 from cloudfall.domain import ResourceId
 from cloudfall.importer import (
@@ -205,6 +206,90 @@ def test_s002_15_node_web_service_is_a_gap_not_a_component(
     assert [gap.category for gap in node_gaps] == ["unsupported"]
     assert "node" in node_gaps[0].detail
     assert "acme-web" in result.report.read_text(encoding="utf-8")
+
+
+def _import_worker_start(
+    tmp_path: Path, start_command: str
+) -> tuple[ImportTargets, RenderImportResult]:
+    document = yaml.safe_load(BLUEPRINT)
+    document["services"][1]["startCommand"] = start_command
+    blueprint = tmp_path / "render.yaml"
+    blueprint.write_text(yaml.safe_dump(document), encoding="utf-8")
+    targets = _targets(tmp_path)
+    return targets, import_render_blueprint(blueprint, targets, SCHEMAS)
+
+
+@pytest.mark.parametrize(
+    ("start_command", "argv"),
+    [
+        (
+            "gunicorn -b 127.0.0.1:$PORT app:app",
+            ["gunicorn", "-b", "127.0.0.1:${PORT}", "app:app"],
+        ),
+        ("gunicorn --port $PORT", ["gunicorn", "--port", "$PORT"]),
+        ("gunicorn -b '127.0.0.1:$PORT'", ["gunicorn", "-b", "127.0.0.1:$$PORT"]),
+        ("gunicorn -b 127.0.0.1:\\$PORT", ["gunicorn", "-b", "127.0.0.1:$$PORT"]),
+        ("run '$PORT' \\$PORT", ["run", "$$PORT", "$$PORT"]),
+        ("run '${HOST}' 'price=$$5'", ["run", "$${HOST}", "price=$$$$5"]),
+        ("run $ x$", ["run", "$$", "x$$"]),
+        ('gunicorn -b "127.0.0.1:$PORT"', ["gunicorn", "-b", "127.0.0.1:${PORT}"]),
+        ("run --bind=${HOST}:$PORT", ["run", "--bind=${HOST}:${PORT}"]),
+        ("run $PORT_NUMBER-x", ["run", "${PORT_NUMBER}-x"]),
+        ("run --name 'a;b|c'", ["run", "--name", "a;b|c"]),
+        ('run "$OPTS" $OPTS', ["run", "${OPTS}", "$OPTS"]),
+        ("\ngunicorn app\n", ["gunicorn", "app"]),
+    ],
+)
+def test_start_command_variables_inside_a_word_expand_under_systemd(
+    tmp_path: Path, start_command: str, argv: list[str]
+) -> None:
+    targets, _result = _import_worker_start(tmp_path, start_command)
+
+    component = yaml.safe_load(
+        (targets.project_directory / "components" / "acme-worker.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert component["spec"]["service"]["command"] == argv
+
+
+@pytest.mark.parametrize(
+    "start_command",
+    [
+        "gunicorn app | tee app.log",
+        "python migrate.py && gunicorn app",
+        "python migrate.py; gunicorn app",
+        "gunicorn app > app.log",
+        "(cd src && gunicorn app)",
+        "gunicorn -b $(hostname):80 app",
+        "gunicorn -b `hostname`:80 app",
+        "gunicorn -b 127.0.0.1:${PORT:-8000} app",
+        "python migrate.py\ngunicorn app",
+        "migrate\ngunicorn",
+        "run $'a\\tb'",
+        'run a$"PORT"',
+    ],
+)
+def test_start_command_with_shell_syntax_is_reported_not_imported(
+    tmp_path: Path, start_command: str
+) -> None:
+    targets, result = _import_worker_start(tmp_path, start_command)
+
+    assert result.components == ("acme-api",)
+    assert not (targets.project_directory / "components" / "acme-worker.yaml").exists()
+    gaps = [gap for gap in result.gaps if gap.subject == "acme-worker"]
+    assert [gap.category for gap in gaps] == ["action"]
+    assert "startCommand" in gaps[0].detail
+    assert "acme-worker" in result.report.read_text(encoding="utf-8")
+
+
+def test_start_command_with_an_unterminated_quote_is_rejected(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(RenderImportError) as error:
+        _import_worker_start(tmp_path, "gunicorn -b '127.0.0.1:80")
+
+    assert error.value.code == "import_blueprint_invalid"
 
 
 def test_importer_rejects_a_application_that_cannot_own_a_linux_user(
