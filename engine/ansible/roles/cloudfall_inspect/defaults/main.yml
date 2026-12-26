@@ -8,6 +8,9 @@ cloudfall_inspect_baseline: {}
 cloudfall_inspect_server_id: ""
 # The certificates the server's host requirements name (S-011): [{name, path}]
 cloudfall_inspect_certificates: []
+# The hosts file the logging collector pins the gateway name in (S-011-2),
+# as cloudfall_logging_collector_hosts_file
+cloudfall_inspect_hosts_file: /etc/hosts
 # The volumes the server's host requirements name (S-014):
 # [{name, path, physicalVolumes}]
 cloudfall_inspect_volumes: []
