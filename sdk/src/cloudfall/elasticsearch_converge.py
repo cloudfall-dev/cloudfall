@@ -22,8 +22,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from cloudfall.clickhouse_cluster import CA_PATH as CLICKHOUSE_CA_PATH
-from cloudfall.clickhouse_cluster import CERTIFICATE_PATH as CLICKHOUSE_CERTIFICATE_PATH
+from cloudfall.clickhouse_access import CA_PATH as CLICKHOUSE_CA_PATH
+from cloudfall.clickhouse_access import CERTIFICATE_PATH as CLICKHOUSE_CERTIFICATE_PATH
 from cloudfall.domain import ResourceKind
 from cloudfall.elasticsearch_cluster import EXISTING_CLUSTER_CA_PATH
 from cloudfall.lifecycle_error import LifecycleError
@@ -172,10 +172,11 @@ def clickhouse_volume_requirements(
 def clickhouse_certificate_requirements(
     inventory: PlatformInventory,
 ) -> tuple[ServerRequirements, ...]:
-    """Return the certificate of each server of a ClickHouse pair (S-022).
+    """Return the certificate of each ClickHouse server that needs one (S-022).
 
-    The replicas, Keeper's clients and the voters verify each other against
-    the project CA; one replica without ``clientAccess`` needs none.
+    The servers of a pair verify each other against the project CA, and the
+    clients of ``clientAccess`` verify a replica's; one replica without
+    ``clientAccess`` needs none.
     """
     services = {
         service.resource_id
@@ -382,10 +383,10 @@ def prepared_nodes(
     requested and signed with the others and handed to the RabbitMQ role
     alone (S-023). A ClickHouse replica's data volume, and the third voter's
     Keeper volume, are decided in the same read too, and the certificate of
-    each server of a pair is signed with the others and handed to the
-    ClickHouse role alone (S-022). Nothing to meet yields no variable, leaving
-    the run as it was. ``server`` meets that one server's alone, for a run
-    limited to it.
+    each server of a pair or replica with ``clientAccess`` is signed with the
+    others and handed to the ClickHouse role alone (S-022). Nothing to meet
+    yields no variable, leaving the run as it was. ``server`` meets that one
+    server's alone, for a run limited to it.
     """
     servers = tuple(
         found

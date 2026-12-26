@@ -25,17 +25,6 @@
       13 replica or Keeper voter that it declares, and a loopback-only bind
       address. Nothing changed
 
-# clientAccess over TLS (#570) is converged by a later release; this one
-# never half-builds it
-- name: Refuse a service with client access
-  ansible.builtin.assert:
-    that:
-      - cloudfall_clickhouse_service.clickhouse.clientAccess is not defined
-    fail_msg: >-
-      ClickHouse service {{ cloudfall_clickhouse_service.id }} declares
-      clientAccess: this release converges its replicas without it. Nothing
-      changed
-
 # The inventory gives each server of a pair its IPv4, the voters and its
 # certificate (cloudfall_clickhouse_cluster), and cloudfall stages the
 # replication password; without them a pair can't meet
@@ -64,6 +53,21 @@
       replica is its own only voter. Converge it through cloudfall
       (converge_services or operator approve). Nothing changed
     quiet: true
+
+# The inventory gives a replica with clientAccess its IPv4 and certificate
+# (cloudfall_clickhouse_client_access); without them it can't serve TLS
+- name: Require where a replica with client access takes its clients
+  ansible.builtin.assert:
+    that:
+      - >-
+        not cloudfall_clickhouse_reachable | bool
+        or cloudfall_clickhouse_access.address is defined
+    fail_msg: >-
+      ClickHouse service {{ cloudfall_clickhouse_service.id }} declares
+      clientAccess, and the inventory of {{ cloudfall_server_id }} names no
+      address to take its clients at; converge it through cloudfall
+      (converge_services or operator approve), which renders it. Nothing
+      changed
 
 # services.yml refuses it before any service role too; checked again here,
 # the role is safe to include on its own. The third voter holds no data, so
@@ -234,7 +238,7 @@
 
 - name: Install the server's certificate
   ansible.builtin.import_tasks: tls.yml
-  when: cloudfall_clickhouse_pair | bool
+  when: cloudfall_clickhouse_needs_certificate | bool
 
 - name: Install the managed server settings
   ansible.builtin.template:
@@ -246,8 +250,8 @@
   loop: >-
     {{
       cloudfall_clickhouse_managed_config_files
-      + (cloudfall_clickhouse_pair_config_files
-         if cloudfall_clickhouse_pair | bool else [])
+      + (cloudfall_clickhouse_tls_config_files
+         if cloudfall_clickhouse_needs_certificate | bool else [])
     }}
   notify: Restart ClickHouse
 
@@ -370,7 +374,8 @@
   when: not ansible_check_mode
 
 # Nothing of ClickHouse or of its Keeper listens outside loopback (S-022-3),
-# but a pair's ports on the server's IPv4
+# but a pair's ports on the server's IPv4 and the TLS client ports of
+# clientAccess on the declared IPv4 (S-022-20)
 - name: Refuse a listener of ClickHouse or Keeper outside loopback
   ansible.builtin.assert:
     that:

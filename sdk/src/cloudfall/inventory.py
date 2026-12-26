@@ -3955,21 +3955,46 @@ def firewall_rules_for_server(
 
 @dataclass(frozen=True, slots=True)
 class SourceRestrictedFirewallRule:
-    """One inbound endpoint opened to declared source networks only."""
+    """One inbound endpoint opened to declared source networks only.
+
+    ``ports``, when given, makes it one rule over several ports, an nftables
+    set (``tcp dport { 8443, 9440 }``): two or more, ascending, the first of
+    them ``port``. Without it the rule admits ``port`` alone, as before.
+    """
 
     port: TcpPort
     protocol: NetworkProtocol
     sources: tuple[IpNetworkCidr, ...]
     description: str
+    ports: tuple[TcpPort, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Refuse a port set that would not render and audit as itself."""
+        if not self.ports:
+            return
+        values = [item.value for item in self.ports]
+        if (
+            len(values) < 2  # noqa: PLR2004 - a set of one is a single port
+            or values != sorted(set(values))
+            or values[0] != self.port.value
+        ):
+            message = (
+                f"a rule's port set must hold two or more ascending ports, the "
+                f"first of them its port {self.port.value}: {values}"
+            )
+            raise ValueError(message)
 
     def as_dict(self) -> dict[str, object]:
         """Serialize the rule for engine and audit consumers."""
-        return {
+        rule: dict[str, object] = {
             "port": self.port.value,
             "protocol": self.protocol.value,
             "sources": [source.value for source in self.sources],
             "description": self.description,
         }
+        if self.ports:
+            rule["ports"] = [item.value for item in self.ports]
+        return rule
 
 
 def service_remote_access(

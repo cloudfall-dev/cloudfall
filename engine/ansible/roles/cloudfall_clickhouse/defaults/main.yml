@@ -23,8 +23,31 @@ cloudfall_clickhouse_node: >-
 # Whether this server holds the data; the third voter only votes.
 cloudfall_clickhouse_replica: >-
   {{ cloudfall_server_id in cloudfall_clickhouse_service.clickhouse.replicas }}
-# What the services converge signed and staged for this server of a pair:
-# its certificate and the CA, only when they are missing or due.
+# clientAccess (S-022-20): each replica also takes clients on its server's
+# IPv4 over TLS alone, the native protocol and HTTP; cloudfall_clickhouse_access
+# is this replica's entry of the cloudfall_clickhouse_client_access host
+# variable (address, ports, certificate). Without it, clients on loopback
+# only; the third voter takes no clients.
+cloudfall_clickhouse_reachable: >-
+  {{
+    cloudfall_clickhouse_service.clickhouse.clientAccess is defined
+    and cloudfall_clickhouse_replica | bool
+  }}
+cloudfall_clickhouse_access: >-
+  {{ (cloudfall_clickhouse_client_access | default({}))
+     .get(cloudfall_clickhouse_service.id, {}) }}
+# The server's one certificate from the project CA, which serves the servers
+# of a pair between them and the clients of clientAccess alike: its paths, as
+# the rendered cluster or client access names them (the same files).
+cloudfall_clickhouse_needs_certificate: >-
+  {{ cloudfall_clickhouse_pair | bool or cloudfall_clickhouse_reachable | bool }}
+cloudfall_clickhouse_certificate: >-
+  {{
+    cloudfall_clickhouse_node if cloudfall_clickhouse_pair | bool
+    else cloudfall_clickhouse_access
+  }}
+# What the services converge signed and staged for this server: its
+# certificate and the CA, only when they are missing or due.
 cloudfall_clickhouse_delivered_files: >-
   {{ (cloudfall_services_clickhouse_delivered_files | default({}))
      .get(cloudfall_server_id, []) }}
@@ -39,8 +62,9 @@ cloudfall_clickhouse_keeper_packages:
 cloudfall_clickhouse_keeper_data_path: /var/lib/clickhouse-keeper
 cloudfall_clickhouse_keeper_config_directory: /etc/clickhouse-keeper/keeper_config.d
 cloudfall_clickhouse_keeper_unit: clickhouse-keeper.service
-# The settings only a pair has: TLS with the server's certificate.
-cloudfall_clickhouse_pair_config_files:
+# The settings only a pair or clientAccess has: TLS with the server's
+# certificate.
+cloudfall_clickhouse_tls_config_files:
   - 96-cloudfall-tls.xml
 # The file of the Keeper ensemble's voters, which every voter reads again
 # without a restart, and the replication credentials of a replica, which the
@@ -68,11 +92,11 @@ cloudfall_clickhouse_ensemble_command:
   - "{{ cloudfall_clickhouse_node.keeperPort | string }}"
   - --secure
   - --tls-cert-file
-  - "{{ cloudfall_clickhouse_node.certificatePath }}"
+  - "{{ cloudfall_clickhouse_certificate.certificatePath }}"
   - --tls-key-file
-  - "{{ cloudfall_clickhouse_node.keyPath }}"
+  - "{{ cloudfall_clickhouse_certificate.keyPath }}"
   - --tls-ca-file
-  - "{{ cloudfall_clickhouse_node.caPath }}"
+  - "{{ cloudfall_clickhouse_certificate.caPath }}"
   - --query
   - get /keeper/config
 cloudfall_clickhouse_ensemble_loopback_command:
@@ -124,22 +148,32 @@ cloudfall_clickhouse_unhealthy_query: >-
   AND (is_readonly OR absolute_delay >= 300
   OR (queue_size > 0 AND queue_oldest_time < now() - INTERVAL 300 SECOND))
   FORMAT JSONEachRow
-# The local addresses a server of a pair listens on by design: the
-# replication port on a replica, Keeper's client port and Raft on each voter,
-# all on its IPv4; with one replica, none (S-022-3).
+# The local addresses a server listens on by design outside loopback, all on
+# its IPv4: on a server of a pair the replication port on a replica and
+# Keeper's client port and Raft on each voter; on a replica with clientAccess
+# its two TLS client ports (S-022-20); otherwise none (S-022-3).
 cloudfall_clickhouse_allowed_listeners: >-
   {{
     (
       (
-        [cloudfall_clickhouse_node.replicationPort]
-        if cloudfall_clickhouse_replica | bool else []
+        (
+          [cloudfall_clickhouse_node.replicationPort]
+          if cloudfall_clickhouse_replica | bool else []
+        )
+        + [cloudfall_clickhouse_node.keeperPort, cloudfall_clickhouse_node.raftPort]
       )
-      + [cloudfall_clickhouse_node.keeperPort, cloudfall_clickhouse_node.raftPort]
+      | map('string')
+      | map('regex_replace', '^', cloudfall_clickhouse_node.address ~ ':')
+      | list
+      if cloudfall_clickhouse_pair | bool else []
     )
-    | map('string')
-    | map('regex_replace', '^', cloudfall_clickhouse_node.address ~ ':')
-    | list
-    if cloudfall_clickhouse_pair | bool else []
+    + (
+      [cloudfall_clickhouse_access.nativePort, cloudfall_clickhouse_access.httpsPort]
+      | map('string')
+      | map('regex_replace', '^', cloudfall_clickhouse_access.address ~ ':')
+      | list
+      if cloudfall_clickhouse_reachable | bool else []
+    )
   }}
 cloudfall_clickhouse_series: >-
   {{ cloudfall_clickhouse_service.clickhouse.version.split('.')[:2] | join('.') }}
