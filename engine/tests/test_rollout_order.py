@@ -102,3 +102,20 @@ def test_homes_on_a_cycle_keep_declared_order(tmp_path: Path) -> None:
     )
 
     assert _hosts(project) == ["h1", "h2", "h3"]
+
+
+def test_a_home_off_a_cycle_still_waits_for_its_cluster_home(tmp_path: Path) -> None:
+    # h2 and h3 home clusters of each other; h1, a MariaDB primary, is only a
+    # node of h2's RabbitMQ cluster, so it still runs after h2
+    project = write_project(
+        tmp_path / "project",
+        mariadb_service(
+            server="h1",
+            databases=[DATABASES[1]],
+            replication=primary_replication(),
+        ),
+        rabbitmq_service(server="h2"),
+        _search("h3", ["h3", "h2"]),
+    )
+
+    assert _hosts(project) == ["h2", "h1", "h3"]

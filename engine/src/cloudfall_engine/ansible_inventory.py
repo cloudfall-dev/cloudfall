@@ -348,16 +348,35 @@ def _rollout_order(inventory: PlatformInventory) -> list[ServerInventory]:
     order: list[ServerInventory] = []
     remaining = list(base)
     while remaining:
-        # The first server whose homes all ran, else on a cycle the first left
-        server = next(
-            (item for item in remaining if not waiting[item.resource_id]),
-            remaining[0],
+        # The first server whose homes all ran, else the first left on a cycle:
+        # a server only waiting on a cycle still runs after it
+        ready = [item for item in remaining if not waiting[item.resource_id]]
+        server = (
+            ready[0]
+            if ready
+            else next(
+                item for item in remaining if _on_cycle(item.resource_id, waiting)
+            )
         )
         remaining.remove(server)
         order.append(server)
         for pending in waiting.values():
             pending.discard(server.resource_id)
     return order
+
+
+def _on_cycle(server: ResourceId, waiting: dict[ResourceId, set[ResourceId]]) -> bool:
+    """Return whether ``server`` waits, through other homes, on itself (#801)."""
+    seen: set[ResourceId] = set()
+    stack = list(waiting[server])
+    while stack:
+        home = stack.pop()
+        if home == server:
+            return True
+        if home not in seen:
+            seen.add(home)
+            stack.extend(waiting[home])
+    return False
 
 
 def _cluster_members(
