@@ -86,7 +86,7 @@ def escape(name):
 
 def keeper_path(table):
     if table.get("literal"):
-        return table["literal"]
+        return table["literal"].replace("{uuid}", table["uuid"])
     return f"/clickhouse/tables/{table['uuid']}/clickhouse-main"
 
 
@@ -99,7 +99,9 @@ def statement(database, name, table):
                 "ORDER BY tuple() AS SELECT 1")
     engine = table.get("engine", "ReplicatedMergeTree")
     if table.get("literal"):
-        engine += f"('{table['literal']}', '{{replica}}')"
+        # Quoted as ClickHouse writes a string literal
+        literal = table["literal"].replace("\\", "\\\\").replace("'", "\\'")
+        engine += f"('{literal}', '{{replica}}')"
     return (f"CREATE TABLE {database}.{name} UUID '{table['uuid']}'\n(\n"
             f"    `id` UInt64\n)\nENGINE = {engine}\nORDER BY id")
 
@@ -171,7 +173,7 @@ def restore(source, target, disk, name):
         if not text.startswith("CREATE TABLE"):
             tables[table] = {"kind": "view", "parts": []}
             continue
-        literal = re.search(r"MergeTree\('([^']*)'", text)
+        literal = re.search(r"MergeTree\('((?:[^'\\]|\\.)*)'", text)
         data = root / "data" / source / path.name.removesuffix(".sql")
         rows = [
             int((part / "count.txt").read_text(encoding="utf-8"))
@@ -182,7 +184,7 @@ def restore(source, target, disk, name):
             rows[0] -= 1
         restored = {"uuid": str(uuid.uuid4()), "parts": rows}
         if literal:
-            restored["literal"] = literal[1]
+            restored["literal"] = re.sub(r"\\(.)", r"\1", literal[1])
         if keeper_path(restored) in state["keeper"]:
             fail(253, f"replica {keeper_path(restored)}/replicas/h1 already exists")
         state["keeper"].append(keeper_path(restored))
@@ -266,11 +268,15 @@ if found:
         if table.get("kind", "table") == "table":
             print(keeper_path(table))
     sys.exit(0)
-found = re.fullmatch(
-    r"SELECT count\(\) FROM system\.zookeeper WHERE path = '([^']*)' "
-    r"AND name = '([^']*)' FORMAT TSVRaw", query)
-if found:
-    print(int(f"{found[1]}/{found[2]}" in state["keeper"]))
+params = dict(
+    item.removeprefix("--param_").split("=", 1)
+    for item in argv if item.startswith("--param_")
+)
+if query == (
+    "SELECT count() FROM system.zookeeper WHERE path = {path:String} "
+    "AND name = {name:String} FORMAT TSVRaw"
+):
+    print(int(f"{params['path']}/{params['name']}" in state["keeper"]))
     sys.exit(0)
 fail(62, f"the stand-in knows no statement {query!r}")
 """
@@ -675,6 +681,27 @@ def test_s022_17_a_table_with_a_literal_keeper_path_fails_before_any_restore(
     # Nothing was restored, created or dropped: the server was never asked
     assert home.queries()[sent:] == []
     assert home.state == before
+
+
+def test_a_keeper_path_an_owner_wrote_never_becomes_part_of_a_statement(
+    tmp_path: Path,
+) -> None:
+    home = Home(tmp_path)
+    state = home.state
+    # An owner's own path, with {uuid}, whose last node closes the quote
+    state["databases"]["events"]["tables"]["odd"] = {
+        "uuid": "6b1e0000-0000-4000-8000-000000000009",
+        "parts": [1],
+        "literal": "/clickhouse/tables/{uuid}/x'; DROP DATABASE reports; SELECT '",
+    }
+    home.update(databases=state["databases"])
+    home.backup()
+
+    done = home.drill()
+
+    assert done.returncode == 0, done.stderr
+    assert not [query for query in home.queries() if "DROP DATABASE reports" in query]
+    assert "reports" in home.state["databases"]
 
 
 # proves: S-022-17

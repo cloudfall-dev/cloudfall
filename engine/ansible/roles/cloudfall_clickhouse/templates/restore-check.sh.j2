@@ -172,13 +172,15 @@ drill() {
   paths="$(client --query "SELECT zookeeper_path FROM system.replicas
     WHERE database = '${scratch}' FORMAT TSVRaw")"
   drop_scratch
-  # The drop removed every Keeper path of the scratch tables
+  # The drop removed every Keeper path of the scratch tables. A table's owner
+  # writes its path, so it goes to the server as a parameter, never as SQL.
   while IFS= read -r path; do
     if [ -z "${path}" ]; then
       continue
     fi
-    left="$(client --query "SELECT count() FROM system.zookeeper
-      WHERE path = '${path%/*}' AND name = '${path##*/}' FORMAT TSVRaw")"
+    left="$(client --param_path="${path%/*}" --param_name="${path##*/}" \
+      --query "SELECT count() FROM system.zookeeper
+      WHERE path = {path:String} AND name = {name:String} FORMAT TSVRaw")"
     if [ "${left}" != 0 ]; then
       echo "restore check failed for ${database}: the scratch database left" \
         "${path} in Keeper" >&2
