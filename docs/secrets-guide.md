@@ -173,6 +173,14 @@ are input secrets too, kept per application in
 with `cloudfall secrets input <secret> --owner <application>` (see
 [Application receivers](logging-service-guide.md#application-receivers)).
 
+`--owner` takes the resource's id. When resources of two kinds share that id
+and each requires a secret of that name, a bare id is refused with the kinds to
+choose from; name the owner with its kind instead:
+
+```console
+uv run cloudfall secrets input github-issues-token --owner Application/crm
+```
+
 ## Drift detection
 
 Rendering writes an `EnvironmentReceipt` (component, content hash, key
