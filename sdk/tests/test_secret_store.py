@@ -130,10 +130,10 @@ def test_writing_adds_a_key_beside_the_stored_ones(tmp_path: Path) -> None:
     assert store.source_path(REFERENCE) == (
         tmp_path / "secrets" / "production" / "logging-stacks" / "operations.env"
     )
+    # The reference and key alone: a digest would let a short value be found (#778)
     assert stored.as_dict() == {
         "reference": REFERENCE.as_dict(),
         "key": "GRAFANA_ADMIN_PASSWORD",
-        "sha256": hashlib.sha256(b"synthetic-value").hexdigest(),
     }
     assert "synthetic-value" not in json.dumps(stored.as_dict())
 
@@ -165,7 +165,10 @@ def test_replacing_overwrites_one_key_and_keeps_the_others(tmp_path: Path) -> No
         "SMTP_PASSWORD": "first",
         "GRAFANA_ADMIN_PASSWORD": "rotated-value",
     }
-    assert stored.sha256 == hashlib.sha256(b"rotated-value").hexdigest()
+    assert stored.as_dict() == {
+        "reference": REFERENCE.as_dict(),
+        "key": "GRAFANA_ADMIN_PASSWORD",
+    }
     assert list(store.source_path(REFERENCE).parent.iterdir()) == [
         store.source_path(REFERENCE)
     ]
@@ -250,6 +253,8 @@ def _cloudfall(
         timeout=120,
     )
     assert "synthetic-smtp-value" not in done.stdout + done.stderr
+    # Nor the value's SHA-256, enough to find a short value by guessing (#778)
+    assert hashlib.sha256(b"synthetic-smtp-value").hexdigest() not in done.stdout
     return done.returncode, json.loads(done.stdout)
 
 
@@ -472,6 +477,7 @@ def _input(
         *flags,
     )
     assert ROTATED not in json.dumps(envelope)
+    assert hashlib.sha256(ROTATED.encode()).hexdigest() not in json.dumps(envelope)
     return code, envelope
 
 
@@ -507,7 +513,8 @@ def test_input_replaces_a_stored_value_only_when_asked(tmp_path: Path) -> None:
     assert data["replaced"] is True
     written = data["written"]
     assert isinstance(written, list)
-    assert written[0]["sha256"] == hashlib.sha256(ROTATED.encode()).hexdigest()
+    assert written[0]["key"] == "SMTP_PASSWORD_OPERATIONS_EMAIL"
+    assert "sha256" not in written[0]
     stored = _stored_smtp(project)
     assert f"SMTP_PASSWORD_OPERATIONS_EMAIL={ROTATED}\n" in stored
     assert "synthetic-smtp-value" not in stored
