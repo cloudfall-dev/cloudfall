@@ -1,0 +1,3 @@
+### Added
+
+- The logging service guide gains a section on heartbeats and the outside watch (`docs/logging-service-guide.md`): declaring `alerting.heartbeats` and `alerting.outsideWatch`, how a watcher checks in through the gateway, when `cloudfall_heartbeat_missed` fires and where it goes, how to choose `periodSeconds` and `missedPeriods`, how to set up a hosted check whose period is `everySeconds` and whose grace is at least one more `everySeconds`, storing its URL as the `outside-watch-url` secret, and the `alerting.heartbeats` and `alerting.outsideWatch` audit checks. The operator guide says to run the operator, and its systemd unit, with `--heartbeat` and a `periodSeconds` at least its `--interval` (#747)
