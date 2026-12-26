@@ -124,7 +124,9 @@ def _exec_start_words(rendered: str) -> list[str]:
     A strict subset: words split at spaces, a word is bare or double-quoted
     whole, ``\\`` is a backslash and ``%%`` a percent sign. Any other
     backslash escape, or any other ``%`` specifier, fails, since systemd would
-    rewrite it before the program sees it. ``$`` is left for the second stage.
+    rewrite it before the program sees it. A tab or ``'`` outside double
+    quotes fails too: systemd splits a word at a tab and reads ``'`` as a
+    quote anywhere in a word (#814). ``$`` is left for the second stage.
     """
     (line,) = [
         line for line in rendered.splitlines() if line.startswith("ExecStart=")
@@ -146,6 +148,9 @@ def _exec_start_words(rendered: str) -> list[str]:
                 index += 1
             else:
                 assert character != '"', f"stray quote in {text!r}"
+                assert quoted or character not in "\t'", (
+                    f"systemd splits or unquotes {character!r} in {text!r}"
+                )
             word.append(character)
             index += 1
         if quoted:
@@ -238,6 +243,36 @@ def test_an_absolute_executable_with_a_percent_sign_is_escaped() -> None:
     assert _exec_start_words(_render(component)) == [
         "/opt/50%off/bin/serve",
         "--root=\\srv",
+    ]
+
+
+def test_a_relative_executable_with_a_space_stays_one_word() -> None:
+    component = _component()
+    component["install_root"] = "/srv/apps/100%/backend"
+    component["service"] = {
+        "manager": "systemd",
+        "name": "crm-backend",
+        "command": ["bin/my server", "--port", "8100"],
+    }
+
+    assert _exec_start_words(_render(component)) == [
+        "/srv/apps/100%/backend/current/bin/my server",
+        "--port",
+        "8100",
+    ]
+
+
+def test_an_absolute_executable_with_whitespace_and_a_quote_stays_one_word() -> None:
+    component = _component()
+    component["service"] = {
+        "manager": "systemd",
+        "name": "crm-backend",
+        "command": ["/opt/my app/it's\\\tserve", "last"],
+    }
+
+    assert _exec_start_words(_render(component)) == [
+        "/opt/my app/it's\\\tserve",
+        "last",
     ]
 
 

@@ -3,6 +3,13 @@
 {% set executable = command[0]
     if command[0].startswith('/')
     else cloudfall_deploy_component.install_root ~ '/current/' ~ command[0] %}
+{% set executable_word = executable | replace('\\', '\\\\') | replace('%', '%%') %}
+{# systemd splits an unquoted word at a space or tab and reads ' as a quote
+   anywhere in it, so such an executable is quoted; any other stays bare,
+   rendering the unit it always did (#814). #}
+{% if ' ' in executable or '\t' in executable or "'" in executable %}
+{% set executable_word = '"' ~ executable_word ~ '"' %}
+{% endif %}
 [Unit]
 Description=Cloudfall component {{ cloudfall_deploy_component.id }}
 After=network.target
@@ -15,7 +22,7 @@ WorkingDirectory={{ cloudfall_deploy_component.install_root }}/current
 EnvironmentFile=-{{ cloudfall_deploy_environment_path }}
 {# systemd reads \ as an escape and % as a specifier in every ExecStart word;
    $NAME stays unescaped so it expands from the environment file (#811). #}
-ExecStart={{ executable | replace('\\', '\\\\') | replace('%', '%%') }}{% for argument in command[1:] %} "{{ argument | replace('\\', '\\\\') | replace('%', '%%') }}"{% endfor %}
+ExecStart={{ executable_word }}{% for argument in command[1:] %} "{{ argument | replace('\\', '\\\\') | replace('%', '%%') }}"{% endfor %}
 
 Restart=on-failure
 RestartSec=2
