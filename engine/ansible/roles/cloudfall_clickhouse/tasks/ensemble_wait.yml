@@ -2,15 +2,11 @@
 # The server converged when the home's Keeper holds it as a voter: the
 # leader added it and it caught up. The next server of the run joins only
 # then, one voter at a time (S-022, Keeper); a later converge resumes a join
-# that ran out of time.
+# that ran out of time. It is held at its own address: a voter on loopback,
+# where a service of one replica runs it, is out of the others' reach.
 - name: Wait until the home's Keeper holds this server as a voter
   ansible.builtin.command:
-    argv:
-      - "{{ cloudfall_clickhouse_client }}"
-      - --config-file
-      - "{{ cloudfall_clickhouse_client_config_path }}"
-      - --query
-      - "{{ cloudfall_clickhouse_ensemble_query }}"
+    argv: "{{ cloudfall_clickhouse_ensemble_command }}"
   delegate_to: "{{ cloudfall_clickhouse_service.server }}"
   register: cloudfall_clickhouse_ensemble_now
   changed_when: false
@@ -19,21 +15,29 @@
   delay: "{{ cloudfall_clickhouse_join_delay }}"
   until: >-
     cloudfall_clickhouse_ensemble_now.rc == 0
-    and (cloudfall_clickhouse_keeper_server_id | int)
-    in (cloudfall_clickhouse_ensemble_now.stdout
-        | cloudfall_clickhouse_keeper_members)
+    and cloudfall_clickhouse_ensemble_now.stdout
+    | cloudfall_clickhouse_keeper_holds(cloudfall_clickhouse_ensemble_voter)
 
 - name: Stop when the Keeper ensemble does not hold this server
   ansible.builtin.assert:
     that:
       - cloudfall_clickhouse_ensemble_now.rc == 0
       - >-
-        (cloudfall_clickhouse_keeper_server_id | int)
-        in (cloudfall_clickhouse_ensemble_now.stdout
-            | cloudfall_clickhouse_keeper_members)
+        cloudfall_clickhouse_ensemble_now.stdout
+        | cloudfall_clickhouse_keeper_holds(cloudfall_clickhouse_ensemble_voter)
     fail_msg: >-
       {{ cloudfall_server_id }} did not join the Keeper ensemble of ClickHouse
-      service {{ cloudfall_clickhouse_service.id }} within
+      service {{ cloudfall_clickhouse_service.id }} as voter
+      {{ cloudfall_clickhouse_ensemble_voter.id }} at
+      {{ cloudfall_clickhouse_ensemble_voter.address }} within
       {{ (cloudfall_clickhouse_join_retries | int)
          * (cloudfall_clickhouse_join_delay | int) }} seconds; converge again
       to resume, once its Keeper reaches the other voters
+
+# The move off loopback is in Keeper's log now: a later start needs no
+# recovery, and must not do one once the ensemble has other voters
+- name: Remove Keeper's recovery setting after the move off loopback
+  ansible.builtin.file:
+    path: "{{ cloudfall_clickhouse_config_directory }}/config.d/{{ cloudfall_clickhouse_recovery_file }}"
+    state: absent
+  when: cloudfall_clickhouse_home | bool

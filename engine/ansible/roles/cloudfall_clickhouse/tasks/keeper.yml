@@ -79,6 +79,10 @@
   vars:
     cloudfall_clickhouse_ensemble_target: "{{ cloudfall_clickhouse_node }}"
 
+# Added right before it starts, never after: it has no majority of its own
+- name: Add the third voter to the running Keeper ensemble
+  ansible.builtin.import_tasks: ensemble_join.yml
+
 - name: Start Keeper with its settings
   ansible.builtin.meta: flush_handlers
 

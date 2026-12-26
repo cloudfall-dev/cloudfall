@@ -167,17 +167,11 @@
       clickhouse-server is installed there: the third voter runs Keeper
       alone. Remove it, or declare the server a replica. Nothing changed
 
-# Read before any host changes: a running ensemble without a leader, or one
-# that holds a voter no longer declared, stops the run here
+# Read before any host changes: a running ensemble without a leader, one that
+# holds a voter no longer declared, or one this server can't reach yet, stops
+# the run here
 - name: Read the running Keeper ensemble
   ansible.builtin.import_tasks: ensemble_read.yml
-  when: cloudfall_clickhouse_pair | bool
-
-# A voter the ensemble does not hold yet is added to the configuration of
-# every voter it holds before it starts, so it never has a majority of its
-# own and the ensemble never has two leaders (S-022-10)
-- name: Add this server to the running Keeper ensemble
-  ansible.builtin.import_tasks: ensemble_join.yml
   when: cloudfall_clickhouse_pair | bool
 
 - name: Converge the third voter's Keeper
@@ -303,6 +297,29 @@
     group: clickhouse
     mode: "0600"
   no_log: true
+
+# Keeper takes its voters from its log, never from the file, once it ran: the
+# only voter of a service that ran one replica stays on 127.0.0.1 there, and
+# Keeper ignores every configuration that names it elsewhere. No other voter
+# exists yet, so it moves in recovery mode, at the restart growing needs
+- name: Move the only Keeper voter off loopback at the next start
+  ansible.builtin.template:
+    src: "{{ cloudfall_clickhouse_recovery_file }}.j2"
+    dest: "{{ cloudfall_clickhouse_config_directory }}/config.d/{{ cloudfall_clickhouse_recovery_file }}"
+    owner: root
+    group: clickhouse
+    mode: "0640"
+  notify: Restart ClickHouse
+  when:
+    - cloudfall_clickhouse_pair | bool
+    - cloudfall_clickhouse_ensemble_plan.moves | bool
+
+# A voter the ensemble does not hold yet is added to the configuration of
+# every voter it holds before it starts, so it never has a majority of its
+# own and the ensemble never has two leaders (S-022-10)
+- name: Add this server to the running Keeper ensemble
+  ansible.builtin.import_tasks: ensemble_join.yml
+  when: cloudfall_clickhouse_pair | bool
 
 - name: Start the server with its settings
   ansible.builtin.meta: flush_handlers

@@ -141,8 +141,9 @@ def cluster_for_server(
     """Return, by service id, the server's address, every voter, and its TLS files.
 
     ``voters`` holds each voter's Keeper id (its place in ``keeper.servers``,
-    from 1), server, hostname, IPv4 and whether it is a replica; ``replica``
-    says whether this server holds the data or only votes.
+    from 1; the role keeps the id a running voter has), server, hostname, IPv4
+    and whether it is a replica; ``replica`` says whether this server holds
+    the data or only votes.
     """
     found: dict[str, dict[str, object]] = {}
     for service in services:

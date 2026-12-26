@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+     Here only while the service grows from one replica: Keeper's only voter
+     starts once in recovery mode, which writes the server's IPv4 over
+     127.0.0.1 in Keeper's own log. The converge removes this file before
+     another voter joins; remove it when it is found beside other voters. -->
+<clickhouse>
+    <keeper_server>
+        <force_recovery>true</force_recovery>
+    </keeper_server>
+</clickhouse>

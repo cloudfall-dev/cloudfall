@@ -525,92 +525,251 @@ def test_a_pair_is_refused_without_what_its_servers_meet_with(tmp_path: Path) ->
     assert not _holds(require, _variables(tmp_path, service=two))
 
 
-def _ensemble(server: str, members: list[int]) -> list[dict[str, object]]:
+LOOPBACK = f"127.0.0.1:{RAFT_PORT.value}"
+
+
+def _answer(voters: dict[int, str]) -> str:
+    """Return what Keeper's client prints for a running ensemble's endpoints."""
+    return "".join(
+        f"server.{voter}={endpoint};participant;1\n"
+        for voter, endpoint in sorted(voters.items())
+    )
+
+
+def _held(*servers: str) -> dict[int, str]:
+    """Return the endpoints of voters that joined in this order, from id 1."""
+    return {
+        voter: f"{ADDRESSES[server]}:{RAFT_PORT.value}"
+        for voter, server in enumerate(servers, start=1)
+    }
+
+
+def _plan(
+    server: str, running: dict[int, str], declared: Iterable[str] = ("h1", "h2", "h3")
+) -> dict[str, Any]:
+    held = ENSEMBLE.keeper_running(_answer(running)) if running else []
     return cast(
-        "list[dict[str, object]]",
-        ENSEMBLE.keeper_ensemble(_voters(), members, server),
+        "dict[str, Any]", ENSEMBLE.keeper_plan(_voters(declared), held, server, "h1")
     )
 
 
-def test_keeper_members_reads_the_running_configuration_strictly() -> None:
+class Keeper:
+    """What Keeper does with a configuration, in both supported series.
+
+    ``KeeperServer::loadLatestConfig``: a voter that ran takes the ensemble
+    from its log, not from the file, unless it starts in recovery mode.
+    ``KeeperStateManager::getRaftConfigurationDiff``: a configuration that
+    names a voter at another endpoint is ignored as a whole.
+    """
+
+    def __init__(self) -> None:
+        """Start with an empty log."""
+        self.voters: dict[int, str] = {}
+
+    @staticmethod
+    def endpoints(configuration: ET.Element) -> dict[int, str]:
+        """Return each voter's endpoint as the rendered file names it."""
+        return {
+            int(_texts(server, "id")[0]): (
+                f"{_texts(server, 'hostname')[0]}:{_texts(server, 'port')[0]}"
+            )
+            for server in configuration.findall(
+                "keeper_server/raft_configuration/server"
+            )
+        }
+
+    def start(self, configuration: ET.Element, *, recovery: bool = False) -> None:
+        """Start the home's server."""
+        if recovery or not self.voters:
+            self.voters = self.endpoints(configuration)
+
+    def reload(self, configuration: ET.Element) -> None:
+        """Read the home's file again."""
+        named = self.endpoints(configuration)
+        if all(named.get(voter, at) == at for voter, at in self.voters.items()):
+            self.voters = named
+
+
+def _ensemble_xml(tmp_path: Path, server: str, plan: dict[str, Any]) -> ET.Element:
+    return _xml(
+        "95-cloudfall-ensemble.xml.j2",
+        _variables(
+            tmp_path, server, cloudfall_clickhouse_ensemble_voters=plan["voters"]
+        ),
+    )
+
+
+def test_keeper_running_reads_the_running_configuration_strictly() -> None:
     answer = (
-        '{"value":"server.1=203.0.113.11:9234;participant;1\\n'
-        'server.3=h3:9234;participant;1"}\n'
+        "server.3=h3:9234;participant;1\nserver.1=203.0.113.11:9234;participant;1\n"
     )
-    assert ENSEMBLE.keeper_members(answer) == [1, 3]
+    assert ENSEMBLE.keeper_running(answer) == [
+        {"id": 1, "address": "203.0.113.11"},
+        {"id": 3, "address": "h3"},
+    ]
     for broken in (
         "",
-        '{"value":"server.1=a:9234;participant;1"}\n{"value":"x"}\n',
-        "not json\n",
-        '{"other":1}\n',
-        '{"value":"server.1=a:9234;participant;1\\nserver.1=b:9234;participant;1"}\n',
-        '{"value":"server.x=a:9234;participant;1"}\n',
-        '{"value":""}\n',
+        "Coordination error: No node\n",
+        "server.1=a:9234;participant;1\nserver.1=b:9234;participant;1\n",
+        "server.1=a:9234;participant;1\nserver.2=a:9234;participant;1\n",
+        "server.x=a:9234;participant;1\n",
     ):
         with pytest.raises(ENSEMBLE.EnsembleError):
-            ENSEMBLE.keeper_members(broken)
+            ENSEMBLE.keeper_running(broken)
 
 
 # proves: S-022-10
 def test_s022_10_each_voter_joins_a_running_ensemble_one_at_a_time() -> None:
-    """Replay a fresh pair, then a second converge, through the role's filters.
-
-    Each server converges in the rollout order, the home first; before a
-    voter starts, every voter the ensemble holds is given the configuration
-    the new one starts with.
-    """
-    servers = {cast("int", item["id"]): str(item["server"]) for item in _voters()}
-    configs: dict[str, list[int]] = {}
-    members: list[int] = []
-    for server in ("h1", "h2", "h3"):
-        ensemble = [cast("int", item["id"]) for item in _ensemble(server, members)]
-        # Every voter the ensemble holds learns of the new one before it
-        # starts (ensemble_join.yml, delegated to each of them)
-        for voter in members:
-            configs[servers[voter]] = ensemble
-        configs[server] = ensemble
+    """Replay a fresh pair, then a second converge, through the role's filters."""
+    running: dict[int, str] = {}
+    order = ("h1", "h2", "h3")
+    for count, server in enumerate(order, start=1):
+        plan = _plan(server, running)
+        assert plan["id"] == count
+        assert not plan["held"]
+        assert not plan["moves"]
         # The new voter starts with the ensemble's own configuration, in which
         # it alone is never a majority: one leader, the running one's
-        assert all(configs[servers[item]] == ensemble for item in members)
-        if members:
-            assert len(ensemble) // 2 + 1 > 1
-        members = ensemble
-    assert members == [1, 2, 3]
-    assert configs == {"h1": [1, 2, 3], "h2": [1, 2, 3], "h3": [1, 2, 3]}
+        assert [voter["server"] for voter in plan["voters"]] == list(order[:count])
+        if running:
+            assert len(plan["voters"]) // 2 + 1 > 1
+        running = _held(*order[:count])
     # A second converge finds every configuration as it is
-    for server in ("h1", "h2", "h3"):
-        assert [item["id"] for item in _ensemble(server, members)] == [1, 2, 3]
+    for count, server in enumerate(order, start=1):
+        plan = _plan(server, running)
+        assert (plan["id"], plan["held"], plan["moves"]) == (count, True, False)
+        assert [voter["id"] for voter in plan["voters"]] == [1, 2, 3]
 
 
 # proves: S-022-10
-def test_s022_10_growing_the_one_replica_keeps_its_voter_and_its_data(
+def test_s022_10_growing_moves_the_only_voter_to_an_endpoint_the_others_reach(
     tmp_path: Path,
 ) -> None:
-    # The one-replica service of S-022-3 runs one voter, id 1, on loopback
-    grown = _ensemble("h1", [1])
-    assert [item["server"] for item in grown] == ["h1"]
+    """Compare endpoints, not ids: Keeper ignores a voter named elsewhere."""
+    one = _service(replicas=["h1"], keeper={"servers": ["h1"]})
+    before = _xml(
+        "92-cloudfall-keeper.xml.j2",
+        _variables(tmp_path, service=one, cloudfall_clickhouse_cluster={}),
+    )
+    keeper = Keeper()
+    keeper.start(before)
+    assert keeper.voters == {1: LOOPBACK}
+    # No other server joins while the only voter is out of its reach
+    for server in ("h2", "h3"):
+        with pytest.raises(ENSEMBLE.EnsembleError, match="converge h1 first"):
+            _plan(server, keeper.voters)
+
+    plan = _plan("h1", keeper.voters)
+    assert plan["moves"]
+    assert plan["id"] == 1
+    home = _ensemble_xml(tmp_path, "h1", plan)
+    # A plain restart leaves the voter on loopback, and h2 is never added
+    stuck = Keeper()
+    stuck.start(before)
+    stuck.start(home)
+    stuck.reload(_ensemble_xml(tmp_path, "h2", _plan("h2", _held("h1"))))
+    assert stuck.voters == {1: LOOPBACK}
+    own = plan["voters"][0]
+    assert not ENSEMBLE.keeper_holds(_answer(stuck.voters), own)
+
+    # The role's restart moves it, and each other voter is added after it
+    move = _task(
+        "Move the only Keeper voter off loopback at the next start",
+        _tasks("main.yml"),
+    )
+    assert move["when"][-1] == "cloudfall_clickhouse_ensemble_plan.moves | bool"
+    assert move["notify"] == "Restart ClickHouse"
+    recovery = _xml("97-cloudfall-keeper-recovery.xml.j2", _variables(tmp_path))
+    assert _texts(recovery, "keeper_server/force_recovery") == ["true"]
+    keeper.start(home, recovery=True)
+    assert keeper.voters == _held("h1")
+    assert ENSEMBLE.keeper_holds(_answer(keeper.voters), own)
+    for count, server in enumerate(("h2", "h3"), start=2):
+        joining = _plan(server, keeper.voters)
+        assert not joining["moves"]
+        keeper.reload(_ensemble_xml(tmp_path, server, joining))
+        assert keeper.voters == _held(*("h1", "h2", "h3")[:count])
+    assert not _plan("h1", keeper.voters)["moves"]
     # Its Keeper keeps its id and its storage on the clickhouse volume
-    keeper = _xml("92-cloudfall-keeper.xml.j2", _variables(tmp_path))
-    assert _texts(keeper, "keeper_server/server_id") == ["1"]
-    assert _texts(keeper, "keeper_server/log_storage_path") == [
-        "/var/lib/clickhouse/coordination/log"
+    after = _xml(
+        "92-cloudfall-keeper.xml.j2",
+        _variables(tmp_path, cloudfall_clickhouse_keeper_server_id=plan["id"]),
+    )
+    for path in (
+        "keeper_server/server_id",
+        "keeper_server/log_storage_path",
+        "keeper_server/snapshot_storage_path",
+    ):
+        assert _texts(after, path) == _texts(before, path)
+
+
+# proves: S-022-10
+def test_s022_10_recovery_ends_before_another_voter_joins() -> None:
+    """A voter that recovers decides alone: never beside another one."""
+    join = _tasks("ensemble_join.yml")
+    first = join[0]
+    assert first["name"] == "Remove Keeper's recovery setting from the home"
+    assert first["ansible.builtin.file"]["state"] == "absent"
+    assert first["delegate_to"] == "{{ cloudfall_clickhouse_service.server }}"
+    assert first["when"] == "not cloudfall_clickhouse_ensemble_plan.moves | bool"
+    # And as soon as the home's Keeper holds its voter at its own address
+    last = _tasks("ensemble_wait.yml")[-1]
+    assert last["ansible.builtin.file"]["state"] == "absent"
+    assert last["ansible.builtin.file"]["path"] == first["ansible.builtin.file"]["path"]
+    # Only a voter that is alone on loopback ever recovers
+    for running in (_held("h1"), _held("h1", "h2"), _held("h1", "h2", "h3")):
+        assert not _plan("h1", running)["moves"]
+    with pytest.raises(ENSEMBLE.EnsembleError, match="no longer names"):
+        _plan("h1", {**_held("h1", "h2"), 1: LOOPBACK})
+
+
+# proves: S-022-10
+def test_s022_10_a_reordered_declaration_keeps_every_running_voters_id(
+    tmp_path: Path,
+) -> None:
+    running = _held("h1", "h2", "h3")
+    for declared in (("h1", "h3", "h2"), ("h3", "h2", "h1"), ("h2", "h1", "h3")):
+        for voter, server in enumerate(("h1", "h2", "h3"), start=1):
+            plan = _plan(server, running, declared)
+            assert (plan["id"], plan["held"]) == (voter, True)
+            configuration = _ensemble_xml(tmp_path, server, plan)
+            assert Keeper.endpoints(configuration) == running
+    # Reordered while it grows: no voter takes an id that is in use
+    plan = _plan("h2", _held("h1"), ("h2", "h1", "h3"))
+    assert [(item["id"], item["server"]) for item in plan["voters"]] == [
+        (1, "h1"),
+        (2, "h2"),
     ]
-    # A home that keeper.servers moved to another place is refused
-    refuse = _task(
-        "Refuse an ensemble the home does not vote in under its declared id",
+    # Both of the role's files take the id from the plan, not from the place
+    take = _task(
+        "Take this server's Keeper id and ensemble from the plan",
         _tasks("ensemble_read.yml"),
     )
-    assert _holds(
-        refuse, _variables(tmp_path, cloudfall_clickhouse_ensemble_members=[1])
+    assert (
+        take["ansible.builtin.set_fact"]["cloudfall_clickhouse_keeper_server_id"]
+        == "{{ cloudfall_clickhouse_ensemble_plan.id }}"
     )
-    moved = _service(keeper={"servers": ["h3", "h1", "h2"]})
-    assert not _holds(
-        refuse,
-        _variables(tmp_path, service=moved, cloudfall_clickhouse_ensemble_members=[1]),
-    )
-    # A voter the ensemble holds and the declaration no longer names stops it
+    swapped = _service(keeper={"servers": ["h1", "h3", "h2"]})
+    for name, server, voter in (
+        ("92-cloudfall-keeper.xml.j2", "h2", 2),
+        ("90-cloudfall-voter.xml.j2", "h3", 3),
+    ):
+        planned = _plan(server, running, ("h1", "h3", "h2"))["id"]
+        settings = _xml(
+            name,
+            _variables(
+                tmp_path,
+                server,
+                service=swapped,
+                cloudfall_clickhouse_keeper_server_id=planned,
+            ),
+        )
+        assert _texts(settings, "keeper_server/server_id") == [str(voter)]
+
+
+def test_a_voter_the_declaration_no_longer_names_stops_the_run() -> None:
     with pytest.raises(ENSEMBLE.EnsembleError, match="no longer names"):
-        ENSEMBLE.keeper_ensemble(_voters(("h1", "h2")), [1, 2, 3], "h1")
+        _plan("h1", _held("h1", "h2", "h3"), ("h1", "h2"))
 
 
 # proves: S-022-10
@@ -618,15 +777,18 @@ def test_s022_10_a_voter_joins_before_it_starts_and_keeper_is_reloaded(
     tmp_path: Path,
 ) -> None:
     main = _names("main.yml")
-    for step in (
-        "Read the running Keeper ensemble",
-        "Add this server to the running Keeper ensemble",
-    ):
-        assert main.index(step) < main.index("Converge the third voter's Keeper")
-        assert main.index(step) < main.index("Install the pinned ClickHouse packages")
-    assert main.index("Install the Keeper ensemble") < main.index(
-        "Enable and start the ClickHouse server"
-    )
+    read = main.index("Read the running Keeper ensemble")
+    assert read < main.index("Converge the third voter's Keeper")
+    assert read < main.index("Install the pinned ClickHouse packages")
+    # Joined right before its start, its packages and files in place: Keeper
+    # gives up on a voter that does not answer within two minutes
+    join = main.index("Add this server to the running Keeper ensemble")
+    assert main.index("Install the Keeper ensemble") < join
+    assert main[join + 1] == "Start the server with its settings"
+    third = _names("keeper.yml")
+    join = third.index("Add the third voter to the running Keeper ensemble")
+    assert third.index("Install the third voter's Keeper ensemble") < join
+    assert third[join + 1] == "Start Keeper with its settings"
     # The other voters are given the configuration on their own hosts
     grow = _task(
         "Give every voter of the ensemble the configuration that names this server",
@@ -634,7 +796,9 @@ def test_s022_10_a_voter_joins_before_it_starts_and_keeper_is_reloaded(
     )
     assert grow["delegate_to"] == "{{ item.server }}"
     variables = _variables(
-        tmp_path, "h2", cloudfall_clickhouse_ensemble_voters=_ensemble("h2", [1])
+        tmp_path,
+        "h2",
+        cloudfall_clickhouse_ensemble_voters=_plan("h2", _held("h1"))["voters"],
     )
     assert [
         item["server"]
@@ -661,14 +825,24 @@ def test_s022_10_a_voter_joins_before_it_starts_and_keeper_is_reloaded(
     ):
         assert "notify" not in _task(name, _tasks(file))
     reload = _task(
-        "Have each replica given the new configuration read it again",
+        "Have each replica read the configuration that names this server",
         _tasks("ensemble_join.yml"),
     )
+    # Until this server is held, whether or not the file changed now: Keeper
+    # tries a voter it gave up on again only when it reads the file
+    assert reload["when"][-1] == "not cloudfall_clickhouse_ensemble_plan.held | bool"
+    assert [
+        item["server"]
+        for item in cast(
+            "list[dict[str, object]]", _template(reload["loop"], variables)
+        )
+    ] == ["h1"]
     assert reload["ansible.builtin.command"]["argv"][-1] == "SYSTEM RELOAD CONFIG"
     restarting = {task["name"] for task in _tasks("main.yml") if task.get("notify")}
     assert restarting == {
         "Install the pinned ClickHouse packages",
         "Install the managed server settings",
+        "Move the only Keeper voter off loopback at the next start",
     }
     # The run moves on only once the leader holds the new voter
     wait = _task(
@@ -676,27 +850,195 @@ def test_s022_10_a_voter_joins_before_it_starts_and_keeper_is_reloaded(
         _tasks("ensemble_wait.yml"),
     )
     assert wait["delegate_to"] == "{{ cloudfall_clickhouse_service.server }}"
-    leader = _task(
-        "Refuse a running ensemble without a leader", _tasks("ensemble_read.yml")
-    )
-    assert _holds(
-        leader, _variables(tmp_path, cloudfall_clickhouse_ensemble_read={"rc": 0})
-    )
-    assert _holds(
-        leader,
-        _variables(tmp_path, cloudfall_clickhouse_ensemble_read={"skipped": True}),
-    )
-    assert not _holds(
-        leader,
-        _variables(
-            tmp_path, cloudfall_clickhouse_ensemble_read={"rc": 210, "stderr": ""}
-        ),
-    )
 
 
 requires_ansible = pytest.mark.skipif(
     shutil.which("ansible-playbook") is None, reason="ansible-playbook is not on PATH"
 )
+
+
+READ_KEEPER = """\
+import sys
+from pathlib import Path
+
+answer = Path(sys.argv[1])
+if not answer.is_file():
+    sys.exit("Connection refused")
+sys.stdout.write(answer.read_text(encoding="utf-8"))
+"""
+
+
+class HomeKeeper:
+    """A replay of ensemble_read.yml against a home whose Keeper is a file."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        """Lay out the home's data and configuration directories."""
+        self.tmp_path = tmp_path
+        self.data = tmp_path / "data"
+        self.data.mkdir()
+        self.config = tmp_path / "config"
+        (self.config / "config.d").mkdir(parents=True)
+        self.client = tmp_path / "keeper_client.py"
+        self.client.write_text(READ_KEEPER, encoding="utf-8")
+
+    def ran(self) -> None:
+        """Give the home the state of a Keeper that ran."""
+        (self.data / "coordination").mkdir(exist_ok=True)
+
+    def names(self, *servers: str) -> None:
+        """Name these voters in the home's ensemble file."""
+        path = self.config / "config.d" / "95-cloudfall-ensemble.xml"
+        path.write_text("<server>\n</server>\n" * len(servers), encoding="utf-8")
+
+    def answers(self, name: str, voters: dict[int, str] | None) -> None:
+        """Have the home answer ``tls`` or ``loopback`` with these endpoints."""
+        path = self.tmp_path / name
+        path.unlink(missing_ok=True)
+        if voters is not None:
+            path.write_text(_answer(voters), encoding="utf-8")
+
+    def read(self, server: str = "h1") -> dict[str, Any] | str:
+        """Return the plan of ``server``, or the output of a run that stopped."""
+        report = self.tmp_path / "plan.json"
+        report.unlink(missing_ok=True)
+        play = [
+            {
+                "name": "Replay the read of the running ensemble",
+                "hosts": server,
+                "gather_facts": False,
+                "vars": {
+                    **_defaults(),
+                    "ansible_connection": "local",
+                    "ansible_python_interpreter": sys.executable,
+                    "cloudfall_server_id": server,
+                    "cloudfall_clickhouse_service": _service(),
+                    "cloudfall_clickhouse_cluster": {"clickhouse-main": _node(server)},
+                    "cloudfall_clickhouse_installed_version": "26.8.37.168",
+                    "cloudfall_clickhouse_data_path": str(self.data),
+                    "cloudfall_clickhouse_config_directory": str(self.config),
+                    **{
+                        f"cloudfall_clickhouse_ensemble_{command}": [
+                            sys.executable,
+                            str(self.client),
+                            str(self.tmp_path / name),
+                        ]
+                        for command, name in (
+                            ("command", "tls"),
+                            ("loopback_command", "loopback"),
+                        )
+                    },
+                },
+                "tasks": [
+                    {
+                        "name": "Read the ensemble",
+                        "ansible.builtin.include_tasks": str(
+                            ROLE / "tasks" / "ensemble_read.yml"
+                        ),
+                    },
+                    {
+                        "name": "Report the plan",
+                        "ansible.builtin.copy": {
+                            "content": (
+                                "{{ cloudfall_clickhouse_ensemble_plan | to_json }}"
+                            ),
+                            "dest": str(report),
+                            "mode": "0600",
+                        },
+                    },
+                ],
+            }
+        ]
+        playbook = self.tmp_path / "read-play.yml"
+        playbook.write_text(yaml.safe_dump(play), encoding="utf-8")
+        binary = shutil.which("ansible-playbook")
+        assert binary is not None
+        done = subprocess.run(  # noqa: S603 - fixed binary and arguments.
+            [binary, "--inventory", "h1,h2,h3,", str(playbook)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env={**os.environ, "ANSIBLE_FILTER_PLUGINS": str(ROLE / "filter_plugins")},
+        )
+        if done.returncode != 0:
+            return done.stdout + done.stderr
+        return cast("dict[str, Any]", json.loads(report.read_text(encoding="utf-8")))
+
+
+# proves: S-022-10
+@requires_ansible
+def test_s022_10_the_home_reads_its_only_voter_on_loopback_and_plans_its_move(
+    tmp_path: Path,
+) -> None:
+    home = HomeKeeper(tmp_path)
+    home.ran()
+    home.answers("loopback", {1: LOOPBACK})
+    plan = home.read()
+    assert isinstance(plan, dict), plan
+    assert (plan["id"], plan["moves"]) == (1, True)
+    # h2 waits for the home rather than joining a voter it can't reach
+    stopped = home.read("h2")
+    assert isinstance(stopped, str)
+    assert "converge h1 first" in stopped
+    # Once it moved, it answers over TLS
+    home.answers("loopback", None)
+    home.answers("tls", _held("h1"))
+    plan = home.read("h2")
+    assert isinstance(plan, dict), plan
+    assert (plan["id"], plan["held"], plan["moves"]) == (2, False, False)
+
+
+# proves: S-022-10
+@requires_ansible
+def test_s022_10_only_a_home_that_never_ran_starts_an_ensemble(tmp_path: Path) -> None:
+    home = HomeKeeper(tmp_path)
+    # Its first converge stopped after the packages, or after its files
+    for stopped_after in ((), ("h1",)):
+        if stopped_after:
+            home.names(*stopped_after)
+        plan = home.read()
+        assert isinstance(plan, dict), plan
+        assert (plan["id"], plan["held"], plan["moves"]) == (1, False, False)
+    # An empty volume beside voters that hold the ensemble starts no second one
+    home.names("h1", "h2", "h3")
+    refused = home.read()
+    assert isinstance(refused, str)
+    assert "Keeper has no leader" in refused.replace("\n", " ")
+    # Nor does a home whose Keeper ran and does not answer
+    home.names("h1")
+    home.ran()
+    refused = home.read()
+    assert isinstance(refused, str)
+    assert "Keeper has no leader" in refused.replace("\n", " ")
+
+
+# proves: S-022-10
+def test_s022_10_the_ensemble_is_read_with_keepers_own_client(tmp_path: Path) -> None:
+    """``system.zookeeper`` lists no ``/keeper/config``: a query finds no row."""
+    variables = _variables(tmp_path, "h2")
+    command = cast(
+        "list[str]", _template("{{ cloudfall_clickhouse_ensemble_command }}", variables)
+    )
+    assert command[:2] == ["/usr/bin/clickhouse", "keeper-client"]
+    assert command[-1] == "get /keeper/config"
+    # The home's address over TLS, verified against the project CA
+    for option, value in (
+        ("--host", ADDRESSES["h1"]),
+        ("--port", "9281"),
+        ("--tls-ca-file", CA_PATH.value),
+    ):
+        assert command[command.index(option) + 1] == value
+    assert "--secure" in command
+    assert "--accept-invalid-certificate" not in command
+    for task, file in (
+        ("Read the running Keeper ensemble on the home", "ensemble_read.yml"),
+        (
+            "Wait until the home's Keeper holds this server as a voter",
+            "ensemble_wait.yml",
+        ),
+    ):
+        argv = _task(task, _tasks(file))["ansible.builtin.command"]["argv"]
+        assert argv == "{{ cloudfall_clickhouse_ensemble_command }}"
 
 
 class SecondReplica:
