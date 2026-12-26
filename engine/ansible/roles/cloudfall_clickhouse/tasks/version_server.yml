@@ -53,10 +53,17 @@
         if cloudfall_clickhouse_step_replica | bool
         else cloudfall_clickhouse_keeper_unit
       }}
+    # The replicas that run a server, which the gates read: one with no
+    # package yet installs on its own turn, after this change
+    cloudfall_clickhouse_step_running: >-
+      {{
+        cloudfall_clickhouse_service.clickhouse.replicas
+        | select('in', cloudfall_clickhouse_version_servers) | list
+      }}
     # The replicas that answer clients while this server restarts
     cloudfall_clickhouse_step_others: >-
       {{
-        cloudfall_clickhouse_service.clickhouse.replicas
+        cloudfall_clickhouse_step_running
         | reject('equalto', cloudfall_clickhouse_version_server) | list
       }}
     cloudfall_clickhouse_step_has_tables: >-
@@ -170,7 +177,7 @@
           - --query
           - "{{ cloudfall_clickhouse_unhealthy_query }}"
       delegate_to: "{{ item }}"
-      loop: "{{ cloudfall_clickhouse_service.clickhouse.replicas }}"
+      loop: "{{ cloudfall_clickhouse_step_running }}"
       register: cloudfall_clickhouse_after
       changed_when: false
       retries: "{{ cloudfall_clickhouse_healthy_retries }}"

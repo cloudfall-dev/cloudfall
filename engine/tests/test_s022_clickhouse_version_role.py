@@ -241,25 +241,28 @@ def test_s022_13_a_server_stops_only_once_the_other_replica_is_healthy(
         )
         assert "stdout | trim == ''" in gate["until"]
     assert before["loop"] == "{{ cloudfall_clickhouse_step_others }}"
-    assert after["loop"] == "{{ cloudfall_clickhouse_service.clickhouse.replicas }}"
-    variables = _variables(tmp_path)
+    assert after["loop"] == "{{ cloudfall_clickhouse_step_running }}"
+    variables = _variables(tmp_path, cloudfall_clickhouse_version_servers=list(SERVERS))
     for server, others in (("h3", ["h1", "h2"]), ("h2", ["h1"]), ("h1", ["h2"])):
-        assert (
-            _template(
-                step["vars"]["cloudfall_clickhouse_step_others"],
-                {**variables, "cloudfall_clickhouse_version_server": server},
-            )
-            == others
+        scope = {**variables, "cloudfall_clickhouse_version_server": server}
+        scope["cloudfall_clickhouse_step_running"] = _template(
+            step["vars"]["cloudfall_clickhouse_step_running"], scope
+        )
+        assert scope["cloudfall_clickhouse_step_running"] == ["h1", "h2"]
+        assert _template(step["vars"]["cloudfall_clickhouse_step_others"], scope) == (
+            others
         )
     # One replica has no other: nothing to wait for before its short stop
-    one = _variables(tmp_path, service=_service(**ONE))
-    assert (
-        _template(
-            step["vars"]["cloudfall_clickhouse_step_others"],
-            {**one, "cloudfall_clickhouse_version_server": "h1"},
-        )
-        == []
+    one = _variables(
+        tmp_path,
+        service=_service(**ONE),
+        cloudfall_clickhouse_version_servers=["h1"],
     )
+    scope = {**one, "cloudfall_clickhouse_version_server": "h1"}
+    scope["cloudfall_clickhouse_step_running"] = _template(
+        step["vars"]["cloudfall_clickhouse_step_running"], scope
+    )
+    assert _template(step["vars"]["cloudfall_clickhouse_step_others"], scope) == []
     # A replica answers with the new build before the next server stops
     answer = tasks["Wait until the replica answers with the declared version"]
     assert answer["ansible.builtin.command"]["argv"][-1] == "SELECT version()"
@@ -298,6 +301,7 @@ def test_s022_13_the_other_replica_must_be_healthy_before_and_after(
         "cloudfall_clickhouse_client_config_path": str(config),
         "cloudfall_clickhouse_healthy_retries": 1,
         "cloudfall_clickhouse_healthy_delay": 0,
+        "cloudfall_clickhouse_service_packages": _packages(dict.fromkeys(SERVERS, OLD)),
     }
 
     done = _play(tmp_path / "readonly", gates, variables)
@@ -317,6 +321,43 @@ def test_s022_13_the_other_replica_must_be_healthy_before_and_after(
     queried = [json.loads(line) for line in log.read_text("utf-8").splitlines() if line]
     # Before: h1 alone, the replica that is not restarted; after: h1 and h2
     assert len([call for call in queried if "system.replicas" in call[-1]]) == 3
+
+
+# proves: S-022-13
+@requires_ansible
+def test_s022_13_a_replica_with_no_package_yet_is_not_waited_for(
+    tmp_path: Path,
+) -> None:
+    """A pair grown in the same converge: h2 installs on its own turn."""
+    client, _, log = write_client(tmp_path / "replica", fresh_state())
+    config = tmp_path / "replica" / "cloudfall-client.xml"
+    config.write_text("<config/>\n", encoding="utf-8")
+    step = _task(STEP, _plain("version_server.yml"))
+    gates = [
+        {**task, "vars": step["vars"]}
+        for task in step["block"]
+        if task["name"].startswith("Wait until") and "healthy" in task["name"]
+    ]
+
+    done = _play(
+        tmp_path / "play",
+        gates,
+        {
+            "cloudfall_clickhouse_version_server": "h1",
+            "cloudfall_clickhouse_client": str(client),
+            "cloudfall_clickhouse_client_config_path": str(config),
+            "cloudfall_clickhouse_healthy_retries": 1,
+            "cloudfall_clickhouse_healthy_delay": 0,
+            "cloudfall_clickhouse_service_packages": _packages(
+                {"h3": "", "h2": "", "h1": OLD}
+            ),
+        },
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    queried = [json.loads(line) for line in log.read_text("utf-8").splitlines() if line]
+    # h2 runs no server yet: only h1, after its own restart, is read
+    assert len([call for call in queried if "system.replicas" in call[-1]]) == 1
 
 
 # proves: S-022-13
