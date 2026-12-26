@@ -3,7 +3,9 @@
 # the logging gateway name there, marked by the comment
 # cloudfall_logging_collector's gateway_name.yml ends the line with. Only those
 # lines are kept,
-# so the plan can state the gateway name without contacting the server.
+# so the plan can state the gateway name without contacting the server. A
+# missing hosts file records no evidence: the provider cannot pin a name in it,
+# so the plan leaves the name unchecked rather than promising a pin.
 - name: Check whether the hosts file exists
   ansible.builtin.stat:
     path: "{{ cloudfall_inspect_hosts_file }}"
@@ -27,10 +29,10 @@
           recursive=true
         )
       }}
+  when: cloudfall_inspect_hosts_file_stat.stat.exists
   vars:
     cloudfall_inspect_hosts_entries: >-
       {%- set entries = [] -%}
-      {%- if cloudfall_inspect_hosts_file_stat.stat.exists -%}
       {%- for line in (cloudfall_inspect_hosts_file_content.content
                        | b64decode).splitlines() -%}
       {%- set found = line | regex_search(cloudfall_inspect_hosts_pattern,
@@ -39,7 +41,6 @@
       {%- set _ = entries.append({'address': found[0], 'name': found[1]}) -%}
       {%- endif -%}
       {%- endfor -%}
-      {%- endif -%}
       {{ entries }}
     cloudfall_inspect_hosts_pattern: >-
       ^\s*([^#\s]+)\s+(\S+)\s+# cloudfall logging gateway\s*$
