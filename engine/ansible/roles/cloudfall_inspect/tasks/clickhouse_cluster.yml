@@ -1,0 +1,129 @@
+---
+# What one replica of a ClickHouse pair sees of the pair (S-022-11, S-022-12),
+# read as cloudfall through the client configuration the role installs, and
+# by a connection to each port: audit reports Keeper without quorum, a voter
+# whose Keeper client port takes no connection, and a replica whose
+# replication port takes none. Nothing is changed and no secret is read.
+- name: Read whether ClickHouse answers on this replica
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_inspect_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_inspect_clickhouse_client_config_path }}"
+      - --query
+      - "{{ cloudfall_inspect_clickhouse_answer_query }}"
+  register: cloudfall_inspect_clickhouse_answer
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Try each voter's Keeper client port
+  ansible.builtin.wait_for:
+    host: "{{ item.address }}"
+    port: "{{ cloudfall_inspect_clickhouse_node.keeperPort | int }}"
+    timeout: "{{ cloudfall_inspect_clickhouse_probe_timeout | int }}"
+  loop: "{{ cloudfall_inspect_clickhouse_node.voters | default([]) }}"
+  loop_control:
+    label: "{{ item.server }}"
+  register: cloudfall_inspect_clickhouse_voters
+  failed_when: false
+  check_mode: false
+
+# Keeper opens a client's session only while it has a quorum, so one voter that
+# answers shows it; a voter whose port takes no connection is not asked
+- name: Read whether Keeper answers this replica
+  ansible.builtin.command:
+    argv: "{{ cloudfall_inspect_clickhouse_keeper_command }}"
+  loop: >-
+    {{
+      cloudfall_inspect_clickhouse_voters.results
+      | selectattr('state', 'defined')
+      | map(attribute='item') | list
+    }}
+  loop_control:
+    loop_var: cloudfall_inspect_clickhouse_voter
+    label: "{{ cloudfall_inspect_clickhouse_voter.server }}"
+  register: cloudfall_inspect_clickhouse_keeper
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: cloudfall_inspect_clickhouse_answer.rc == 0
+
+# A service of one replica that has not grown into its declared pair yet has
+# its only voter on loopback, which a member of a pair never has: no lost
+# quorum, and no pair to report on
+- name: Read the Keeper of a replica that has not grown into a pair yet
+  ansible.builtin.command:
+    argv: "{{ cloudfall_inspect_clickhouse_keeper_loopback_command }}"
+  register: cloudfall_inspect_clickhouse_loopback
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when:
+    - cloudfall_inspect_clickhouse_answer.rc == 0
+    - >-
+      cloudfall_inspect_clickhouse_keeper.results
+      | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 0)
+      | list | length == 0
+
+- name: Try each replica's replication port
+  ansible.builtin.wait_for:
+    host: "{{ item.address }}"
+    port: "{{ cloudfall_inspect_clickhouse_node.replicationPort | int }}"
+    timeout: "{{ cloudfall_inspect_clickhouse_probe_timeout | int }}"
+  loop: >-
+    {{
+      cloudfall_inspect_clickhouse_node.voters | default([])
+      | selectattr('replica') | list
+    }}
+  loop_control:
+    label: "{{ item.server }}"
+  register: cloudfall_inspect_clickhouse_replicas
+  failed_when: false
+  check_mode: false
+
+# wait_for reports the state it waited for only when the port answered
+- name: Attach what the replica sees of the ClickHouse pair
+  ansible.builtin.set_fact:
+    cloudfall_inspect_clickhouse_pair_evidence: >-
+      {{
+        cloudfall_inspect_clickhouse_pair_evidence | default([])
+        + [cloudfall_inspect_clickhouse_seen]
+      }}
+  vars:
+    cloudfall_inspect_clickhouse_available: >-
+      {{
+        cloudfall_inspect_clickhouse_answer.rc == 0
+        and cloudfall_inspect_clickhouse_node | length > 0
+      }}
+    cloudfall_inspect_clickhouse_alone: >-
+      {{
+        cloudfall_inspect_clickhouse_available
+        and cloudfall_inspect_clickhouse_loopback.rc | default(1) == 0
+      }}
+    cloudfall_inspect_clickhouse_seen: >-
+      {{
+        {
+          'service': cloudfall_inspect_clickhouse_pair.id,
+          'available': cloudfall_inspect_clickhouse_available,
+        }
+        | combine(
+          {'formed': false}
+          if cloudfall_inspect_clickhouse_alone else {}
+        )
+        | combine(
+          {
+            'quorum': cloudfall_inspect_clickhouse_keeper.results
+              | selectattr('rc', 'defined') | selectattr('rc', 'equalto', 0)
+              | list | length > 0,
+            'voters': cloudfall_inspect_clickhouse_voters.results
+              | selectattr('state', 'defined')
+              | map(attribute='item.server') | sort,
+            'replicas': cloudfall_inspect_clickhouse_replicas.results
+              | selectattr('state', 'defined')
+              | map(attribute='item.server') | sort,
+          }
+          if cloudfall_inspect_clickhouse_available
+          and not cloudfall_inspect_clickhouse_alone else {}
+        )
+      }}

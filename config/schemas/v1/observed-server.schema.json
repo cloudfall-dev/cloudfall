@@ -90,6 +90,15 @@
         "maxLength": 1024
       }
     },
+    "clickhouseServerList": {
+      "description": "Server ids of a ClickHouse pair's voters or replicas",
+      "type": "array",
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.schema.json#/$defs/resourceId"
+      }
+    },
     "blockDevice": {
       "type": "object",
       "properties": {
@@ -1205,6 +1214,39 @@
               },
               "lockedUsers": {
                 "$ref": "#/$defs/clickhouseNameList"
+              }
+            },
+            "required": [
+              "service",
+              "available"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "clickhouseCluster": {
+          "description": "What the server sees of each ClickHouse pair it is a replica of (S-022-11, S-022-12): whether Keeper answered a read, which it does with a quorum only, and the voters and replicas whose Keeper client port or replication port took a connection from it, as server ids; absent but service and available when ClickHouse did not answer on the server; formed is false, with no other reading, while the server still runs as the only replica",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "service": {
+                "$ref": "common.schema.json#/$defs/resourceId"
+              },
+              "available": {
+                "type": "boolean"
+              },
+              "formed": {
+                "type": "boolean"
+              },
+              "quorum": {
+                "type": "boolean"
+              },
+              "voters": {
+                "$ref": "#/$defs/clickhouseServerList"
+              },
+              "replicas": {
+                "$ref": "#/$defs/clickhouseServerList"
               }
             },
             "required": [

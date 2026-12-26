@@ -65,6 +65,19 @@ argument_specs:
         elements: dict
         default: []
         description: The ClickHouse services of this server, whose databases and users are read
+      cloudfall_inspect_clickhouse_pairs:
+        type: list
+        elements: dict
+        default: []
+        description: >-
+          The ClickHouse pairs this server is a replica of, whose Keeper
+          quorum, voters and replicas are read from here
+      cloudfall_inspect_clickhouse_cluster:
+        type: dict
+        default: {}
+        description: >-
+          The server's cloudfall_clickhouse_cluster host variable: by service
+          id, every voter's address and the pair's ports
       cloudfall_inspect_log_rules:
         type: list
         elements: dict

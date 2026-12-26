@@ -21,6 +21,7 @@ from cloudfall.application_receivers import (
 )
 from cloudfall.clickhouse import CLOUDFALL_USER as CLICKHOUSE_USER
 from cloudfall.clickhouse import SYSTEM_DATABASES as CLICKHOUSE_SYSTEM_DATABASES
+from cloudfall.clickhouse_cluster import is_pair as is_clickhouse_pair
 from cloudfall.dashboards import bundled_dashboards
 from cloudfall.domain import ResourceKind, Sha256Digest
 from cloudfall.elasticsearch import supported_line
@@ -296,6 +297,13 @@ def audit_inventory(
                 and server.resource_id in service.elasticsearch.nodes
             ),
             rabbitmq_nodes=rabbitmq_nodes,
+            clickhouse_pairs=tuple(
+                service
+                for service in inventory.services
+                if service.clickhouse is not None
+                and is_clickhouse_pair(service)
+                and server.resource_id in service.clickhouse.replicas
+            ),
             kibana=tuple(
                 context
                 for context in kibana
@@ -337,6 +345,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     stack_alerting: LoggingAlerting | None = None,
     elasticsearch_nodes: tuple[ServiceInventory, ...] = (),
     rabbitmq_nodes: Mapping[ResourceId, tuple[str, ...]] | None = None,
+    clickhouse_pairs: tuple[ServiceInventory, ...] = (),
     kibana: tuple[_KibanaContext, ...] = (),
 ) -> ServerAudit:
     if snapshot is None:
@@ -396,6 +405,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     checks.extend(_audit_rabbitmq_accounts(services, snapshot))
     checks.extend(_audit_clickhouse_accounts(services, snapshot))
     checks.extend(_audit_rabbitmq_cluster(services, rabbitmq_nodes, snapshot))
+    checks.extend(_audit_clickhouse_cluster(clickhouse_pairs, snapshot))
     checks.extend(_audit_alert_rules(alert_rules, snapshot))
     if receivers_digest is not None:
         checks.append(_audit_receivers_bridge(receivers_digest, snapshot))
@@ -2198,6 +2208,107 @@ def _audit_rabbitmq_cluster(
                     "running": running,
                     "missing": missing,
                     "majority": majority,
+                },
+                message="; ".join(problems) or "desired state matches",
+            )
+        )
+    return tuple(checks)
+
+
+def _audit_clickhouse_cluster(
+    pairs: tuple[ServiceInventory, ...],
+    snapshot: ObservedServerSnapshot,
+) -> tuple[AuditCheck, ...]:
+    """Report what this replica of each ClickHouse pair sees of the pair.
+
+    Keeper answers a read only with a quorum: without one, every replicated
+    table is read-only and reads still work (S-022-11). A voter whose Keeper
+    client port takes no connection from here is missing, and so is a
+    replica whose replication port takes none (S-022-12). Each replica reads
+    the pair, so the other one reports it while either is down.
+    """
+    evidence = {
+        _string(entry, "service"): entry
+        for entry in _mapping_sequence(snapshot.spec, "clickhouseCluster")
+    }
+    checks: list[AuditCheck] = []
+    for service in pairs:
+        clickhouse = service.clickhouse
+        if clickhouse is None:
+            continue
+        name = f"clickhouse.cluster[{service.resource_id.value}]"
+        voters = sorted(item.value for item in clickhouse.keeper_servers)
+        replicas = sorted(item.value for item in clickhouse.replicas)
+        desired: dict[str, object] = {
+            "quorum": True,
+            "voters": voters,
+            "replicas": replicas,
+        }
+        entry = evidence.get(service.resource_id.value)
+        if entry is None or entry.get("available") is not True:
+            checks.append(
+                AuditCheck(
+                    check=name,
+                    status=AuditStatus.UNKNOWN,
+                    desired=desired,
+                    observed=None,
+                    message=(
+                        "the pair was not read from this replica; inspect again "
+                        "once ClickHouse answers cloudfall on it"
+                    ),
+                )
+            )
+            continue
+        if entry.get("formed") is False:
+            checks.append(
+                AuditCheck(
+                    check=name,
+                    status=AuditStatus.UNKNOWN,
+                    desired=desired,
+                    observed=None,
+                    message=(
+                        "the pair is not formed yet: this server still runs as "
+                        "the only replica, with its own Keeper; converge the "
+                        "services to grow it"
+                    ),
+                )
+            )
+            continue
+        quorum = entry.get("quorum") is True
+        reached_voters = set(_strings(entry, "voters"))
+        reached_replicas = set(_strings(entry, "replicas"))
+        missing_voters = [item for item in voters if item not in reached_voters]
+        missing_replicas = [item for item in replicas if item not in reached_replicas]
+        problems: list[str] = []
+        if not quorum:
+            problems.append(
+                "Keeper has no quorum: every replicated table is read-only and "
+                "reads still work; inserts work again once a voter returns, with "
+                "no converge"
+            )
+        if missing_voters:
+            problems.append(
+                "missing Keeper voters (their client port takes no connection): "
+                + ", ".join(missing_voters)
+            )
+        if missing_replicas:
+            problems.append(
+                "missing replicas (their replication port takes no connection): "
+                + ", ".join(missing_replicas)
+                + "; a replica that returns fetches the rows it lacks with no "
+                "converge"
+            )
+        checks.append(
+            AuditCheck(
+                check=name,
+                status=AuditStatus.DRIFT if problems else AuditStatus.COMPLIANT,
+                desired=desired,
+                observed={
+                    "quorum": quorum,
+                    "voters": sorted(reached_voters & set(voters)),
+                    "replicas": sorted(reached_replicas & set(replicas)),
+                    "missingVoters": missing_voters,
+                    "missingReplicas": missing_replicas,
                 },
                 message="; ".join(problems) or "desired state matches",
             )

@@ -84,3 +84,9 @@ argument_specs:
           ('cloudfallPassword'), of each owner's salted SHA-256 hash and
           its salt ('owners'), never an owner's password, and of a pair's
           replication password ('interserverPassword')
+      cloudfall_clickhouse_report_directory:
+        type: str
+        description: >-
+          The controller directory the role reports a converge it refused
+          while Keeper has no quorum to, which the services converge answers
+          with PRECONDITION; empty reports nothing

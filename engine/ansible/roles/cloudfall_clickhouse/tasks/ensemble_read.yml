@@ -116,9 +116,67 @@
     - cloudfall_clickhouse_ensemble_read is not skipped
     - cloudfall_clickhouse_ensemble_read.rc != 0
 
-# Keeper answers its client only while it has a leader, and a voter is added
-# only to an ensemble with one (S-022, Keeper)
-- name: Refuse a running ensemble without a leader
+# Keeper answers a read only while it has a quorum, so while any voter answers
+# there is one, and it is the home that is down or cut off. When none does,
+# nothing may change until a voter returns: a restart of a replica could not
+# give Keeper a quorum, and nothing here turns a read-only table writable by
+# force (S-022-11).
+- name: Read whether another voter answers the home
+  ansible.builtin.command:
+    argv: "{{ cloudfall_clickhouse_ensemble_command }}"
+  vars:
+    cloudfall_clickhouse_ensemble_address: "{{ item.address }}"
+  delegate_to: "{{ cloudfall_clickhouse_service.server }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_node.voters
+      | rejectattr('server', 'equalto', cloudfall_clickhouse_service.server)
+      | list
+    }}
+  loop_control:
+    label: "{{ item.server }}"
+  register: cloudfall_clickhouse_ensemble_others
+  failed_when: false
+  changed_when: false
+  when:
+    - cloudfall_clickhouse_ensemble_loopback is not skipped
+    - cloudfall_clickhouse_ensemble_loopback.rc != 0
+
+- name: Decide whether Keeper has a quorum
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_no_quorum: >-
+      {{
+        cloudfall_clickhouse_ensemble_others is not skipped
+        and cloudfall_clickhouse_ensemble_others.results
+        | selectattr('rc', 'equalto', 0) | list | length == 0
+      }}
+
+- name: Report the converge refused while Keeper has no quorum
+  ansible.builtin.copy:
+    content: >-
+      {{ {'service': cloudfall_clickhouse_service.id,
+          'server': cloudfall_server_id,
+          'outcome': 'refused',
+          'code': cloudfall_clickhouse_no_quorum_code,
+          'message': cloudfall_clickhouse_no_quorum_message} | to_json }}
+    dest: >-
+      {{ cloudfall_clickhouse_report_directory }}/{{ cloudfall_clickhouse_service.id }}.json
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  when:
+    - cloudfall_clickhouse_no_quorum | bool
+    - cloudfall_clickhouse_report_directory | length > 0
+
+- name: Refuse a converge while Keeper has no quorum
+  ansible.builtin.fail:
+    msg: >-
+      PRECONDITION {{ cloudfall_clickhouse_no_quorum_code }}:
+      {{ cloudfall_clickhouse_no_quorum_message }}
+  when: cloudfall_clickhouse_no_quorum | bool
+
+# The others hold a quorum without the home, which is read for the ensemble
+- name: Refuse a home that does not answer its ensemble
   ansible.builtin.assert:
     that:
       - >-
@@ -129,8 +187,8 @@
       ClickHouse service {{ cloudfall_clickhouse_service.id }}: the home
       {{ cloudfall_clickhouse_service.server }} answers no Keeper ensemble
       ({{ cloudfall_clickhouse_ensemble_read.stderr | default('') | trim }}):
-      Keeper has no leader, or the home's server is down. A voter joins an
-      ensemble with a leader only; bring the voters back and converge again.
+      the other voters keep a quorum, so its server is down or its Keeper is
+      cut off from them. Bring the home back and converge again.
       Nothing changed
 
 # A voter keeps the id the ensemble holds it under, found by its address, so

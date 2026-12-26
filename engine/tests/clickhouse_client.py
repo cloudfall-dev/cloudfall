@@ -118,6 +118,9 @@ def execute(state, statement):
     if text == "SELECT version()":
         print(state["version"])
         return 0
+    if text == "SELECT 1":
+        print(1)
+        return 0
     answer = unhealthy(state, text)
     if answer is not None:
         sys.stdout.write(answer)
@@ -265,6 +268,62 @@ def main(argv):
 
 sys.exit(main(sys.argv[1:]))
 """
+
+
+# Keeper's own client: it answers a voter's read with a quorum only, as TLS
+# with the pair's certificate or, for a service of one replica, on loopback.
+_KEEPER_SCRIPT = r"""
+import json
+import sys
+from pathlib import Path
+
+ANSWERS = json.loads(__ANSWERS__)
+CERTIFICATE = __CERTIFICATE__
+argv = sys.argv[1:]
+with Path(__LOG__).open("a", encoding="utf-8") as log:
+    log.write(json.dumps(argv) + "\n")
+host, port = argv[argv.index("--host") + 1], argv[argv.index("--port") + 1]
+tls = CERTIFICATE if host != "127.0.0.1" or port != "9181" else []
+expected = [
+    "keeper-client", "--host", host, "--port", port, *tls,
+    "--query", "get /keeper/config",
+]
+if argv != expected:
+    sys.exit(f"the stand-in knows no call {argv}")
+answer = ANSWERS.get(f"{host}:{port}")
+if answer is None:
+    print("Coordination::Exception: All connection tries failed", file=sys.stderr)
+    sys.exit(70)
+print(answer)
+"""
+
+
+def write_keeper_client(
+    directory: Path, answers: dict[str, str], certificate: tuple[str, str, str]
+) -> tuple[Path, Path]:
+    """Write a stand-in ``clickhouse keeper-client``; return it and its log.
+
+    ``answers`` holds what ``host:port`` answers at ``/keeper/config``; any
+    other endpoint, a voter without a quorum too, answers nothing.
+    ``certificate`` is the certificate, key and CA every TLS call must name.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    log = directory / "keeper-client.log"
+    log.write_text("", encoding="utf-8")
+    options = ("--tls-cert-file", "--tls-key-file", "--tls-ca-file")
+    tls = ["--secure"]
+    for option, path in zip(options, certificate, strict=True):
+        tls += [option, path]
+    client = directory / "clickhouse"
+    client.write_text(
+        f"#!{sys.executable}\n"
+        + _KEEPER_SCRIPT.replace("__ANSWERS__", repr(json.dumps(answers)))
+        .replace("__CERTIFICATE__", repr(tls))
+        .replace("__LOG__", repr(str(log))),
+        encoding="utf-8",
+    )
+    client.chmod(0o755)
+    return client, log
 
 
 def fresh_state(version: str = "26.8.37.168") -> dict[str, object]:

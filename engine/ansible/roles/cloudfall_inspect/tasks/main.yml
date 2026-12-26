@@ -864,6 +864,24 @@
       }}
   when: cloudfall_inspect_rabbitmq_cluster is defined
 
+- name: Collect what each replica sees of its ClickHouse pair
+  ansible.builtin.include_tasks: clickhouse_cluster.yml
+  loop: "{{ cloudfall_inspect_clickhouse_pairs }}"
+  loop_control:
+    loop_var: cloudfall_inspect_clickhouse_pair
+    label: "{{ cloudfall_inspect_clickhouse_pair.id }}"
+
+- name: Attach ClickHouse pair evidence
+  ansible.builtin.set_fact:
+    cloudfall_inspect_snapshot: >-
+      {{
+        cloudfall_inspect_snapshot | combine(
+          {'spec': {'clickhouseCluster': cloudfall_inspect_clickhouse_pair_evidence}},
+          recursive=true
+        )
+      }}
+  when: cloudfall_inspect_clickhouse_pair_evidence is defined
+
 - name: Create controller observation directory
   ansible.builtin.file:
     path: "{{ cloudfall_inspect_output_directory }}"

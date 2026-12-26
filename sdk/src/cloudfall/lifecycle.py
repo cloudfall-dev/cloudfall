@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from jsonschema.exceptions import ValidationError
 
+from cloudfall.clickhouse_cluster import is_pair as is_clickhouse_pair
 from cloudfall.component_lock import component_lock
 from cloudfall.domain import (
     AbsolutePath,
@@ -1290,7 +1291,8 @@ def run_services_playbook(
     playbook. The RabbitMQ role reports the same way a converge it refused
     while its cluster has no majority (S-023), and the Kibana role one it
     refused while a node of its cluster is older than the declared version
-    (S-024-9). The outcomes are returned.
+    (S-024-9), and the ClickHouse role one it refused while the Keeper
+    ensemble of a pair has no quorum (S-022-11). The outcomes are returned.
     """
     state = validate_config(context.project_directory, context.schema_directory)
     inventory = PlatformInventory.from_state(state)
@@ -1325,14 +1327,17 @@ def run_services_playbook(
         tempfile.TemporaryDirectory(prefix="cloudfall-replication-") as reports,
     ):
         extra_vars: dict[str, object] = {**extra, **provided}
-        # A project without MariaDB, a RabbitMQ cluster or Kibana runs as it
-        # did; the RabbitMQ role reports there a converge it refused while its
-        # cluster has no majority (S-023), the Kibana role one it refused while
-        # a node of its cluster is older than the declared version (S-024-9)
+        # A project without MariaDB, a RabbitMQ cluster, Kibana or a ClickHouse
+        # pair runs as it did; the RabbitMQ role reports there a converge it
+        # refused while its cluster has no majority (S-023), the Kibana role
+        # one it refused while a node of its cluster is older than the
+        # declared version (S-024-9), and the ClickHouse role one it refused
+        # while Keeper has no quorum (S-022-11)
         if any(
             service.mariadb is not None
             or is_rabbitmq_cluster(service)
             or service.kibana is not None
+            or is_clickhouse_pair(service)
             for service in inventory.services
         ):
             extra_vars[REPORT_DIRECTORY_VARIABLE] = reports

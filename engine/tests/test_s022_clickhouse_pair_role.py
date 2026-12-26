@@ -1016,13 +1016,13 @@ def test_s022_10_only_a_home_that_never_ran_starts_an_ensemble(tmp_path: Path) -
     home.names("h1", "h2", "h3")
     refused = home.read()
     assert isinstance(refused, str)
-    assert "Keeper has no leader" in refused.replace("\n", " ")
+    assert "has no Keeper quorum" in " ".join(refused.split())
     # Nor does a home whose Keeper ran and does not answer
     home.names("h1")
     home.ran()
     refused = home.read()
     assert isinstance(refused, str)
-    assert "Keeper has no leader" in refused.replace("\n", " ")
+    assert "has no Keeper quorum" in " ".join(refused.split())
 
 
 # proves: S-022-4
