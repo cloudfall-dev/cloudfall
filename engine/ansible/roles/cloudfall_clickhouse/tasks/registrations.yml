@@ -1,0 +1,41 @@
+---
+# The home removes from Keeper the registrations of a replica that is no
+# longer declared (a lost server, named instead by a new one) and that Keeper
+# sees as inactive, so the other replica stops keeping its log (S-022-15). A
+# declared replica's registration, and one Keeper sees as active or does not
+# report, is never removed. Nothing to remove changes nothing.
+- name: Read the replica registrations of the declared databases on the home
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "{{ item.value }}"
+  loop: "{{ cloudfall_clickhouse_registration_queries | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: cloudfall_clickhouse_home_registrations
+  changed_when: false
+
+- name: Remove the registrations of replicas that are no longer declared
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "{{ item }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_home_registrations.results
+      | selectattr('item.key', 'equalto', 'databases')
+      | map(attribute='stdout_lines') | first
+      | cloudfall_clickhouse_registrations(
+          cloudfall_clickhouse_home_registrations.results
+          | selectattr('item.key', 'equalto', 'tables')
+          | map(attribute='stdout_lines') | first)
+      | cloudfall_clickhouse_undeclared_drops(
+          cloudfall_clickhouse_service.clickhouse.replicas)
+    }}
+  changed_when: true

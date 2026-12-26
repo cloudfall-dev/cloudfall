@@ -1,0 +1,108 @@
+---
+# A voter keeper.servers no longer names (a lost server, replaced by a new
+# one) leaves the Keeper ensemble once every declared voter is held: the new
+# one joined and caught up first, so the ensemble never loses its quorum and
+# never takes two changes in one step (S-022-15). Every declared voter is
+# given the configuration without it and reads it again, the leader removes
+# it, and the run moves on once the home's Keeper no longer holds it. An
+# ensemble that holds every declared voter and nothing else changes nothing.
+- name: Decide whether a voter the declaration no longer names leaves now
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_retire_plan: >-
+      {{
+        cloudfall_clickhouse_node.voters
+        | cloudfall_clickhouse_keeper_plan(
+            cloudfall_clickhouse_ensemble_now.stdout
+            | cloudfall_clickhouse_keeper_running,
+            cloudfall_server_id,
+            cloudfall_clickhouse_service.server)
+      }}
+
+- name: Remove the voter that leaves, one step of its own
+  when:
+    - cloudfall_clickhouse_retire_plan.leaving | length > 0
+    - cloudfall_clickhouse_retire_plan.complete | bool
+  block:
+    - name: Name the declared voters alone in this server's Keeper ensemble
+      ansible.builtin.set_fact:
+        cloudfall_clickhouse_ensemble_voters: >-
+          {{ cloudfall_clickhouse_retire_plan.voters | rejectattr('leaving', 'defined') | list }}
+
+    - name: Give every declared voter the configuration without the voter that leaves
+      ansible.builtin.template:
+        src: "{{ cloudfall_clickhouse_ensemble_file }}.j2"
+        dest: >-
+          {{
+            cloudfall_clickhouse_config_directory ~ '/config.d'
+            if item.replica else cloudfall_clickhouse_keeper_config_directory
+          }}/{{ cloudfall_clickhouse_ensemble_file }}
+        owner: root
+        group: clickhouse
+        mode: "0640"
+      vars:
+        cloudfall_clickhouse_ensemble_target: "{{ item }}"
+      delegate_to: "{{ item.server }}"
+      # From the plan, which this file defines: Ansible templates a loop and
+      # its delegate_to before the block's condition skips them
+      loop: "{{ cloudfall_clickhouse_retire_plan.voters | rejectattr('leaving', 'defined') | list }}"
+      loop_control:
+        label: "{{ item.server }}"
+
+    # Asked on every converge while the ensemble holds the voter that leaves,
+    # also when an earlier converge stopped after the files changed: Keeper
+    # applies a configuration only when it reads it
+    - name: Have each replica given the configuration without it read it again
+      ansible.builtin.command:
+        argv:
+          - "{{ cloudfall_clickhouse_client }}"
+          - --config-file
+          - "{{ cloudfall_clickhouse_client_config_path }}"
+          - --query
+          - SYSTEM RELOAD CONFIG
+      delegate_to: "{{ item.server }}"
+      loop: >-
+        {{
+          cloudfall_clickhouse_retire_plan.voters
+          | rejectattr('leaving', 'defined')
+          | selectattr('replica')
+          | list
+        }}
+      loop_control:
+        label: "{{ item.server }}"
+      changed_when: true
+
+    - name: Wait until the home's Keeper no longer holds the voter that leaves
+      ansible.builtin.command:
+        argv: "{{ cloudfall_clickhouse_ensemble_command }}"
+      delegate_to: "{{ cloudfall_clickhouse_service.server }}"
+      register: cloudfall_clickhouse_ensemble_left
+      changed_when: false
+      failed_when: false
+      retries: "{{ cloudfall_clickhouse_join_retries }}"
+      delay: "{{ cloudfall_clickhouse_join_delay }}"
+      until: >-
+        cloudfall_clickhouse_ensemble_left.rc == 0
+        and (cloudfall_clickhouse_ensemble_left.stdout
+             | cloudfall_clickhouse_keeper_running
+             | map(attribute='id')
+             | intersect(cloudfall_clickhouse_retire_plan.leaving)
+             | length == 0)
+
+    - name: Stop when the voter that leaves is still in the Keeper ensemble
+      ansible.builtin.assert:
+        that:
+          - cloudfall_clickhouse_ensemble_left.rc == 0
+          - >-
+            cloudfall_clickhouse_ensemble_left.stdout
+            | cloudfall_clickhouse_keeper_running
+            | map(attribute='id')
+            | intersect(cloudfall_clickhouse_retire_plan.leaving)
+            | length == 0
+        fail_msg: >-
+          The Keeper ensemble of ClickHouse service
+          {{ cloudfall_clickhouse_service.id }} still holds voter
+          {{ cloudfall_clickhouse_retire_plan.leaving | join(', ') }}, which
+          keeper.servers no longer names, after
+          {{ (cloudfall_clickhouse_join_retries | int)
+             * (cloudfall_clickhouse_join_delay | int) }} seconds; converge again
+          to resume

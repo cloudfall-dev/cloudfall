@@ -168,8 +168,8 @@
       alone. Remove it, or declare the server a replica. Nothing changed
 
 # Read before any host changes: a running ensemble without a leader, one that
-# holds a voter no longer declared, or one this server can't reach yet, stops
-# the run here. Included, not imported: one replica has no voters to loop over,
+# holds more than one voter no longer declared, or one this server can't reach
+# yet, stops the run here. Included, not imported: one replica has no voters to loop over,
 # and Ansible templates an imported task's delegate_to before it skips it
 - name: Read the running Keeper ensemble
   ansible.builtin.include_tasks: ensemble_read.yml
@@ -178,6 +178,14 @@
 - name: Converge the third voter's Keeper
   ansible.builtin.include_tasks: keeper.yml
   when: not cloudfall_clickhouse_replica | bool
+
+# A third voter named instead of a lost one is held now: the lost one leaves
+# in a step of its own (S-022-15). Included, as the ensemble read is
+- name: Remove the replaced voter from the Keeper ensemble after the third voter
+  ansible.builtin.include_tasks: ensemble_retire.yml
+  when:
+    - not cloudfall_clickhouse_replica | bool
+    - not ansible_check_mode
 
 # Everything below is a replica's: the third voter holds no ClickHouse server
 - name: Leave the role on the third voter
@@ -394,10 +402,35 @@
     - cloudfall_clickhouse_pair | bool
     - not ansible_check_mode
 
+# A replica named instead of a lost one is held now: the lost one leaves in
+# a step of its own (S-022-15). Included, not imported: one replica has no
+# voters to loop over, and no other replica to delegate to
+- name: Remove the replaced voter from the Keeper ensemble after this replica
+  ansible.builtin.include_tasks: ensemble_retire.yml
+  when:
+    - cloudfall_clickhouse_pair | bool
+    - not ansible_check_mode
+
+# Before its databases are created: a replica whose volume came back empty
+# joins again, one that holds a table and can't attach stops (S-022-16)
+- name: Let a replica that came back empty join again
+  ansible.builtin.include_tasks: replica_rejoin.yml
+  when:
+    - cloudfall_clickhouse_pair | bool
+    - not ansible_check_mode
+
 - name: Converge the databases and their owners on the service's home
   ansible.builtin.import_tasks: accounts.yml
   when:
     - cloudfall_clickhouse_home | bool
+    - not ansible_check_mode
+
+- name: Remove the registrations of replicas that are no longer declared
+  ansible.builtin.import_tasks: registrations.yml
+  when:
+    - cloudfall_clickhouse_pair | bool
+    - cloudfall_clickhouse_home | bool
+    - cloudfall_clickhouse_service.clickhouse.databases | length > 0
     - not ansible_check_mode
 
 # The second replica joins the home's databases and copies their tables

@@ -1,0 +1,129 @@
+---
+# A declared replica whose volume came back empty (same server, new volume)
+# lacks a declared database while Keeper still registers it there, so the
+# server would refuse to create the database again. When it holds no table
+# at all and Keeper sees none of its registrations as active, the other
+# replica removes them, and the replica joins as a new one, fetching every
+# row (S-022-16). A replica that holds any table is never emptied and never
+# registered again: the converge stops with nothing dropped. A replica that
+# holds every declared database reads nothing more and changes nothing.
+- name: Read the databases this replica holds
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "{{ cloudfall_clickhouse_state_queries.databases }}"
+  register: cloudfall_clickhouse_rejoin_databases
+  changed_when: false
+
+- name: Decide the declared databases this replica lacks
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_rejoin_missing: >-
+      {{
+        cloudfall_clickhouse_service.clickhouse.databases
+        | map(attribute='name')
+        | difference(
+            cloudfall_clickhouse_rejoin_databases.stdout_lines
+            | map('from_json') | map(attribute='name'))
+      }}
+    cloudfall_clickhouse_other_replica: >-
+      {{
+        cloudfall_clickhouse_service.clickhouse.replicas
+        | reject('equalto', cloudfall_server_id) | first
+      }}
+
+- name: Let a replica that came back empty join again
+  when: cloudfall_clickhouse_rejoin_missing | length > 0
+  block:
+    - name: Read every table this replica holds
+      ansible.builtin.command:
+        argv:
+          - "{{ cloudfall_clickhouse_client }}"
+          - --config-file
+          - "{{ cloudfall_clickhouse_client_config_path }}"
+          - --query
+          - "{{ cloudfall_clickhouse_tables_query }}"
+      register: cloudfall_clickhouse_rejoin_tables
+      changed_when: false
+
+    # A first converge of the pair finds no server there yet, and no
+    # registration to remove: the database is created as on any new replica
+    - name: Read the replica registrations of the declared databases on the other replica
+      ansible.builtin.command:
+        argv:
+          - "{{ cloudfall_clickhouse_client }}"
+          - --config-file
+          - "{{ cloudfall_clickhouse_client_config_path }}"
+          - --query
+          - "{{ item.value }}"
+      delegate_to: "{{ cloudfall_clickhouse_other_replica }}"
+      loop: "{{ cloudfall_clickhouse_registration_queries | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: cloudfall_clickhouse_rejoin_registrations
+      ignore_unreachable: true
+      failed_when: false
+      changed_when: false
+
+    - name: Plan the return of this replica
+      ansible.builtin.set_fact:
+        cloudfall_clickhouse_rejoin_plan: >-
+          {{
+            (
+              []
+              if cloudfall_clickhouse_rejoin_registrations.results
+                 | rejectattr('rc', 'defined') | list
+                 or cloudfall_clickhouse_rejoin_registrations.results
+                 | rejectattr('rc', 'equalto', 0) | list
+              else cloudfall_clickhouse_rejoin_registrations.results[0].stdout_lines
+              | cloudfall_clickhouse_registrations(
+                  cloudfall_clickhouse_rejoin_registrations.results[1].stdout_lines)
+            )
+            | cloudfall_clickhouse_rejoin_plan({
+                'server': cloudfall_server_id,
+                'databases': cloudfall_clickhouse_service.clickhouse.databases
+                  | map(attribute='name') | list,
+                'databaseLines': cloudfall_clickhouse_rejoin_databases.stdout_lines,
+                'tableLines': cloudfall_clickhouse_rejoin_tables.stdout_lines,
+              })
+          }}
+
+    - name: Report the replica that can't attach
+      ansible.builtin.copy:
+        content: >-
+          {{ {'service': cloudfall_clickhouse_service.id,
+              'server': cloudfall_server_id,
+              'outcome': 'refused',
+              'code': cloudfall_clickhouse_not_attachable_code,
+              'message': cloudfall_clickhouse_rejoin_plan.refused | join('; ')}
+             | to_json }}
+        dest: >-
+          {{ cloudfall_clickhouse_report_directory }}/{{ cloudfall_clickhouse_service.id }}.json
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+      when:
+        - cloudfall_clickhouse_rejoin_plan.refused | length > 0
+        - cloudfall_clickhouse_report_directory | length > 0
+
+    - name: Refuse a replica that holds a table and can't attach
+      ansible.builtin.fail:
+        msg: >-
+          PRECONDITION {{ cloudfall_clickhouse_not_attachable_code }}:
+          ClickHouse service {{ cloudfall_clickhouse_service.id }}:
+          {{ cloudfall_clickhouse_rejoin_plan.refused | join('; ') }}
+      when: cloudfall_clickhouse_rejoin_plan.refused | length > 0
+
+    - name: Remove the registrations of this replica's lost volume on the other replica
+      ansible.builtin.command:
+        argv:
+          - "{{ cloudfall_clickhouse_client }}"
+          - --config-file
+          - "{{ cloudfall_clickhouse_client_config_path }}"
+          - --query
+          - "{{ item }}"
+      delegate_to: "{{ cloudfall_clickhouse_other_replica }}"
+      loop: "{{ cloudfall_clickhouse_rejoin_plan.drop }}"
+      changed_when: true
