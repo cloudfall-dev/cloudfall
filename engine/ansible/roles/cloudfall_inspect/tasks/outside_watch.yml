@@ -1,0 +1,96 @@
+---
+# The outside watch on a logging backend whose stack declares one (S-032):
+# whether Alertmanager lists the cloudfall_watchdog alert active and not
+# silenced, and whether the file Alertmanager reads the URL from exists. The
+# URL is a secret: only the file's existence is read, never its content.
+- name: Read the active watchdog alerts from Alertmanager
+  ansible.builtin.uri:
+    url: >-
+      http://{{
+        cloudfall_inspect_logging_backend.alerting.alertmanager.listenAddress
+      }}:{{
+        cloudfall_inspect_logging_backend.alerting.alertmanager.port
+      }}/api/v2/alerts?active=true&silenced=false&inhibited=false&unprocessed=false&{{
+        cloudfall_inspect_watchdog_filter
+      }}
+    return_content: true
+    follow_redirects: none
+    use_proxy: false
+  vars:
+    cloudfall_inspect_watchdog_filter: >-
+      filter=alertname%3D%22cloudfall_watchdog%22&filter=cloudfall_rule%3D%22watchdog%22
+  register: cloudfall_inspect_watchdog_active
+  # No answer is evidence too: audit reports it as not read
+  failed_when: false
+
+- name: Read the silenced watchdog alerts from Alertmanager
+  ansible.builtin.uri:
+    url: >-
+      http://{{
+        cloudfall_inspect_logging_backend.alerting.alertmanager.listenAddress
+      }}:{{
+        cloudfall_inspect_logging_backend.alerting.alertmanager.port
+      }}/api/v2/alerts?active=false&silenced=true&inhibited=false&unprocessed=false&{{
+        cloudfall_inspect_watchdog_filter
+      }}
+    return_content: true
+    follow_redirects: none
+    use_proxy: false
+  vars:
+    cloudfall_inspect_watchdog_filter: >-
+      filter=alertname%3D%22cloudfall_watchdog%22&filter=cloudfall_rule%3D%22watchdog%22
+  register: cloudfall_inspect_watchdog_silenced
+  failed_when: false
+
+- name: Check the outside watch's URL file exists
+  ansible.builtin.stat:
+    path: /etc/cloudfall/logging/outside-watch-url
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: cloudfall_inspect_outside_watch_url_file
+
+# Only a list answer counts as read, so something else on the port is
+# recorded as Alertmanager not read, not as evidence.
+- name: Attach outside watch evidence
+  ansible.builtin.set_fact:
+    cloudfall_inspect_snapshot: >-
+      {{
+        cloudfall_inspect_snapshot | combine(
+          {
+            'spec': {
+              'alerting': {
+                'outsideWatch': {
+                  'alertmanagerAvailable': cloudfall_inspect_alertmanager_answered,
+                  'watchdog': (
+                    none if not cloudfall_inspect_alertmanager_answered
+                    else 'active' if cloudfall_inspect_watchdog_active.json | length > 0
+                    else 'silenced'
+                      if cloudfall_inspect_watchdog_silenced.json | length > 0
+                    else 'absent'
+                  ),
+                  'urlFileExists': (
+                    cloudfall_inspect_outside_watch_url_file.stat.exists
+                    | default(false)
+                  ),
+                }
+              }
+            }
+          },
+          recursive=true
+        )
+      }}
+  vars:
+    cloudfall_inspect_alertmanager_answered: >-
+      {{
+        cloudfall_inspect_watchdog_active.status | default(0) == 200
+        and cloudfall_inspect_watchdog_active.json is defined
+        and cloudfall_inspect_watchdog_active.json is sequence
+        and cloudfall_inspect_watchdog_active.json is not string
+        and cloudfall_inspect_watchdog_active.json is not mapping
+        and cloudfall_inspect_watchdog_silenced.status | default(0) == 200
+        and cloudfall_inspect_watchdog_silenced.json is defined
+        and cloudfall_inspect_watchdog_silenced.json is sequence
+        and cloudfall_inspect_watchdog_silenced.json is not string
+        and cloudfall_inspect_watchdog_silenced.json is not mapping
+      }}

@@ -15,6 +15,13 @@ name: CI
 
 permissions: {}
 
+# A new push to a pull request cancels that pull request's older run (#804). Every
+# other run has a group of its own, so nothing cancels it, running or queued: a push
+# to main, and a release or publish run, whose `github` context is its caller's
+concurrency:
+  group: ci-${{ !inputs.ref && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !inputs.ref }}
+
 jobs:
   # The test suite, split into shards per supported Python, each shard run in
   # parallel across the runner's cores (pytest-split, pytest-xdist)
@@ -34,7 +41,7 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python }}
 
@@ -123,7 +130,7 @@ jobs:
           ref: ${{ inputs.ref }}
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python }}
 
@@ -211,11 +218,12 @@ jobs:
   # `checks` that the release and publish runs, and the gates, already read.
   # Each passes only when every test shard and static job, of both Pythons,
   # passed; it runs even when one failed or was skipped, so a required check
-  # never reads as skipped
+  # never reads as skipped. Only a cancelled run leaves it out: always() would
+  # hold that run, and the newer one behind it, until two more runners were free
   checks:
     name: ${{ matrix.python == '3.14' && 'checks' || format('checks (Python {0})', matrix.python) }}
     needs: [tests, static]
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions: {}
     strategy:

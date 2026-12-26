@@ -5,7 +5,8 @@ A secret requirement names a key in a sops-encrypted dotenv file under
 so whether a key is stored is read from the file without decrypting it, and
 ``requirements show`` needs no key. Writing decrypts the file when it exists,
 adds one key, and encrypts the whole file again through sops and the
-project's ``.sops.yaml``. A stored key is never overwritten.
+project's ``.sops.yaml``. A stored key is never overwritten, unless a
+person asks to replace it (``secrets input --replace``).
 
 Values live in memory only while they are written; what leaves this module
 is the reference and the value's SHA-256.
@@ -40,12 +41,18 @@ from cloudfall.secrets import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from cloudfall.domain import ResourceKind
     from cloudfall.inventory import SecretValueReference
+    from cloudfall.requirements import OwnerSelector
 
 ERROR_ENCRYPT_FAILED = "secrets_encrypt_failed"
 ERROR_KEY_EXISTS = "secrets_key_exists"
+ERROR_KEY_MISSING = "secrets_key_missing"
 ERROR_VALUE_INVALID = "secrets_value_invalid"
 ERROR_STORE_INVALID = "secrets_store_invalid"
+ERROR_REQUIREMENT_UNKNOWN = "secrets_requirement_unknown"
+ERROR_NOT_INPUT = "secrets_not_input"
+ERROR_OWNER_AMBIGUOUS = "secrets_owner_ambiguous"
 GENERATED_BYTES = 32
 """Random bytes in a generated value, written URL-safe base64 (43 characters)."""
 _SOPS_METADATA_PREFIX = "sops_"
@@ -119,6 +126,32 @@ class SecretStore:
             reference, hashlib.sha256(value.encode("utf-8")).hexdigest()
         )
 
+    def replace(self, reference: SecretValueReference, value: str) -> StoredSecret:
+        """Overwrite one stored key in place; refuse a key not stored yet (#706).
+
+        The other keys of its file are kept as they were, and the file is
+        replaced atomically, as ``write`` does.
+        """
+        _check_value(reference, value)
+        source = self.source_path(reference)
+        pairs: tuple[tuple[str, str], ...] = ()
+        if source.is_file():
+            pairs = parse_dotenv(self.decrypt(source), source)
+        if not any(name == reference.key.value for name, _ in pairs):
+            message = (
+                f"secret key {reference.key.value} is not stored in {source}, so "
+                "there is nothing to replace; store it without --replace"
+            )
+            raise SecretsError(ERROR_KEY_MISSING, message)
+        plaintext = "".join(
+            f"{name}={value if name == reference.key.value else item}\n"
+            for name, item in pairs
+        )
+        _replace(source, self.encrypt(source, plaintext))
+        return StoredSecret(
+            reference, hashlib.sha256(value.encode("utf-8")).hexdigest()
+        )
+
     def value(self, reference: SecretValueReference) -> str:
         """Decrypt and return one stored value; it stays in the caller's memory."""
         provider = SopsSecretProvider(self.secrets_directory, decrypt=self.decrypt)
@@ -149,6 +182,46 @@ def secret_requirements(
                 spec,
             )
     return tuple(seen.values())
+
+
+def input_requirement(
+    servers: Iterable[ServerRequirements], name: str, owner: OwnerSelector
+) -> SecretRequirement:
+    """Return the input secret ``name`` of ``owner``, the one ``secrets input`` stores.
+
+    A bare id that owners of more than one kind share is refused with the
+    kinds to choose from (#709); so is a secret that is unknown or generated.
+    """
+    found: dict[ResourceKind, SecretRequirement] = {}
+    for server in servers:
+        for requirement in server.requirements:
+            secret = requirement.spec
+            if (
+                isinstance(secret, SecretRequirement)
+                and secret.name.value == name
+                and owner.matches(requirement.owner)
+            ):
+                found.setdefault(requirement.owner.kind, secret)
+    if not found:
+        message = f"no secret requirement {name} of {owner} is declared"
+        raise SecretsError(ERROR_REQUIREMENT_UNKNOWN, message)
+    if len(found) > 1:
+        choices = ", ".join(
+            f"{kind.value}/{owner.resource_id.value}" for kind in sorted(found)
+        )
+        message = (
+            f"{name} is required of more than one resource with id "
+            f"{owner.resource_id.value}; pass --owner as one of {choices}"
+        )
+        raise SecretsError(ERROR_OWNER_AMBIGUOUS, message)
+    secret = next(iter(found.values()))
+    if secret.source is not SecretSource.INPUT:
+        message = (
+            f"{name} of {owner} is generated, not typed: run "
+            "`cloudfall secrets generate`"
+        )
+        raise SecretsError(ERROR_NOT_INPUT, message)
+    return secret
 
 
 def requirement_states(

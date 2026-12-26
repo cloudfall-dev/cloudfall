@@ -78,6 +78,7 @@ from cloudfall.ansible_api import (
     read_inventory,
 )
 from cloudfall.ansible_reader import FleetRead, read_fleet
+from cloudfall.ansible_start import ansible_starts
 from cloudfall.commands import (
     CLI_COMMANDS,
     KEY_PROPERTIES,
@@ -203,6 +204,7 @@ app: App = App(
     # interface changes here, beside the manifest snapshot it diffs against.
     schema_changelog=Path(__file__).with_name("schema-changelog.json"),
     dependencies=[ANSIBLE_PLAYBOOK],
+    checks=[ansible_starts],
     mcp=McpServe(
         args=McpServeArgs,
         setup=_serve_setup,
@@ -2174,6 +2176,8 @@ from cloudfall.app_logging import (  # noqa: E402
     LoggingDeployPayload,
     LoggingOpenArgs,
     LoggingOpenPayload,
+    LoggingOperatorCertificateArgs,
+    LoggingOperatorCertificatePayload,
     _logging_open_failed,
     _receiver_test_refused,
     _token_missing,
@@ -2185,6 +2189,7 @@ from cloudfall.app_logging import (  # noqa: E402
     logging_deploy_command,
     logging_group,
     logging_open_command,
+    logging_operator_certificate_command,
     run_baseline,
 )
 from cloudfall.app_mcp import (  # noqa: E402
@@ -2335,6 +2340,8 @@ __all__ = [
     "LoggingDeployPayload",
     "LoggingOpenArgs",
     "LoggingOpenPayload",
+    "LoggingOperatorCertificateArgs",
+    "LoggingOperatorCertificatePayload",
     "MarkDecisionInterruptedArgs",
     "MarkProposalInterruptedArgs",
     "Migration",
@@ -2474,6 +2481,7 @@ __all__ = [
     "logging_deploy_command",
     "logging_group",
     "logging_open_command",
+    "logging_operator_certificate_command",
     "migrate",
     "observe",
     "operations",

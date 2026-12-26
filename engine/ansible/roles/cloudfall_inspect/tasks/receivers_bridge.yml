@@ -42,7 +42,12 @@
                     cloudfall_inspect_receivers_status.json.receivers
                     if cloudfall_inspect_receivers_answered else []
                   ),
-                }
+                } | combine(
+                  {'heartbeats': cloudfall_inspect_receivers_heartbeats}
+                  if cloudfall_inspect_logging_backend.alerting.heartbeats
+                     is defined
+                  else {}
+                )
               }
             }
           },
@@ -50,6 +55,23 @@
         )
       }}
   vars:
+    # S-032: the heartbeats the status lists, for a stack that declares
+    # some: none listed when the status has no such member, null when the
+    # status was not read or its member is no list
+    cloudfall_inspect_receivers_heartbeats: >-
+      {{
+        (
+          cloudfall_inspect_receivers_status.json.heartbeats | default([])
+        ) if (
+          cloudfall_inspect_receivers_answered
+          and cloudfall_inspect_receivers_status.json.heartbeats | default([])
+              is sequence
+          and cloudfall_inspect_receivers_status.json.heartbeats | default([])
+              is not string
+          and cloudfall_inspect_receivers_status.json.heartbeats | default([])
+              is not mapping
+        ) else none
+      }}
     cloudfall_inspect_receivers_answered: >-
       {{
         cloudfall_inspect_receivers_status.status | default(0) == 200

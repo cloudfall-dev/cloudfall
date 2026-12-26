@@ -37,12 +37,13 @@ from cloudfall.application_receivers import (
     FINE_GRAINED_TOKEN_PREFIX,
     receiver_credentials,
 )
-from cloudfall.domain import OutsideWatchUrl, ResourceKind
+from cloudfall.domain import OutsideWatchUrl, ResourceKind, Sha256Digest
 from cloudfall.pki import CertificateState
 from cloudfall.requirements import (
     OUTSIDE_WATCH_URL_NAME,
     CertificateRequirement,
     CertificateUsage,
+    RequirementName,
     RequirementOwner,
     RequirementState,
     SecretRequirement,
@@ -105,14 +106,37 @@ class LoggingDeployError(RuntimeError):
         self.message = message
 
 
+@dataclass(frozen=True, slots=True)
+class MissingInput:
+    """One input only a person can supply, and the command that supplies it."""
+
+    entry: dict[str, object]
+    """The input as the plan's ``missing`` lists it; ``entry["name"]`` names it."""
+    secret: RequirementName
+    owner: ResourceId
+
+    @property
+    def name(self) -> str:
+        """Return the name the plan and the refusal give it."""
+        return str(self.entry["name"])
+
+    @property
+    def command(self) -> str:
+        """Return the ``secrets input`` call a person runs to supply it (S-011-3)."""
+        return (
+            f"cloudfall secrets input {self.secret.value} --owner {self.owner.value}"
+        )
+
+
 class InputMissingError(RuntimeError):
     """Secrets only a person can supply are missing; nothing ran."""
 
-    def __init__(self, missing: tuple[dict[str, object], ...]) -> None:
+    def __init__(self, inputs: tuple[MissingInput, ...]) -> None:
         """Name each missing secret."""
-        names = ", ".join(str(item["name"]) for item in missing)
+        names = ", ".join(item.name for item in inputs)
         super().__init__(f"secrets only a person can supply are missing: {names}")
-        self.missing = missing
+        self.inputs = inputs
+        self.missing = tuple(item.entry for item in inputs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,16 +154,22 @@ class StagedFile:
     channel token, whose store is the source of truth."""
     group: str | None = None
     """The group that reads it, when not the role's default (``root``)."""
+    credential: bool = False
+    """A credential alone (a receiver's token or signing key): the deploy's
+    answer leaves its digest out, which would let a short one be found (#709)."""
 
 
 @dataclass(frozen=True, slots=True)
 class DeliveredFile:
-    """One file staged for a server: where it lands and its hash, never the content."""
+    """One file staged for a server: where it lands and its hash, never the content.
+
+    A credential file has no ``sha256``: the digest of a short key finds it.
+    """
 
     server: ResourceId
     name: str
     path: str
-    sha256: str
+    sha256: Sha256Digest | None
     replaces: bool
 
     def as_dict(self) -> dict[str, object]:
@@ -148,7 +178,7 @@ class DeliveredFile:
             "server": self.server.value,
             "name": self.name,
             "path": self.path,
-            "sha256": self.sha256,
+            **({} if self.sha256 is None else {"sha256": self.sha256.value}),
             "replaces": self.replaces,
         }
 
@@ -255,22 +285,31 @@ def preview_logging_deploy(
             {"channel": channel.value, "tokenStored": store.holds(spec.reference)}
             for channel, spec in receivers
         ],
-        "missing": missing_inputs(answered, receivers, store)
-        + missing_receiver_secrets(inventory, store),
+        "missing": [
+            item.entry
+            for item in missing_inputs(stack, answered, receivers, store)
+            + missing_receiver_secrets(inventory, store)
+        ],
         "wouldRun": effect,
     }
 
 
 def missing_inputs(
+    stack: LoggingStackInventory,
     answered: list[dict[str, object]],
     receivers: list[tuple[ResourceId, SecretRequirement]],
     store: SecretStore,
-) -> list[dict[str, object]]:
+) -> list[MissingInput]:
     """Name every input only a person can supply: stack secrets, then channel tokens.
 
     The plan's ``missing`` and the deploy's refusal are this one list (#289).
+    ``answered`` holds the stack's own requirements, so the stack owns each
+    of its secrets.
     """
-    return needs_input(answered) + missing_channel_tokens(receivers, store)
+    return [
+        MissingInput(item, RequirementName(str(item["name"])), stack.resource_id)
+        for item in needs_input(answered)
+    ] + missing_channel_tokens(receivers, store)
 
 
 def prepare_secrets(
@@ -288,7 +327,7 @@ def prepare_secrets(
     stack = declared_stack(inventory)
     servers = stack_requirements(inventory, stack)
     missing = missing_inputs(
-        requirement_states(servers, store), channel_receivers(inventory), store
+        stack, requirement_states(servers, store), channel_receivers(inventory), store
     ) + missing_receiver_secrets(inventory, store)
     if missing:
         raise InputMissingError(tuple(missing))
@@ -417,13 +456,15 @@ def channel_receivers(
 
 def missing_channel_tokens(
     receivers: list[tuple[ResourceId, SecretRequirement]], store: SecretStore
-) -> list[dict[str, object]]:
+) -> list[MissingInput]:
     """Name each receiver channel token not in the store, as the deploy refuses it.
 
     The plan's ``missing`` and the refusal's share these names (#282).
     """
     return [
-        {"name": f"telegram-bot-token of {channel.value}"}
+        MissingInput(
+            {"name": f"telegram-bot-token of {channel.value}"}, spec.name, channel
+        )
         for channel, spec in receivers
         if not store.holds(spec.reference)
     ]
@@ -458,7 +499,7 @@ def channel_token_files(
 
 def missing_receiver_secrets(
     inventory: PlatformInventory, store: SecretStore
-) -> list[dict[str, object]]:
+) -> list[MissingInput]:
     """Name each secret of an application's receiver that is not in the store.
 
     Named ``<secret> of <application>``, the two words of
@@ -466,7 +507,11 @@ def missing_receiver_secrets(
     """
     stack = declared_stack(inventory)
     return [
-        {"name": f"{credential.secret.value} of {credential.application.value}"}
+        MissingInput(
+            {"name": f"{credential.secret.value} of {credential.application.value}"},
+            RequirementName(credential.secret.value),
+            credential.application,
+        )
         for credential in receiver_credentials(inventory, stack)
         if not store.holds(credential.reference(stack.environment))
     ]
@@ -517,6 +562,7 @@ def receiver_credential_files(
             "0640",
             force=True,
             group=BRIDGE_GROUP,
+            credential=True,
         )
         for credential in receiver_credentials(inventory, stack)
     ]
@@ -649,7 +695,11 @@ def staged_files(
                     item.server,
                     item.name,
                     item.path,
-                    hashlib.sha256(item.content.encode("utf-8")).hexdigest(),
+                    None
+                    if item.credential
+                    else Sha256Digest(
+                        hashlib.sha256(item.content.encode("utf-8")).hexdigest()
+                    ),
                     item.force,
                 )
             )

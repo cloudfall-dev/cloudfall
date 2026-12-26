@@ -10,19 +10,27 @@ import sys
 from pathlib import Path
 
 import pytest
-from cloudfall.domain import AbsolutePath, ResourceId, SecretKeyName
+from cloudfall.domain import AbsolutePath, ResourceId, ResourceKind, SecretKeyName
 from cloudfall.inventory import SecretValueReference
 from cloudfall.requirements import (
+    OwnerSelector,
+    Requirement,
     RequirementName,
+    RequirementOwner,
     RequirementState,
     SecretRequirement,
     SecretSource,
+    ServerRequirements,
 )
 from cloudfall.secret_store import (
     ERROR_KEY_EXISTS,
+    ERROR_KEY_MISSING,
+    ERROR_NOT_INPUT,
+    ERROR_OWNER_AMBIGUOUS,
     ERROR_VALUE_INVALID,
     GENERATED_BYTES,
     SecretStore,
+    input_requirement,
 )
 from cloudfall.secrets import SecretsError, parse_dotenv
 from examples_project import copy_examples
@@ -140,6 +148,44 @@ def test_a_stored_key_is_never_overwritten(tmp_path: Path) -> None:
 
     assert error.value.code == ERROR_KEY_EXISTS
     assert "another-value" not in error.value.message
+    assert store.source_path(REFERENCE).read_bytes() == before
+
+
+def test_replacing_overwrites_one_key_and_keeps_the_others(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    other = SecretValueReference(
+        REFERENCE.environment, REFERENCE.path, SecretKeyName("SMTP_PASSWORD")
+    )
+    store.write(other, "first")
+    store.write(REFERENCE, "synthetic-value")
+
+    stored = store.replace(REFERENCE, "rotated-value")
+
+    assert _stored(store) == {
+        "SMTP_PASSWORD": "first",
+        "GRAFANA_ADMIN_PASSWORD": "rotated-value",
+    }
+    assert stored.sha256 == hashlib.sha256(b"rotated-value").hexdigest()
+    assert list(store.source_path(REFERENCE).parent.iterdir()) == [
+        store.source_path(REFERENCE)
+    ]
+
+
+def test_replacing_a_key_not_stored_is_refused(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    other = SecretValueReference(
+        REFERENCE.environment, REFERENCE.path, SecretKeyName("SMTP_PASSWORD")
+    )
+
+    with pytest.raises(SecretsError) as missing:
+        store.replace(REFERENCE, "rotated-value")
+    store.write(other, "first")
+    before = store.source_path(REFERENCE).read_bytes()
+    with pytest.raises(SecretsError) as beside:
+        store.replace(REFERENCE, "rotated-value")
+
+    assert missing.value.code == beside.value.code == ERROR_KEY_MISSING
+    assert "rotated-value" not in missing.value.message + beside.value.message
     assert store.source_path(REFERENCE).read_bytes() == before
 
 
@@ -308,3 +354,171 @@ def test_input_names_one_declared_input_secret(
     error = envelope["error"]
     assert isinstance(error, dict)
     assert (exit_code, error["context"]["code"]) == (code, error_code)
+
+
+@pytest.mark.parametrize(
+    ("owner", "code", "error_code"),
+    [
+        ("LoggingStack/operations", 0, None),
+        ("Application/operations", 5, "secrets_requirement_unknown"),
+        ("Nothing/operations", 2, None),
+    ],
+)
+def test_input_takes_the_owner_kind_before_its_id(
+    tmp_path: Path, owner: str, code: int, error_code: str | None
+) -> None:
+    project, environment = _project(tmp_path)
+
+    exit_code, envelope = _cloudfall(
+        project,
+        environment,
+        "secrets",
+        "input",
+        "smtp-password-operations-email",
+        "--owner",
+        owner,
+        "--value-from-env",
+        "CLOUDFALL_TEST_SMTP",
+    )
+
+    assert exit_code == code
+    if error_code is not None:
+        error = envelope["error"]
+        assert isinstance(error, dict)
+        assert error["context"]["code"] == error_code
+
+
+def _requirement(kind: ResourceKind, source: SecretSource) -> Requirement:
+    return Requirement(
+        RequirementOwner(kind, ResourceId("crm")),
+        SecretRequirement(
+            RequirementName("signing-key"),
+            source,
+            AbsolutePath(f"/etc/cloudfall/{kind.directory}/crm/signing-key"),
+            SecretValueReference(
+                environment=ResourceId("production"),
+                path=AbsolutePath(f"/{kind.directory}/crm"),
+                key=SecretKeyName("SIGNING_KEY"),
+            ),
+        ),
+    )
+
+
+SHARED_ID = (
+    ServerRequirements(
+        ResourceId("h1"),
+        (
+            _requirement(ResourceKind.APPLICATION, SecretSource.INPUT),
+            _requirement(ResourceKind.SERVICE, SecretSource.GENERATE),
+        ),
+    ),
+)
+
+
+def test_a_bare_id_two_kinds_share_is_refused_naming_both() -> None:
+    with pytest.raises(SecretsError) as error:
+        input_requirement(
+            SHARED_ID, "signing-key", OwnerSelector.from_boundary("crm")
+        )
+
+    assert error.value.code == ERROR_OWNER_AMBIGUOUS
+    assert "Application/crm" in error.value.message
+    assert "Service/crm" in error.value.message
+
+
+def test_a_kind_and_id_pick_the_one_owner() -> None:
+    found = input_requirement(
+        SHARED_ID, "signing-key", OwnerSelector.from_boundary("Application/crm")
+    )
+
+    assert found.path.value == "/etc/cloudfall/applications/crm/signing-key"
+    with pytest.raises(SecretsError) as error:
+        input_requirement(
+            SHARED_ID, "signing-key", OwnerSelector.from_boundary("Service/crm")
+        )
+    assert error.value.code == ERROR_NOT_INPUT
+
+
+def test_a_bare_id_one_kind_holds_works_as_before() -> None:
+    one = (ServerRequirements(ResourceId("h1"), SHARED_ID[0].requirements[:1]),)
+
+    found = input_requirement(one, "signing-key", OwnerSelector.from_boundary("crm"))
+
+    assert found.source is SecretSource.INPUT
+
+
+@pytest.mark.parametrize("value", ["Nothing/crm", "Application/", "Application/crm/x"])
+def test_an_owner_of_an_unknown_kind_or_shape_is_refused(value: str) -> None:
+    with pytest.raises(ValueError, match=r"."):
+        OwnerSelector.from_boundary(value)
+
+
+ROTATED = "synthetic-rotated-value"
+
+
+def _input(
+    project: Path, environment: dict[str, str], variable: str, *flags: str
+) -> tuple[int, dict[str, object]]:
+    code, envelope = _cloudfall(
+        project,
+        environment,
+        "secrets",
+        "input",
+        "smtp-password-operations-email",
+        "--owner",
+        "operations",
+        "--value-from-env",
+        variable,
+        *flags,
+    )
+    assert ROTATED not in json.dumps(envelope)
+    return code, envelope
+
+
+def _stored_smtp(project: Path) -> str:
+    return (
+        project / "secrets" / "production" / "logging-stacks" / "operations.env"
+    ).read_text(encoding="utf-8")
+
+
+def test_input_replaces_a_stored_value_only_when_asked(tmp_path: Path) -> None:
+    project, environment = _project(tmp_path)
+    environment["CLOUDFALL_TEST_ROTATED"] = ROTATED
+    assert _input(project, environment, "CLOUDFALL_TEST_SMTP")[0] == 0
+
+    code, refused = _input(project, environment, "CLOUDFALL_TEST_ROTATED")
+    error = refused["error"]
+    assert isinstance(error, dict)
+    assert (code, error["code"], error["context"]["code"]) == (
+        6,
+        "CONFLICT",
+        "secrets_key_exists",
+    )
+    assert "--replace" in error["message"]
+    assert "SMTP_PASSWORD_OPERATIONS_EMAIL=synthetic-smtp-value\n" in _stored_smtp(
+        project
+    )
+
+    code, replaced = _input(
+        project, environment, "CLOUDFALL_TEST_ROTATED", "--replace"
+    )
+    assert code == 0
+    data = _data(replaced)
+    assert data["replaced"] is True
+    written = data["written"]
+    assert isinstance(written, list)
+    assert written[0]["sha256"] == hashlib.sha256(ROTATED.encode()).hexdigest()
+    stored = _stored_smtp(project)
+    assert f"SMTP_PASSWORD_OPERATIONS_EMAIL={ROTATED}\n" in stored
+    assert "synthetic-smtp-value" not in stored
+
+
+def test_input_refuses_to_replace_a_value_never_stored(tmp_path: Path) -> None:
+    project, environment = _project(tmp_path)
+
+    code, envelope = _input(project, environment, "CLOUDFALL_TEST_SMTP", "--replace")
+
+    error = envelope["error"]
+    assert isinstance(error, dict)
+    assert (code, error["context"]["code"]) == (4, "secrets_key_missing")
+    assert not (project / "secrets" / "production").exists()

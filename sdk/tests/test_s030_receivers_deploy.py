@@ -312,16 +312,32 @@ def test_s030_3_the_deploy_stages_each_secret_for_the_bridge(tmp_path: Path) -> 
         )
         assert item["staged_mode"] == "0o600"
         assert not Path(item["source"]).exists()
-    # The answer names each by where it lands and its hash
+    # The answer names each credential by where it lands, never by a digest
+    # that would let a short key be found (#709); other files keep theirs
     delivered = {item["path"]: item for item in answer["delivered"]}
     assert delivered[TOKEN_FILE] == {
         "server": "h1",
         "name": "application-receiver-crm.github-issues-token",
         "path": TOKEN_FILE,
-        "sha256": hashlib.sha256(TOKEN.encode("utf-8")).hexdigest(),
         "replaces": True,
     }
-    assert delivered[KEY_FILE]["name"] == "application-receiver-crm.wake-signing-key"
+    assert delivered[KEY_FILE] == {
+        "server": "h1",
+        "name": "application-receiver-crm.wake-signing-key",
+        "path": KEY_FILE,
+        "replaces": True,
+    }
+    others = [
+        item
+        for path, item in delivered.items()
+        if path not in {TOKEN_FILE, KEY_FILE}
+    ]
+    assert others
+    assert all(len(str(item["sha256"])) == 64 for item in others)
+    for value in (TOKEN, SIGNING_KEY):
+        assert hashlib.sha256(value.encode("utf-8")).hexdigest() not in json.dumps(
+            answer
+        )
 
 
 def test_s030_3_a_bridge_no_application_uses_asks_for_no_secret(tmp_path: Path) -> None:

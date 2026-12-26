@@ -100,6 +100,12 @@ key and a signing request; the CA signs only the request's public key, for
 the names and usage the stack implies, for 90 days, and a deploy renews a
 certificate within 30 days of its expiry.
 
+The management host that runs the operator is no collector, so a deploy gives
+it no certificate: `cloudfall logging operator-certificate` issues its key and
+a client certificate from the same CA and writes them outside the project,
+under `~/.config/cloudfall/` beside the age key (see the
+[operator guide](operator-guide.md#the-client-certificate)).
+
 Files provided by hand keep working: a secret already on the host is kept,
 and a certificate another CA signed is left as it is with its CA file. Do not
 commit certificates, keys, or passwords to the repository yourself.
@@ -400,14 +406,13 @@ sops-encrypted in
 `secrets/<environment>/application-receivers/<application>.env`, under the
 secret's name upper-cased with `-` turned to `_` (`GITHUB_ISSUES_TOKEN`).
 
-It never replaces a stored secret: a second `secrets input` of the same one
-exits with `CONFLICT` and `secrets_key_exists`, and no command replaces one.
-To replace a token, edit the application's file as the [secrets
-guide](secrets-guide.md) edits any encrypted fragment, change that key's
-line, then deploy:
+A second `secrets input` of the same one exits with `CONFLICT` and
+`secrets_key_exists`. To replace a token or a signing key, type the new one
+with `--replace` and deploy, as [Rotating a typed
+secret](secrets-guide.md#rotating-a-typed-secret) says:
 
 ```console
-sops secrets/production/application-receivers/crm.env
+uv run cloudfall secrets input github-issues-token --owner crm --replace
 uv run cloudfall logging deploy --yes
 ```
 
@@ -427,7 +432,9 @@ changed.
 No token and no signing key appears in a command's answer, a receipt, the
 rendered inventory, the bridge's configuration or a log line. The deploy's
 answer lists each delivered secret under `data.delivered` with its path and
-the SHA-256 of its value, never the value.
+never the value. A token's or a signing key's entry carries no `sha256`,
+since the digest of a short key is enough to find it; every other delivered
+file's entry carries the SHA-256 of its content.
 
 The deploy ends only once the bridge reports every receiver ready, and
 otherwise fails naming the receivers that are not.
