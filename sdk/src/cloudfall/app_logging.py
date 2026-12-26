@@ -459,8 +459,8 @@ class BaselineConvergePayload(Payload):
         "hardening, unattended upgrades, the declared firewall, and each "
         "host's alert channel (S-015), its bot token delivered from the secret "
         "store. A token not in the store exits 4, error.context.code "
-        "INPUT_REQUIRED, before any server is touched, error.context.inputs "
-        "naming the command that supplies each. Without --yes it shows the plan"
+        "INPUT_REQUIRED, before any server is touched. Without --yes it shows "
+        "the plan"
     ),
     danger_level="mutating",
     exit_codes=_LIFECYCLE_EXIT_CODES,
