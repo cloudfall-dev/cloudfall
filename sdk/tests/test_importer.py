@@ -236,6 +236,8 @@ def _import_worker_start(
         ("run --bind=${HOST}:$PORT", ["run", "--bind=${HOST}:${PORT}"]),
         ("run $PORT_NUMBER-x", ["run", "${PORT_NUMBER}-x"]),
         ("run --name 'a;b|c'", ["run", "--name", "a;b|c"]),
+        ('run "$OPTS" $OPTS', ["run", "${OPTS}", "$OPTS"]),
+        ("\ngunicorn app\n", ["gunicorn", "app"]),
     ],
 )
 def test_start_command_variables_inside_a_word_expand_under_systemd(
@@ -262,6 +264,10 @@ def test_start_command_variables_inside_a_word_expand_under_systemd(
         "gunicorn -b $(hostname):80 app",
         "gunicorn -b `hostname`:80 app",
         "gunicorn -b 127.0.0.1:${PORT:-8000} app",
+        "python migrate.py\ngunicorn app",
+        "migrate\ngunicorn",
+        "run $'a\\tb'",
+        'run a$"PORT"',
     ],
 )
 def test_start_command_with_shell_syntax_is_reported_not_imported(

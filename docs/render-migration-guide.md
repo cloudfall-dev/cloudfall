@@ -96,7 +96,7 @@ command through systemd, without one. The importer splits the start command
 into words and writes a variable inside a word in braces
 (`127.0.0.1:$PORT` becomes `127.0.0.1:${PORT}`), so systemd still expands
 it. A `$` the shell kept literal (single-quoted or escaped) is written `$$`,
-so systemd keeps it literal too. A start command that needs a shell (a pipe, `&&`, `;`, a redirect, a
+so systemd keeps it literal too. A start command that needs a shell (a pipe, `&&`, `;` or a newline between commands, a redirect, a
 subshell, or a command substitution) gets no component: the report lists it,
 and you start a script from your repository instead.
 

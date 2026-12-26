@@ -433,15 +433,27 @@ class _ShellWord:
     """One shell word and which of its ``$`` the shell expands.
 
     Each character keeps the quoting segment it came from: a name ends at a quote.
+    An unquoted ``$`` also splits its value at whitespace; a double-quoted one
+    does not.
     """
 
     characters: list[str] = field(default_factory=list)
     expanding: set[int] = field(default_factory=set)
+    splitting: set[int] = field(default_factory=set)
     segments: list[int] = field(default_factory=list)
 
-    def add(self, character: str, segment: int, *, expands: bool = False) -> None:
+    def add(
+        self,
+        character: str,
+        segment: int,
+        *,
+        expands: bool = False,
+        splits: bool = False,
+    ) -> None:
         if expands:
             self.expanding.add(len(self.characters))
+        if splits:
+            self.splitting.add(len(self.characters))
         self.characters.append(character)
         self.segments.append(segment)
 
@@ -478,6 +490,10 @@ def _systemd_word(word: _ShellWord) -> str:
         if following and following in _SHELL_SPECIAL_PARAMETERS:
             syntax = f"the special parameter ${following}"
             raise _UncarriedShellSyntaxError(syntax)
+        if following and word.segments[index + 1] != word.segments[index]:
+            # $'...' and $"..." mean different things in bash and in sh.
+            syntax = f"the $ before a quote or escape in {text!r}"
+            raise _UncarriedShellSyntaxError(syntax)
         bare = _SHELL_NAME.match(text, index + 1)
         if bare is None:
             parts.append("$$")
@@ -492,7 +508,9 @@ def _systemd_word(word: _ShellWord) -> str:
             bare.end(),
         )
         name = text[index + 1 : end]
-        whole_word = index == 0 and end == len(text)
+        # systemd splits a whole-word $NAME at whitespace, as the shell splits
+        # an unquoted one; ${NAME} is never split, as "$NAME" in the shell.
+        whole_word = index == 0 and end == len(text) and index in word.splitting
         parts.append(f"${name}" if whole_word else f"${{{name}}}")
         index = end
     return "".join(parts)
@@ -516,6 +534,11 @@ class _ShellTokenizer:
         word: _ShellWord | None = None
         while self._index < len(raw):
             character = raw[self._index]
+            started = bool(words) or word is not None
+            if character == "\n" and started and raw[self._index :].strip():
+                # A newline between words ends a command, as ; does.
+                syntax = "a newline between commands"
+                raise _UncarriedShellSyntaxError(syntax)
             if character in _SHELL_WHITESPACE:
                 if word is not None:
                     words.append(word)
@@ -582,10 +605,10 @@ class _ShellTokenizer:
                 self._segment += 1
                 self._index += 2
             else:
-                self._add_unescaped(word)
+                self._add_unescaped(word, double_quoted=True)
         raise self._unterminated()
 
-    def _add_unescaped(self, word: _ShellWord) -> None:
+    def _add_unescaped(self, word: _ShellWord, *, double_quoted: bool = False) -> None:
         raw = self._raw
         character = raw[self._index]
         if character == "`":
@@ -594,7 +617,13 @@ class _ShellTokenizer:
         if raw.startswith("$(", self._index):
             syntax = "a $( command substitution"
             raise _UncarriedShellSyntaxError(syntax)
-        word.add(character, self._segment, expands=character == "$")
+        expands = character == "$"
+        word.add(
+            character,
+            self._segment,
+            expands=expands,
+            splits=expands and not double_quoted,
+        )
         self._index += 1
 
     def _unterminated(self) -> RenderImportError:
