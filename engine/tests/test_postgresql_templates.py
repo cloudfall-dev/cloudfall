@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from role_templates import role_environment
 
 ROOT = Path(__file__).parents[2]
 TEMPLATES = (
@@ -35,12 +35,7 @@ def _service() -> dict[str, object]:
 
 
 def _render(name: str) -> str:
-    environment = Environment(
-        loader=FileSystemLoader(TEMPLATES),
-        undefined=StrictUndefined,
-        autoescape=False,  # noqa: S701 - configuration files are not HTML.
-        keep_trailing_newline=True,
-    )
+    environment = role_environment(TEMPLATES, trim_blocks=False)
     return environment.get_template(name).render(
         cloudfall_postgresql_service=_service(),
     )

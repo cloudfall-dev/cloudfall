@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar, trust_as_template
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from role_templates import role_environment
 
 ROOT = Path(__file__).parents[2]
 ROLE = ROOT / "engine" / "ansible" / "roles" / "cloudfall_postgresql"
@@ -64,13 +64,7 @@ RESTORED = 'public.customers\t2\npublic.empty\t0\nsales."Order Lines"\t3\n'
 
 
 def _render(directory: Path, *names: str) -> str:
-    environment = Environment(
-        loader=FileSystemLoader(TEMPLATES),
-        undefined=StrictUndefined,
-        autoescape=False,  # noqa: S701 - shell scripts are not HTML.
-        keep_trailing_newline=True,
-        trim_blocks=True,
-    )
+    environment = role_environment(TEMPLATES)
     return environment.get_template("restore-check.sh.j2").render(
         cloudfall_postgresql_service={
             "bind": {"address": "127.0.0.1", "port": 5432},

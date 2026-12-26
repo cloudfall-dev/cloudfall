@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import yaml
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from role_templates import role_environment
 
 ROOT = Path(__file__).parents[2]
 ROLE = ROOT / "engine" / "ansible" / "roles" / "cloudfall_mariadb"
@@ -253,13 +253,7 @@ def _render(
         if role == "replica"
         else {"role": "primary", "serverId": 1, "listenAddress": "10.0.0.2"}
     )
-    environment = Environment(
-        loader=FileSystemLoader(ROLE / "templates"),
-        undefined=StrictUndefined,
-        autoescape=False,  # noqa: S701 - shell scripts are not HTML.
-        keep_trailing_newline=True,
-        trim_blocks=True,
-    )
+    environment = role_environment(ROLE / "templates")
     defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text("utf-8"))
     return environment.get_template(template).render(
         cloudfall_mariadb_no_database_pattern=defaults[
