@@ -53,8 +53,8 @@ def test_backup_script_dumps_and_prunes_each_database() -> None:
 
     assert "set -euo pipefail" in rendered
     assert 'pg_dump --port "${port}" --format=custom' in rendered
-    assert '"crm"' in rendered
-    assert 'retention_days="14"' in rendered
+    assert "\ndatabase=crm\n" in rendered
+    assert "\nretention_days=14\n" in rendered
     assert '-mtime "+${retention_days}" -delete' in rendered
 
 
@@ -72,11 +72,12 @@ def test_restore_check_restores_into_a_scratch_database() -> None:
     rendered = _render("restore-check.sh.j2")
 
     assert "set -euo pipefail" in rendered
-    assert 'scratch="crm_restore_check"' in rendered
+    assert "\nscratch=crm_restore_check\n" in rendered
     assert 'pg_restore --port "${port}" --dbname "${scratch}"' in rendered
     assert "--exit-on-error" in rendered
     assert 'dropdb --port "${port}" "${scratch}"' in rendered
-    assert "no backup found for crm" in rendered
+    assert "\ndatabase=crm\n" in rendered
+    assert 'no backup found for ${database}"' in rendered
 
 
 def test_restore_check_counts_each_table_without_its_children() -> None:

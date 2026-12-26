@@ -756,10 +756,12 @@ def test_a_service_without_databases_fails_both_scripts(tmp_path: Path) -> None:
     rendered = _render("backup.sh.j2", tmp_path)
     drill = _render("restore-check.sh.j2", tmp_path)
 
-    assert 'echo "service mariadb-main declares no database to back up" >&2' in (
+    assert "\nservice=mariadb-main\n" in rendered
+    assert 'echo "service ${service} declares no database to back up" >&2' in (
         rendered
     )
-    assert 'echo "service mariadb-main declares no database to check" >&2' in drill
+    assert "\nservice=mariadb-main\n" in drill
+    assert 'echo "service ${service} declares no database to check" >&2' in drill
 
 
 def _role_tasks(name: str) -> list[dict[str, Any]]:

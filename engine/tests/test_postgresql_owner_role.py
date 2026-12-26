@@ -455,10 +455,12 @@ def test_s006_13_the_backup_and_the_drill_cover_the_owned_database() -> None:
     backup = _render("backup.sh.j2", service)
     drill = _render("restore-check.sh.j2", service)
 
-    assert '--file "${backup_directory}/billing-${timestamp}.dump"' in backup
-    assert "-name 'billing-*.dump'" in drill
-    assert 'scratch="billing_restore_check"' in drill
-    assert "restore check passed for billing:" in drill
+    assert "\ndatabase=billing\n" in backup
+    assert '--file "${backup_directory}/${database}-${timestamp}.dump"' in backup
+    assert "\ndatabase=billing\n" in drill
+    assert '-name "${database}-*.dump"' in drill
+    assert "\nscratch=billing_restore_check\n" in drill
+    assert "restore check passed for ${database}:" in drill
 
 
 DATA_TASKS = (

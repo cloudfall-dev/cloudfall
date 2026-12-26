@@ -254,8 +254,8 @@ def test_the_scratch_name_stays_distinct_within_the_identifier_limit() -> None:
 
     rendered = _render(Path("/var/backups"), "crm", longest)
 
-    assert 'scratch="crm_restore_check"' in rendered
-    assert f'scratch="{"a" * 49}_restore_check"' in rendered
+    assert "\nscratch=crm_restore_check\n" in rendered
+    assert f"\nscratch={'a' * 49}_restore_check\n" in rendered
     assert len("a" * 49 + "_restore_check") == 63
 
 
@@ -281,6 +281,6 @@ def test_a_name_is_cut_only_past_49_bytes() -> None:
     """At 49 bytes the scratch name is exactly 63; one byte more is cut."""
     rendered = _render(Path("/var/backups"), "b" * 49, "c" * 50)
 
-    assert f'scratch="{"b" * 49}_restore_check"' in rendered
-    assert f'scratch="{"c" * 49}_restore_check"' in rendered
-    assert f'scratch="{"c" * 50}_restore_check"' not in rendered
+    assert f"\nscratch={'b' * 49}_restore_check\n" in rendered
+    assert f"\nscratch={'c' * 49}_restore_check\n" in rendered
+    assert f"scratch={'c' * 50}_restore_check" not in rendered
