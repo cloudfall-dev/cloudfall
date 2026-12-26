@@ -22,7 +22,7 @@ import yaml
 from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar, trust_as_template
 from cloudfall.secrets import scram_sha256_verifier
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from role_templates import role_environment
 from test_secrets import verifies
 
 if TYPE_CHECKING:
@@ -444,13 +444,7 @@ def test_the_filter_names_a_bad_stored_password_without_quoting_it() -> None:
 
 
 def _render(name: str, service: dict[str, object]) -> str:
-    environment = Environment(
-        loader=FileSystemLoader(POSTGRESQL / "templates"),
-        undefined=StrictUndefined,
-        autoescape=False,  # noqa: S701 - configuration files are not HTML.
-        keep_trailing_newline=True,
-        trim_blocks=True,
-    )
+    environment = role_environment(POSTGRESQL / "templates")
     return environment.get_template(name).render(cloudfall_postgresql_service=service)
 
 
