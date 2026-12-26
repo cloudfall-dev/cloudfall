@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+     The backup disk: BACKUP and RESTORE of cloudfall-clickhouse-backup and
+     cloudfall-clickhouse-restore-check write and read backup.directory
+     through it, and through nothing else. No table stores its data there. -->
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <{{ cloudfall_clickhouse_backup_disk }}>
+                <type>local</type>
+                <path>{{ cloudfall_clickhouse_service.backup.directory }}/</path>
+            </{{ cloudfall_clickhouse_backup_disk }}>
+        </disks>
+    </storage_configuration>
+    <backups>
+        <allowed_disk>{{ cloudfall_clickhouse_backup_disk }}</allowed_disk>
+        <allowed_path>{{ cloudfall_clickhouse_service.backup.directory }}/</allowed_path>
+    </backups>
+</clickhouse>

@@ -111,6 +111,22 @@
       {{ cloudfall_clickhouse_service.clickhouse.version }}: this release
       changes no installed version. Nothing changed
 
+- name: Validate the declared backup and restore-drill calendar expressions
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/systemd-analyze
+      - calendar
+      - "{{ item }}"
+  loop: >-
+    {{
+      [cloudfall_clickhouse_service.backup.onCalendar]
+      + ([cloudfall_clickhouse_service.backup.restoreCheckOnCalendar]
+         if cloudfall_clickhouse_service.backup.restoreCheckOnCalendar is defined
+         else [])
+    }}
+  changed_when: false
+  check_mode: false
+
 - name: Install ClickHouse's repository
   ansible.builtin.import_tasks: package.yml
 
@@ -158,6 +174,30 @@
   loop:
     - config.d
     - users.d
+
+# The backup disk's directory exists before the server starts with it. Every
+# service's backup directory sits in the shared backup root, so the root is
+# created root-owned 0755 first: left to the leaf's task, it would take the
+# first service's owner and 0700 and lock the others out (#342). The backups
+# are written by the server, so the directory is clickhouse's alone.
+- name: Create the backup root
+  ansible.builtin.file:
+    path: "{{ cloudfall_clickhouse_backup_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: >-
+    cloudfall_clickhouse_service.backup.directory
+    .startswith(cloudfall_clickhouse_backup_root ~ '/')
+
+- name: Create the backup directory
+  ansible.builtin.file:
+    path: "{{ cloudfall_clickhouse_service.backup.directory }}"
+    state: directory
+    owner: clickhouse
+    group: clickhouse
+    mode: "0700"
 
 - name: Install the managed server settings
   ansible.builtin.template:
@@ -254,3 +294,8 @@
   when:
     - cloudfall_clickhouse_home | bool
     - not ansible_check_mode
+
+# The backup and the drill run on the home alone (S-022)
+- name: Install the backups and the restore drill on the service's home
+  ansible.builtin.include_tasks: backup.yml
+  when: cloudfall_clickhouse_home | bool
