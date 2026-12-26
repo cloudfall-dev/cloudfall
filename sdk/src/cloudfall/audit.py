@@ -661,6 +661,21 @@ never match a declared rule and shows up as drift.
 """
 
 
+def inbound_entries(
+    rule: SourceRestrictedFirewallRule,
+) -> tuple[tuple[str, int, str, str], ...]:
+    """Return the entries of ``rule`` as the observed table holds them, one per source.
+
+    Each is compared with ``ObservedFirewallTable.allowed_inbound``: a rule of
+    one port carries the empty port set, a rule over a set its ports.
+    """
+    ports = _port_set_text([item.value for item in rule.ports])
+    return tuple(
+        (rule.protocol.value, rule.port.value, source.value, ports)
+        for source in rule.sources
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class ObservedFirewallTable:
     """Managed nftables table facts parsed from observation evidence."""
@@ -688,16 +703,7 @@ def _audit_firewall(
             (rule.protocol.value, rule.port.value, _ANY_SOURCE, _ONE_PORT)
             for rule in firewall_rules_for_server(firewall, server.ssh_port)
         ]
-        + [
-            (
-                rule.protocol.value,
-                rule.port.value,
-                source.value,
-                _port_set_text([item.value for item in rule.ports]),
-            )
-            for rule in source_restricted_rules
-            for source in rule.sources
-        ]
+        + [entry for rule in source_restricted_rules for entry in inbound_entries(rule)]
     )
     observed_rules = None if table is None else sorted(table.allowed_inbound)
     return (
