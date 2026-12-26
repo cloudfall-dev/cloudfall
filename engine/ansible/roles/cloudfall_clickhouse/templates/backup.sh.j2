@@ -134,12 +134,16 @@ echo "service ${service} declares no database to back up" >&2
 exit 1
 {% else %}
 # A run in the same second as another finds its name taken: it stops, and
-# removes nothing of the other run's backup.
-if [ -e "${backup}" ] || [ -e "${counts}" ]; then
+# removes nothing of the other run's backup. The name is claimed by creating
+# the count file's part with noclobber (O_EXCL), so two runs that both find
+# the name free can't both go on.
+if [ -e "${backup}" ] || [ -e "${counts}" ] \
+  || ! (set -C; : > "${counts}.part") 2> /dev/null; then
   echo "backup ${name} of service ${service} exists already; nothing" \
     "was backed up" >&2
   exit 1
 fi
+part_counts="${counts}.part"
 part_backup="${backup}"
 answer="$(client --query "BACKUP {{
   cloudfall_clickhouse_service.clickhouse.databases
