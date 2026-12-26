@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ansible.parsing.dataloader import DataLoader
 from ansible.template import Templar, trust_as_template
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from role_templates import role_environment
 
 ROOT = Path(__file__).parents[2]
 ROLE = ROOT / "engine" / "ansible" / "roles" / "cloudfall_postgresql"
@@ -64,13 +64,7 @@ RESTORED = 'public.customers\t2\npublic.empty\t0\nsales."Order Lines"\t3\n'
 
 
 def _render(directory: Path, *names: str) -> str:
-    environment = Environment(
-        loader=FileSystemLoader(TEMPLATES),
-        undefined=StrictUndefined,
-        autoescape=False,  # noqa: S701 - shell scripts are not HTML.
-        keep_trailing_newline=True,
-        trim_blocks=True,
-    )
+    environment = role_environment(TEMPLATES)
     return environment.get_template("restore-check.sh.j2").render(
         cloudfall_postgresql_service={
             "bind": {"address": "127.0.0.1", "port": 5432},
@@ -260,8 +254,8 @@ def test_the_scratch_name_stays_distinct_within_the_identifier_limit() -> None:
 
     rendered = _render(Path("/var/backups"), "crm", longest)
 
-    assert 'scratch="crm_restore_check"' in rendered
-    assert f'scratch="{"a" * 49}_restore_check"' in rendered
+    assert "\nscratch=crm_restore_check\n" in rendered
+    assert f"\nscratch={'a' * 49}_restore_check\n" in rendered
     assert len("a" * 49 + "_restore_check") == 63
 
 
@@ -287,6 +281,6 @@ def test_a_name_is_cut_only_past_49_bytes() -> None:
     """At 49 bytes the scratch name is exactly 63; one byte more is cut."""
     rendered = _render(Path("/var/backups"), "b" * 49, "c" * 50)
 
-    assert f'scratch="{"b" * 49}_restore_check"' in rendered
-    assert f'scratch="{"c" * 49}_restore_check"' in rendered
-    assert f'scratch="{"c" * 50}_restore_check"' not in rendered
+    assert f"\nscratch={'b' * 49}_restore_check\n" in rendered
+    assert f"\nscratch={'c' * 49}_restore_check\n" in rendered
+    assert f"scratch={'c' * 50}_restore_check" not in rendered

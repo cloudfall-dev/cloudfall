@@ -15,10 +15,11 @@ import yaml
 from cloudfall.ansible_data import unmarked
 from cloudfall_engine.cli import main
 from examples_project import copy_examples
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from role_templates import role_environment
 
 if TYPE_CHECKING:
     import pytest
+    from jinja2 import Environment
 
 ROOT = Path(__file__).parents[2]
 EXAMPLES = ROOT / "config" / "examples"
@@ -47,13 +48,7 @@ POSTGRESQL_TEMPLATES = {
 
 def _environment(role: str) -> Environment:
     """Jinja with the whitespace rules Ansible's template module applies."""
-    return Environment(
-        loader=FileSystemLoader(ROLES / role / "templates"),
-        undefined=StrictUndefined,
-        autoescape=False,  # noqa: S701 - configuration files are not HTML.
-        keep_trailing_newline=True,
-        trim_blocks=True,
-    )
+    return role_environment(ROLES / role / "templates")
 
 
 def render_examples(output: Path, project: Path = EXAMPLES) -> dict[str, str]:

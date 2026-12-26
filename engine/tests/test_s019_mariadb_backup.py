@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import yaml
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from role_templates import role_environment
 
 ROOT = Path(__file__).parents[2]
 ROLE = ROOT / "engine" / "ansible" / "roles" / "cloudfall_mariadb"
@@ -253,13 +253,7 @@ def _render(
         if role == "replica"
         else {"role": "primary", "serverId": 1, "listenAddress": "10.0.0.2"}
     )
-    environment = Environment(
-        loader=FileSystemLoader(ROLE / "templates"),
-        undefined=StrictUndefined,
-        autoescape=False,  # noqa: S701 - shell scripts are not HTML.
-        keep_trailing_newline=True,
-        trim_blocks=True,
-    )
+    environment = role_environment(ROLE / "templates")
     defaults = yaml.safe_load((ROLE / "defaults" / "main.yml").read_text("utf-8"))
     return environment.get_template(template).render(
         cloudfall_mariadb_no_database_pattern=defaults[
@@ -762,10 +756,12 @@ def test_a_service_without_databases_fails_both_scripts(tmp_path: Path) -> None:
     rendered = _render("backup.sh.j2", tmp_path)
     drill = _render("restore-check.sh.j2", tmp_path)
 
-    assert 'echo "service mariadb-main declares no database to back up" >&2' in (
+    assert "\nservice=mariadb-main\n" in rendered
+    assert 'echo "service ${service} declares no database to back up" >&2' in (
         rendered
     )
-    assert 'echo "service mariadb-main declares no database to check" >&2' in drill
+    assert "\nservice=mariadb-main\n" in drill
+    assert 'echo "service ${service} declares no database to check" >&2' in drill
 
 
 def _role_tasks(name: str) -> list[dict[str, Any]]:
