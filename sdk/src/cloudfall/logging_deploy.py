@@ -136,6 +136,11 @@ class MissingInput:
         )
 
 
+def input_commands(inputs: tuple[MissingInput, ...]) -> list[dict[str, str]]:
+    """Return a refusal's ``inputs``: each input's name and its command (S-011-3)."""
+    return [{"name": item.name, "command": item.command} for item in inputs]
+
+
 class InputMissingError(RuntimeError):
     """Secrets only a person can supply are missing; nothing ran."""
 
