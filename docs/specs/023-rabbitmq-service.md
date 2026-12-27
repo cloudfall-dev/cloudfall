@@ -305,8 +305,11 @@ declining it is theirs; Cloudfall makes TLS the default and says what is left wi
 - **`plain` is a warning, not a refusal.** `config validate` warns
   `RABBITMQ_INTER_NODE_UNENCRYPTED` in every environment, in the shape of
   `MARIADB_REPLICATION_UNENCRYPTED`: messages, definitions and the password hashes that pass
-  between nodes travel in plain text, what is left is the port rules and the Erlang cookie,
-  and between servers with no private network the traffic crosses the internet in plain text
+  between nodes travel in plain text, and an attacker on the network between the nodes can
+  take full control of a node, and through it the whole cluster, not only read the traffic
+  (Erlang's distribution runs any code a connected peer sends); what is left is the port
+  rules and the Erlang cookie, and between servers with no private network the traffic
+  crosses the internet in plain text
 - **The mode is chosen when the cluster is created.** A plain node and a TLS node do not
   connect, in either direction, so the mode can't change one node at a time. On a service
   whose cluster has more than one member, a converge that finds the running nodes in the
@@ -413,9 +416,10 @@ owner chose it.
 
 It warns `RABBITMQ_INTER_NODE_UNENCRYPTED`, with the service id in its context, for a
 service with `interNodeTraffic: plain`, in every environment and with one node or three: the
-message says the traffic between nodes is not encrypted, names what is left (the port rules
-on 4369 and 25672 and the Erlang cookie), and says that between servers with no private
-network it crosses the internet in plain text. `tls`, absent included, gets no such warning.
+message says the traffic between nodes is not encrypted, says that an attacker on the network
+between the nodes can take full control of a node and through it the cluster, not only read
+the traffic, names what is left (the port rules on 4369 and 25672 and the Erlang cookie), and
+says that between servers with no private network it crosses the internet in plain text. `tls`, absent included, gets no such warning.
 
 ### Audit and metrics
 
@@ -453,8 +457,9 @@ version change inside a series and to the next one, replacing a lost node, what 
 while the cluster has no majority, and restoring definitions from an export. It covers
 `interNodeTraffic: plain`: when it is reasonable (nodes on a private network the team
 trusts, a publish rate at which TLS is the limit), what it leaves unprotected (messages,
-definitions and password hashes readable on the wire, only the port rules and the cookie in
-the way), and that the mode is chosen when the cluster is created.
+definitions and password hashes readable on the wire, and a node, and through it the cluster,
+open to full control by an attacker on that network, with only the port rules and the cookie
+in the way), and that the mode is chosen when the cluster is created.
 
 Choosing a profile is the owner's, and the guide gives the four questions to choose by, with
 what each answer points to:
@@ -601,8 +606,8 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
   no `profile`
 - S-023-28: The declaration above with `interNodeTraffic: plain` passes `cloudfall config
   validate` with exit 0 and one warning `RABBITMQ_INTER_NODE_UNENCRYPTED` whose context
-  names `rabbitmq-main` and whose message names the port rules, the Erlang cookie and the
-  internet; the same warning is given in a non-production environment and on one node of
+  names `rabbitmq-main` and whose message names full control of a node and the cluster by an
+  attacker on the network, the port rules, the Erlang cookie and the internet; the same warning is given in a non-production environment and on one node of
   `profile: cluster`; with `interNodeTraffic: tls` and with no `interNodeTraffic`, no
   `RABBITMQ_INTER_NODE_UNENCRYPTED` is given
 - S-023-29: Converging the declaration above with `interNodeTraffic: plain` and no
