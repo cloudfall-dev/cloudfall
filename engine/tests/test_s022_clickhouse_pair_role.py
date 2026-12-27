@@ -75,6 +75,11 @@ def _service(**clickhouse: object) -> dict[str, object]:
         "environment": "production",
         "server": "h1",
         "bind": {"address": "127.0.0.1", "port": 9000},
+        "backup": {
+            "directory": "/var/backups/cloudfall/clickhouse-main",
+            "onCalendar": "*-*-* 02:40:00 UTC",
+            "retentionDays": 14,
+        },
         "clickhouse": {
             "version": "26.8.37.168",
             "maxServerMemoryMb": 4096,
