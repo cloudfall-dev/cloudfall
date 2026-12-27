@@ -42,7 +42,13 @@ requires_ansible = pytest.mark.skipif(
 )
 OLD = "26.8.36.1"
 NEW = "26.8.37.168"
-PREVIOUS_SERIES = "26.3.12.1"
+NEXT_SERIES = "27.3.1.1"
+# A build of the series that left the shipped table (#841), still installed
+RETIRED_SERIES = "26.3.12.1"
+BEFORE_RETIRED = "25.8.33.6"
+# The table once the next LTS series joins it: a change between two accepted
+# series is proved on it, whatever the shipped table holds
+TWO_SERIES = ["26.8", "27.3"]
 SERVERS = ("h1", "h2", "h3")
 STEP = "Change the version of {{ cloudfall_clickhouse_version_server }}"
 RUNNING_READ = "Read the build every server of the service runs"
@@ -66,6 +72,7 @@ def _load() -> ModuleType:
 
 VERSION = _load()
 ACCEPTED = cast("list[str]", _defaults()["cloudfall_clickhouse_supported_series"])
+RETIRED = cast("list[str]", _defaults()["cloudfall_clickhouse_retired_series"])
 ONE: dict[str, object] = {"replicas": ["h1"], "keeper": {"servers": ["h1"]}}
 
 
@@ -857,22 +864,40 @@ def test_s022_13_the_change_comes_before_the_home_converges_its_settings() -> No
 def test_s022_14_a_downgrade_and_a_skipped_series_are_refused() -> None:
     refusal = VERSION.version_refusal
     # Inside a series, and to the next accepted one
-    assert refusal([OLD], NEW, ACCEPTED) == ""
-    assert refusal([PREVIOUS_SERIES, OLD, ""], NEW, ACCEPTED) == ""
+    assert refusal([OLD], NEW, ACCEPTED, RETIRED) == ""
+    assert refusal([NEW, NEXT_SERIES, ""], NEXT_SERIES, TWO_SERIES, RETIRED) == ""
     # An older version, and a series before the installed one
-    assert "no way back" in refusal([NEW], OLD, ACCEPTED)
-    assert "no way back" in refusal([NEW], PREVIOUS_SERIES, ACCEPTED)
-    # A series past the next accepted one
-    skipped = refusal([PREVIOUS_SERIES], "27.3.1.1", [*ACCEPTED, "27.3"])
-    assert "nor of the next accepted series 26.8" in skipped
+    assert "no way back" in refusal([NEW], OLD, ACCEPTED, RETIRED)
+    assert "no way back" in refusal([NEXT_SERIES], NEW, TWO_SERIES, RETIRED)
+    # A series past the next accepted one, and one no table names
+    skipped = refusal([NEW], "27.8.1.1", [*TWO_SERIES, "27.8"], RETIRED)
+    assert "nor of the next accepted series 27.3" in skipped
+    unknown = refusal([NEW], "26.10.4.207", TWO_SERIES, RETIRED)
+    assert "nor of the next accepted series 27.3" in unknown
     with pytest.raises(VERSION.VersionReadError):
-        refusal(["26.8.37"], NEW, ACCEPTED)
+        refusal(["26.8.37"], NEW, ACCEPTED, RETIRED)
     # The next accepted series is the role's one table, the SDK's (S-022-19)
     for name in (
         "cloudfall_clickhouse_version_refused",
         "cloudfall_clickhouse_version_previewed",
     ):
         assert "cloudfall_clickhouse_supported_series" in str(_defaults()[name])
+
+
+# proves: S-022-14
+def test_s022_14_a_series_that_left_the_table_still_orders_a_change() -> None:
+    refusal = VERSION.version_refusal
+    assert RETIRED == ["26.3"]
+    assert not set(RETIRED) & set(ACCEPTED)
+    # A server that has it installed moves to the next series, and no further
+    assert refusal([RETIRED_SERIES, OLD, ""], NEW, ACCEPTED, RETIRED) == ""
+    past = refusal([RETIRED_SERIES], NEXT_SERIES, TWO_SERIES, RETIRED)
+    assert "nor of the next accepted series 26.8" in past
+    # Dropping it makes no step of a skip: 25.8 to 26.8 passes over it
+    skipped = refusal([BEFORE_RETIRED], NEW, ACCEPTED, RETIRED)
+    assert "series 26.3 between them is one Cloudfall no longer installs" in skipped
+    # Nobody goes back to it
+    assert "no way back" in refusal([NEW], RETIRED_SERIES, ACCEPTED, RETIRED)
 
 
 def test_installed_versions_reads_the_packages_strictly() -> None:
@@ -913,7 +938,14 @@ def _refusals(tmp_path: Path, variables: dict[str, object]) -> tuple[bool, str]:
     ("server", "declared", "versions", "refused"),
     [
         pytest.param(
-            "h1", NEW, dict.fromkeys(SERVERS, PREVIOUS_SERIES), "", id="the next series"
+            "h1", NEXT_SERIES, dict.fromkeys(SERVERS, NEW), "", id="the next series"
+        ),
+        pytest.param(
+            "h1",
+            "27.8.1.1",
+            dict.fromkeys(SERVERS, NEW),
+            "nor of the next accepted series 27.3",
+            id="a skipped series",
         ),
         pytest.param("h1", NEW, dict.fromkeys(SERVERS, OLD), "", id="a later patch"),
         pytest.param(
@@ -921,8 +953,8 @@ def _refusals(tmp_path: Path, variables: dict[str, object]) -> tuple[bool, str]:
         ),
         pytest.param(
             "h1",
-            PREVIOUS_SERIES,
-            dict.fromkeys(SERVERS, NEW),
+            NEW,
+            dict.fromkeys(SERVERS, NEXT_SERIES),
             "no way back",
             id="the series before",
         ),
@@ -974,6 +1006,7 @@ def test_s022_14_the_role_refuses_before_any_package_changes(
             "cloudfall_server_id": server,
             "cloudfall_clickhouse_service": _service(version=declared),
             "cloudfall_clickhouse_installed": _installed(versions[server] or ""),
+            "cloudfall_clickhouse_supported_series": TWO_SERIES,
             **(
                 {"cloudfall_clickhouse_service_packages": _packages(dict(versions))}
                 if server == "h1"
@@ -991,10 +1024,46 @@ def test_s022_14_the_role_refuses_before_any_package_changes(
 
 # proves: S-022-14
 @pytest.mark.parametrize(
+    ("home", "voter", "refused"),
+    [
+        pytest.param(RETIRED_SERIES, RETIRED_SERIES, "", id="the series that left"),
+        pytest.param(
+            BEFORE_RETIRED, BEFORE_RETIRED, "no longer installs", id="the one before it"
+        ),
+        # The home's own step is fine: only the read of every server refuses
+        pytest.param(
+            RETIRED_SERIES, BEFORE_RETIRED, "no longer installs", id="the voter alone"
+        ),
+    ],
+)
+@requires_ansible
+def test_s022_14_the_shipped_tables_take_a_server_off_the_series_that_left(
+    tmp_path: Path, home: str, voter: str, refused: str
+) -> None:
+    versions: dict[str, str | None] = {"h1": home, "h2": home, "h3": voter}
+    ok, output = _refusals(
+        tmp_path,
+        {
+            "cloudfall_clickhouse_service": _service(version=NEW),
+            "cloudfall_clickhouse_installed": _installed(home),
+            "cloudfall_clickhouse_service_packages": _packages(versions),
+        },
+    )
+
+    assert ok is (not refused), output
+    assert refused in output
+
+
+# proves: S-022-14
+@pytest.mark.parametrize(
     ("installed", "declared", "refused"),
     [
         pytest.param(OLD, NEW, "", id="a later patch"),
-        pytest.param(PREVIOUS_SERIES, NEW, "", id="the next series"),
+        pytest.param(NEW, NEXT_SERIES, "", id="the next series"),
+        pytest.param(RETIRED_SERIES, NEW, "", id="from the series that left"),
+        pytest.param(
+            BEFORE_RETIRED, NEW, "no longer installs", id="over the series that left"
+        ),
         pytest.param(NEW, OLD, "no way back", id="a downgrade"),
     ],
 )
@@ -1015,6 +1084,7 @@ def test_s022_14_a_dry_run_previews_the_change_on_a_server_other_than_the_home(
             "cloudfall_server_id": "h2",
             "cloudfall_clickhouse_service": _service(version=declared),
             "cloudfall_clickhouse_installed": _installed(installed),
+            "cloudfall_clickhouse_supported_series": TWO_SERIES,
         },
         check=True,
     )

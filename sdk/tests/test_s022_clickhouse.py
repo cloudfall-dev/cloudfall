@@ -24,6 +24,7 @@ from cloudfall.clickhouse import (
     ClickhouseSeries,
     ClickhouseVersion,
     supported_series,
+    supported_series_text,
 )
 from cloudfall.inventory import PlatformInventory
 from cloudfall.validation import clickhouse_warnings, validate_config
@@ -190,7 +191,7 @@ def test_s022_19_clickhouse_kind_without_its_block_is_refused(
 
 
 @pytest.mark.parametrize(
-    "version", ["25.8.33.6", "26.10.4.207", "26.5.1.1", "24.8.14.39"]
+    "version", ["26.3.12.1", "25.8.33.6", "26.10.4.207", "26.5.1.1", "24.8.14.39"]
 )
 def test_s022_19_version_of_an_unsupported_series_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
@@ -215,7 +216,7 @@ def test_s022_19_version_that_is_not_x_y_z_n_is_refused(
     assert context["field"] == "spec.clickhouse.version"
 
 
-@pytest.mark.parametrize("version", ["26.3.12.1", "26.8.37.168"])
+@pytest.mark.parametrize("version", ["26.8.36.1", "26.8.37.168"])
 def test_s022_19_supported_series_validate(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], version: str
 ) -> None:
@@ -606,11 +607,9 @@ def test_one_replica_outside_production_does_not_warn(
 def test_s022_19_series_within_90_days_of_its_end_warns_naming_the_date(
     tmp_path: Path,
 ) -> None:
-    project = write_project(
-        tmp_path / "project", clickhouse_service(version="26.3.12.1")
-    )
+    project = write_project(tmp_path / "project", clickhouse_service())
     state = validate_config(project, SCHEMAS)
-    series = supported_series(ClickhouseVersion("26.3.12.1"))
+    series = supported_series(ClickhouseVersion("26.8.37.168"))
     assert series is not None
     end = series.end_of_support
 
@@ -623,11 +622,11 @@ def test_s022_19_series_within_90_days_of_its_end_warns_naming_the_date(
     assert warning.code == "CLICKHOUSE_VERSION_ENDING"
     assert warning.context == {
         "service": "clickhouse-main",
-        "version": "26.3.12.1",
-        "series": "26.3",
-        "endOfLife": "2027-03-27",
+        "version": "26.8.37.168",
+        "series": "26.8",
+        "endOfLife": "2027-08-30",
     }
-    assert "2027-03-27" in warning.message
+    assert "2027-08-30" in warning.message
     assert "ends support on" in warning.message
     (ended,) = after
     assert "ended support on" in ended.message
@@ -646,10 +645,11 @@ def test_s022_19_warning_reads_the_injected_table_not_the_clock(
     assert "2030-03-01" in warning.message
 
 
-def test_supported_series_are_26_3_and_26_8_with_their_dates() -> None:
+def test_the_supported_series_is_26_8_with_its_date() -> None:
     assert [(series.label, series.end_of_support) for series in SUPPORTED_SERIES] == [
-        ("26.3", dt.date(2027, 3, 27)),
         ("26.8", dt.date(2027, 8, 30)),
     ]
+    assert supported_series_text() == "26.8"
+    assert supported_series(ClickhouseVersion("26.3.12.1")) is None
     assert supported_series(ClickhouseVersion("25.8.33.6")) is None
     assert supported_series(ClickhouseVersion("26.10.4.207")) is None

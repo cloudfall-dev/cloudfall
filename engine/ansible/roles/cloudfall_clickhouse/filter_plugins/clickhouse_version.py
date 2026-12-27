@@ -4,7 +4,9 @@ A change of ``version`` inside a series, or to the next accepted series, is a
 rolling change. ClickHouse promises no way back once a feature of a newer
 version was used, so an older version than one a server has installed is
 refused, and so is a series that is neither the one a server has installed
-nor the next accepted one: the series before it, or one past the next.
+nor the next accepted one: the series before it, or one past the next. A
+series Cloudfall no longer installs still counts as one between two others, so
+dropping it never turns a skip into a single step.
 
 Ansible loads this file itself; it imports nothing from the SDK.
 """
@@ -50,16 +52,19 @@ def _label(series: tuple[int, int]) -> str:
     return f"{series[0]}.{series[1]}"
 
 
-def version_refusal(installed: list[str], declared: str, accepted: list[str]) -> str:
+def version_refusal(
+    installed: list[str], declared: str, accepted: list[str], retired: list[str]
+) -> str:
     """Return why ``declared`` can't replace each ``installed``; empty when it can.
 
     ``installed`` holds the version each server has installed (empty strings
-    are servers with none), ``accepted`` the series the role installs. The
-    next accepted series of an installed one is the lowest accepted series
-    above it.
+    are servers with none), ``accepted`` the series the role installs, and
+    ``retired`` the ones it no longer does. The next series of an installed
+    one is the lowest of both above it, and a change to it needs it accepted.
     """
     target = _parts(declared)
-    series = sorted({_series(item) for item in accepted})
+    dropped = {_series(item) for item in retired}
+    series = sorted({_series(item) for item in accepted} | dropped)
     for item in installed:
         if not item:
             continue
@@ -73,6 +78,14 @@ def version_refusal(installed: list[str], declared: str, accepted: list[str]) ->
         following = [found for found in series if found > current[:2]]
         allowed = {current[:2], *following[:1]}
         if target[:2] not in allowed:
+            if following and following[0] in dropped:
+                return (
+                    f"{declared} is not of series {_label(current[:2])}, which a "
+                    "server of the service has installed, and series "
+                    f"{_label(following[0])} between them is one Cloudfall no "
+                    "longer installs: change to it with an earlier Cloudfall "
+                    "release first"
+                )
             return (
                 f"{declared} is not of series {_label(current[:2])}, which a "
                 "server of the service has installed, nor of the next accepted "

@@ -78,13 +78,16 @@ replica listens on its own.
 ### Supported versions
 
 Cloudfall installs only the long-term support (LTS) series ClickHouse still maintains:
-`26.3` and `26.8` at the time of writing. ClickHouse publishes two a year and maintains each
-for one year, so two are accepted at any time. Monthly stable releases are never accepted:
-only the three latest are maintained. The accepted series live in one table in the SDK with
-the end-of-support date of each. ClickHouse publishes the rule and no date, so the date is
-the first release of the series plus one year (`26.3`: 2027-03-27, `26.8`: 2027-08-30),
-checked against the supported list in ClickHouse's `SECURITY.md` when a Cloudfall release is
-cut. The table follows the rule S-012 set for Elasticsearch:
+`26.8` alone at the time of writing. ClickHouse publishes two a year and maintains each
+for one year, so it maintains two at any time. `26.3` was accepted at first and left the table
+in #841, before its end of support: no user was known on it, the kind had shipped in release
+candidates only, and every change had to be proved on both series. The next LTS series joins
+the table as before. Monthly stable releases are never accepted: only the three latest are
+maintained. The accepted series live in one table in the SDK with the end-of-support date of
+each. ClickHouse publishes the rule and no date, so the date is the first release of the
+series plus one year (`26.8`: 2027-08-30), checked against the supported list in ClickHouse's
+`SECURITY.md` when a Cloudfall release is cut. The table follows the rule S-012 set for
+Elasticsearch:
 
 - any other version fails validation; there is no flag that allows it
 - within 90 days of a series' date, `config validate` warns `CLICKHOUSE_VERSION_ENDING` and
@@ -109,6 +112,8 @@ than a year or one LTS series apart, which is what a rolling change needs:
 - an older `version` than the installed one, and a series that is not the installed one or
   the next accepted one, are refused by the role before anything changes. ClickHouse
   promises no way back once a feature of the newer version was used
+- a series that left the table still counts in that order: a server that has `26.3` installed
+  moves to `26.8`, and one on `25.8` is refused, since `26.3` lies between
 
 ### One replica is a pair that waits for its second
 
@@ -402,10 +407,11 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
 - S-022-18: Backups older than `retentionDays` are gone after the next backup run, and the
   newest is kept
 - S-022-19: Each refusal listed under Validation fails `cloudfall config validate` with
-  `CONFIG_INVALID` and its code; `version: 25.8.33.6` and `version: 26.10.4.207` each fail
-  with `service_clickhouse_version`; a version of a series within 90 days of its end-of-support
-  date validates with the warning `CLICKHOUSE_VERSION_ENDING` naming the date; one replica
-  in a production environment validates with `CLICKHOUSE_SINGLE_REPLICA`
+  `CONFIG_INVALID` and its code; `version: 25.8.33.6`, `version: 26.3.12.1` and
+  `version: 26.10.4.207` each fail with `service_clickhouse_version`; a version of a series
+  within 90 days of its end-of-support date validates with the warning
+  `CLICKHOUSE_VERSION_ENDING` naming the date; one replica in a production environment
+  validates with `CLICKHOUSE_SINGLE_REPLICA`
 - S-022-20: With `clientAccess` of `allowedSources: [10.0.0.0/24]`, `events` connects to
   each replica from an allowed address on 9440 and on 8443 verifying the project CA, a plain
   connection to 9000 or 8123 from that address is refused, and each ruleset holds `ip saddr
