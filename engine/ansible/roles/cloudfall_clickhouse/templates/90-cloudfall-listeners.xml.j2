@@ -27,7 +27,7 @@
     </protocols>
     <interserver_listen_host>{{ cloudfall_clickhouse_node.address }}</interserver_listen_host>
     <interserver_https_port>{{ cloudfall_clickhouse_node.replicationPort }}</interserver_https_port>
-    <interserver_http_host>{{ cloudfall_clickhouse_node.address }}</interserver_http_host>
+    <interserver_https_host>{{ cloudfall_clickhouse_node.address }}</interserver_https_host>
 </clickhouse>
 {% else %}
      Clients, replication and Keeper's Raft on loopback only, in plain text. -->
