@@ -495,8 +495,9 @@
     fail_msg: >-
       {{ cloudfall_server_id }} has ClickHouse or Keeper listening outside
       loopback on an address the declaration does not name:
-      {{ cloudfall_clickhouse_public | join(', ') }}; a listen_host of a
-      configuration file of its own opens it
+      {{ cloudfall_clickhouse_public | join(', ') }}; a listen_host or an
+      interserver_listen_host of a configuration file of its own opens it, or
+      the server has not restarted since its settings changed
   vars:
     cloudfall_clickhouse_public: >-
       {{

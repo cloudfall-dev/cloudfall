@@ -30,9 +30,10 @@
     <interserver_http_host>{{ cloudfall_clickhouse_node.address }}</interserver_http_host>
 </clickhouse>
 {% else %}
-     Clients on loopback only, in plain text: the native port and HTTP. -->
+     Clients, replication and Keeper's Raft on loopback only, in plain text. -->
 <clickhouse>
     <listen_host>127.0.0.1</listen_host>
+    <interserver_listen_host>127.0.0.1</interserver_listen_host>
     <tcp_port>{{ cloudfall_clickhouse_service.bind.port }}</tcp_port>
     <http_port>{{ cloudfall_clickhouse_http_port }}</http_port>
 </clickhouse>
