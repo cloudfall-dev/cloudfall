@@ -55,7 +55,10 @@ def _ansible_check(tmp_path: Path, output: str, status: int) -> dict[str, object
     )
 
     checks = json.loads(stdout.getvalue())["data"]["checks"]
-    return next(c for c in checks if c["name"] == "ansible-playbook")
+    check: dict[str, object] = next(
+        c for c in checks if c["name"] == "ansible-playbook"
+    )
+    return check
 
 
 @pytest.mark.parametrize("status", [0, 1])
