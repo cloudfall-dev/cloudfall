@@ -4224,7 +4224,7 @@ def _validate_clickhouse_version(
             document,
             ERROR_CLICKHOUSE_VERSION,
             f"ClickHouse {version.value} is not of a long-term support series "
-            "ClickHouse still maintains; the supported series are "
+            "Cloudfall installs; the supported series are "
             f"{clickhouse_series_text()}",
             "version",
         )
