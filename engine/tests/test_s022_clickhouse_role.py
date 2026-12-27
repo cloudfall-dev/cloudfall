@@ -375,6 +375,9 @@ def test_s022_3_a_listener_outside_loopback_is_refused() -> None:
         + '\nLISTEN 0 4096 [::]:9234 [::]:* users:(("clickhouse-serv",pid=9,fd=5))'
     )
     assert FILTERS.public_listeners(exposed) == ["[::]:9234 clickhouse-serv"]
+    # What ss prints for a socket on every IPv4 and IPv6 address
+    wide = sockets.replace("127.0.0.1:9234 0.0.0.0:*", "*:9234 *:*")
+    assert FILTERS.public_listeners(wide) == ["*:9234 clickhouse-serv"]
     refuse = _task(
         "Refuse a listener of ClickHouse or Keeper outside loopback", _tasks("main.yml")
     )

@@ -328,17 +328,19 @@ def test_s022_9_a_replica_requires_the_replication_credentials(
 
 
 # proves: S-022-4
-def test_s022_4_one_replica_renders_its_files_as_before(tmp_path: Path) -> None:
+def test_s022_4_one_replica_renders_only_loopback_listeners(tmp_path: Path) -> None:
     one = _service(replicas=["h1"], keeper={"servers": ["h1"]})
     variables = _variables(tmp_path, service=one, cloudfall_clickhouse_cluster={})
 
-    # A converge after this release changes no file and restarts no server
+    # Every listener is on loopback
     assert _render("90-cloudfall-listeners.xml.j2", variables) == (
         '<?xml version="1.0"?>\n'
         "<!-- Managed by Cloudfall: service clickhouse-main (S-022).\n"
-        "     Clients on loopback only, in plain text: the native port and HTTP. -->\n"
+        "     Clients, replication and Keeper's Raft on loopback only, in plain text. "
+        "-->\n"
         "<clickhouse>\n"
         "    <listen_host>127.0.0.1</listen_host>\n"
+        "    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"
         "    <tcp_port>9000</tcp_port>\n"
         "    <http_port>8123</http_port>\n"
         "</clickhouse>\n"
