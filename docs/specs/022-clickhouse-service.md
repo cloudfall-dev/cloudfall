@@ -409,8 +409,9 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
 - S-022-19: Each refusal listed under Validation fails `cloudfall config validate` with
   `CONFIG_INVALID` and its code; `version: 25.8.33.6`, `version: 26.3.12.1` and
   `version: 26.10.4.207` each fail with `service_clickhouse_version`; a version of a series
-  within 90 days of its end-of-support date validates with the warning `CLICKHOUSE_VERSION_ENDING` naming the date; one replica
-  in a production environment validates with `CLICKHOUSE_SINGLE_REPLICA`
+  within 90 days of its end-of-support date validates with the warning
+  `CLICKHOUSE_VERSION_ENDING` naming the date; one replica in a production environment
+  validates with `CLICKHOUSE_SINGLE_REPLICA`
 - S-022-20: With `clientAccess` of `allowedSources: [10.0.0.0/24]`, `events` connects to
   each replica from an allowed address on 9440 and on 8443 verifying the project CA, a plain
   connection to 9000 or 8123 from that address is refused, and each ruleset holds `ip saddr

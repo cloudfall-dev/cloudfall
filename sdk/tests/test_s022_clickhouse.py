@@ -24,6 +24,7 @@ from cloudfall.clickhouse import (
     ClickhouseSeries,
     ClickhouseVersion,
     supported_series,
+    supported_series_text,
 )
 from cloudfall.inventory import PlatformInventory
 from cloudfall.validation import clickhouse_warnings, validate_config
@@ -200,7 +201,6 @@ def test_s022_19_version_of_an_unsupported_series_is_refused(
     context = _refused_with(project, capsys, "service_clickhouse_version")
     assert context["field"] == "spec.clickhouse.version"
     assert version in context["message"]
-    assert context["message"].endswith("the supported series are 26.8")
 
 
 @pytest.mark.parametrize(
@@ -648,6 +648,7 @@ def test_the_supported_series_is_26_8_with_its_date() -> None:
     assert [(series.label, series.end_of_support) for series in SUPPORTED_SERIES] == [
         ("26.8", dt.date(2027, 8, 30)),
     ]
+    assert supported_series_text() == "26.8"
     assert supported_series(ClickhouseVersion("26.3.12.1")) is None
     assert supported_series(ClickhouseVersion("25.8.33.6")) is None
     assert supported_series(ClickhouseVersion("26.10.4.207")) is None

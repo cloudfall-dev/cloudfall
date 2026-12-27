@@ -83,7 +83,8 @@ def version_refusal(
                     f"{declared} is not of series {_label(current[:2])}, which a "
                     "server of the service has installed, and series "
                     f"{_label(following[0])} between them is one Cloudfall no "
-                    "longer installs: change the version one series at a time"
+                    "longer installs: change to it with an earlier Cloudfall "
+                    "release first"
                 )
             return (
                 f"{declared} is not of series {_label(current[:2])}, which a "

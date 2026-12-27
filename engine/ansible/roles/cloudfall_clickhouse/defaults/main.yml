@@ -162,7 +162,7 @@ cloudfall_clickhouse_supported_series:
   - "26.8"
 # The LTS series that left the table above, read only to order a change: a
 # server that has one installed moves to the next series, and no change skips
-# one, so 25.8 never goes straight to 26.8. None of them is installed.
+# one, so 25.8 never goes straight to 26.8. Cloudfall installs none of them.
 cloudfall_clickhouse_retired_series:
   - "26.3"
 # ClickHouse's packages carry the build as it is: 26.8.37.168.

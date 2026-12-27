@@ -45,6 +45,7 @@ NEW = "26.8.37.168"
 NEXT_SERIES = "27.3.1.1"
 # A build of the series that left the shipped table (#841), still installed
 RETIRED_SERIES = "26.3.12.1"
+BEFORE_RETIRED = "25.8.33.6"
 # The table once the next LTS series joins it: a change between two accepted
 # series is proved on it, whatever the shipped table holds
 TWO_SERIES = ["26.8", "27.3"]
@@ -893,7 +894,7 @@ def test_s022_14_a_series_that_left_the_table_still_orders_a_change() -> None:
     past = refusal([RETIRED_SERIES], NEXT_SERIES, TWO_SERIES, RETIRED)
     assert "nor of the next accepted series 26.8" in past
     # Dropping it makes no step of a skip: 25.8 to 26.8 passes over it
-    skipped = refusal(["25.8.33.6"], NEW, ACCEPTED, RETIRED)
+    skipped = refusal([BEFORE_RETIRED], NEW, ACCEPTED, RETIRED)
     assert "series 26.3 between them is one Cloudfall no longer installs" in skipped
     # Nobody goes back to it
     assert "no way back" in refusal([NEW], RETIRED_SERIES, ACCEPTED, RETIRED)
@@ -1023,22 +1024,28 @@ def test_s022_14_the_role_refuses_before_any_package_changes(
 
 # proves: S-022-14
 @pytest.mark.parametrize(
-    ("installed", "refused"),
+    ("home", "voter", "refused"),
     [
-        pytest.param(RETIRED_SERIES, "", id="the series that left"),
-        pytest.param("25.8.33.6", "no longer installs", id="the one before it"),
+        pytest.param(RETIRED_SERIES, RETIRED_SERIES, "", id="the series that left"),
+        pytest.param(
+            BEFORE_RETIRED, BEFORE_RETIRED, "no longer installs", id="the one before it"
+        ),
+        # The home's own step is fine: only the read of every server refuses
+        pytest.param(
+            RETIRED_SERIES, BEFORE_RETIRED, "no longer installs", id="the voter alone"
+        ),
     ],
 )
 @requires_ansible
 def test_s022_14_the_shipped_tables_take_a_server_off_the_series_that_left(
-    tmp_path: Path, installed: str, refused: str
+    tmp_path: Path, home: str, voter: str, refused: str
 ) -> None:
-    versions: dict[str, str | None] = dict.fromkeys(SERVERS, installed)
+    versions: dict[str, str | None] = {"h1": home, "h2": home, "h3": voter}
     ok, output = _refusals(
         tmp_path,
         {
             "cloudfall_clickhouse_service": _service(version=NEW),
-            "cloudfall_clickhouse_installed": _installed(installed),
+            "cloudfall_clickhouse_installed": _installed(home),
             "cloudfall_clickhouse_service_packages": _packages(versions),
         },
     )
@@ -1054,6 +1061,9 @@ def test_s022_14_the_shipped_tables_take_a_server_off_the_series_that_left(
         pytest.param(OLD, NEW, "", id="a later patch"),
         pytest.param(NEW, NEXT_SERIES, "", id="the next series"),
         pytest.param(RETIRED_SERIES, NEW, "", id="from the series that left"),
+        pytest.param(
+            BEFORE_RETIRED, NEW, "no longer installs", id="over the series that left"
+        ),
         pytest.param(NEW, OLD, "no way back", id="a downgrade"),
     ],
 )
