@@ -140,7 +140,9 @@ cloudfall_clickhouse_unhealthy_query: >-
 # - Keeper holds it at another host than its Server's address
 # - a fetch failed three times or more, the last in the past 90 seconds
 #   (ClickHouse tries again within 60)
-# - a table waits for its parts, holds none and receives none
+# - a table waits for its parts and holds none, while no fetch of any table
+#   receives data. ClickHouse fetches 16 parts at once for the whole server,
+#   so the other tables wait while a large one is copied
 # A part no active replica has is no failure to reach the other one. A cause
 # that lasts five minutes stops the converge.
 cloudfall_clickhouse_replicating_retries: 30
@@ -162,14 +164,16 @@ cloudfall_clickhouse_not_replicating_query: >-
   AND last_exception_time > now() - INTERVAL 90 SECOND
   LIMIT 5
   UNION ALL
-  SELECT DISTINCT concat('no part of ', database, '.', table, ' arrived yet') AS problem
+  SELECT concat('no part of ', database, '.', table, ' arrived yet',
+  if(max(postpone_reason) = '', '', concat(': ', max(postpone_reason)))) AS problem
   FROM system.replication_queue
   WHERE database IN ({{ cloudfall_clickhouse_declared_names }})
   AND type = 'GET_PART'
   AND last_exception NOT LIKE '%NO_REPLICA_HAS_PART%'
   AND (database, table) NOT IN (SELECT database, table FROM system.parts WHERE active)
-  AND (database, table) NOT IN (
-  SELECT database, table FROM system.replicated_fetches WHERE bytes_read_compressed > 0)
+  AND NOT EXISTS (
+  SELECT 1 FROM system.replicated_fetches WHERE bytes_read_compressed > 0)
+  GROUP BY database, table
   LIMIT 5
   FORMAT TSVRaw
 # The local addresses a server of a pair listens on by design: the

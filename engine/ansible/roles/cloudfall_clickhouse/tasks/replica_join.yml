@@ -68,8 +68,9 @@
 # A pair forms and answers while no part reaches the other replica: a fetch
 # that fails counts as unhealthy only after five minutes. So a replica Keeper
 # holds at another host than its Server's address, a fetch that keeps failing
-# or a table no part arrives for stops the converge with what ClickHouse said
-# (S-022-8). The home's own fetches are not read here
+# or a table without a part while nothing is copied stops the converge with
+# what ClickHouse said (S-022-8). A copy under way does not, however long it
+# takes. The home's own fetches are not read here
 - name: Wait until the replica fetches from the other one
   ansible.builtin.command:
     argv:
@@ -99,8 +100,7 @@
       {{ cloudfall_clickhouse_not_replicating.stdout | trim
          or cloudfall_clickhouse_not_replicating.stderr | trim }}.
       Rows inserted on one replica stay there until it does; converge again
-      once the replicas reach each other on port
-      {{ cloudfall_clickhouse_node.replicationPort }}
+      once the cause above is gone
   when: cloudfall_clickhouse_service.clickhouse.databases | length > 0
 
 - name: Wait until every replicated table of the replica is healthy

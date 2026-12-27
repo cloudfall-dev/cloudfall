@@ -1291,6 +1291,7 @@ def _fetch(error: str, tries: int, age: int) -> dict[str, object]:
     }
 
 
+FULL_POOL = "Not executing fetch of part all_0_0_0 because 16 fetches already executing"
 REFUSED = "Code: 210. Connection refused (NETWORK_ERROR), Stack trace (when copying)"
 
 
@@ -1311,8 +1312,12 @@ REFUSED = "Code: 210. Connection refused (NETWORK_ERROR), Stack trace (when copy
             {"fetches": [_fetch("", 0, 0)]},
             "no part of events.page_views arrived yet",
         ),
+        (
+            {"fetches": [{**_fetch("", 0, 0), "postponed": FULL_POOL}]},
+            f"no part of events.page_views arrived yet: {FULL_POOL}",
+        ),
     ],
-    ids=["registered-elsewhere", "fetch-fails", "nothing-arrives"],
+    ids=["registered-elsewhere", "fetch-fails", "nothing-arrives", "pool-hangs"],
 )
 def test_s022_8_a_pair_that_is_formed_but_does_not_replicate_stops_the_converge(
     tmp_path: Path, broken: dict[str, object], said: str
@@ -1327,6 +1332,8 @@ def test_s022_8_a_pair_that_is_formed_but_does_not_replicate_stops_the_converge(
     output = " ".join(done.stdout.split())
     assert "formed, but h2 does not replicate" in output
     assert said in output
+    # ClickHouse named the cause; the port may be fine
+    assert "9010" not in output.split("does not replicate", 1)[1]
 
 
 # proves: S-022-8
@@ -1348,6 +1355,31 @@ def test_s022_8_a_pair_that_replicates_passes_the_check(tmp_path: Path) -> None:
                 _fetch(REFUSED, 9, 200),
                 _fetch("No active replica has part (NO_REPLICA_HAS_PART)", 9, 1),
             ],
+        }
+    )
+
+    done, _ = replica.converge()
+
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+# proves: S-022-8, S-022-16
+@requires_ansible
+def test_s022_8_a_table_that_waits_for_a_large_copy_does_not_stop_the_converge(
+    tmp_path: Path,
+) -> None:
+    """ClickHouse fetches 16 parts at once for the whole server.
+
+    While those of one large table arrive, another table waits with no part, no
+    fetch and no error.
+    """
+    replica = SecondReplica(tmp_path)
+    waiting = {**_fetch("", 0, 0), "postponed": FULL_POOL}
+    replica.write_state(
+        {
+            **replica.state(),
+            "receiving": True,
+            "fetches": [{**_fetch("", 1, 0), "table": "archive"}, waiting],
         }
     )
 
