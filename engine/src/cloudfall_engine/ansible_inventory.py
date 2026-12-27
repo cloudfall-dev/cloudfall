@@ -348,14 +348,15 @@ def _rollout_order(inventory: PlatformInventory) -> list[ServerInventory]:
     order: list[ServerInventory] = []
     remaining = list(base)
     while remaining:
-        # The first server whose homes all ran, else the first left on a cycle:
-        # a server only waiting on a cycle still runs after it
-        ready = [item for item in remaining if not waiting[item.resource_id]]
-        server = (
-            ready[0]
-            if ready
-            else next(
-                item for item in remaining if _on_cycle(item.resource_id, waiting)
+        # The first server whose homes all ran, a home on a cycle with it aside:
+        # a server only waiting on a cycle still runs after it, and a server
+        # off every cluster still runs after the homes on a cycle
+        server = next(
+            item
+            for item in remaining
+            if all(
+                _waits_on(home, item.resource_id, waiting)
+                for home in waiting[item.resource_id]
             )
         )
         remaining.remove(server)
@@ -365,13 +366,15 @@ def _rollout_order(inventory: PlatformInventory) -> list[ServerInventory]:
     return order
 
 
-def _on_cycle(server: ResourceId, waiting: dict[ResourceId, set[ResourceId]]) -> bool:
-    """Return whether ``server`` waits, through other homes, on itself (#801)."""
+def _waits_on(
+    server: ResourceId, home_id: ResourceId, waiting: dict[ResourceId, set[ResourceId]]
+) -> bool:
+    """Return whether ``server`` waits, through other homes, on ``home_id`` (#801)."""
     seen: set[ResourceId] = set()
     stack = list(waiting[server])
     while stack:
         home = stack.pop()
-        if home == server:
+        if home == home_id:
             return True
         if home not in seen:
             seen.add(home)
