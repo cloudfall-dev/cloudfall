@@ -268,6 +268,10 @@ def test_start_command_variables_inside_a_word_expand_under_systemd(
         "migrate\ngunicorn",
         "run $'a\\tb'",
         'run a$"PORT"',
+        "run $'{PORT}'",
+        'run $"{PORT}"',
+        "run $\\{PORT}",
+        'run ${"PORT"}',
     ],
 )
 def test_start_command_with_shell_syntax_is_reported_not_imported(

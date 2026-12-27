@@ -479,9 +479,16 @@ def _systemd_word(word: _ShellWord) -> str:
             index += 1
             continue
         following = text[index + 1 : index + 2]
+        if following and word.segments[index + 1] != word.segments[index]:
+            # $'...' and $"..." mean different things in bash and in sh.
+            syntax = f"the $ before a quote or escape in {text!r}"
+            raise _UncarriedShellSyntaxError(syntax)
         if following == "{":
             braced = _SHELL_BRACED_VARIABLE.match(text, index)
-            if braced is None:
+            if braced is None or any(
+                word.segments[position] != word.segments[index]
+                for position in range(index, braced.end())
+            ):
                 syntax = f"the parameter expansion in {text!r}"
                 raise _UncarriedShellSyntaxError(syntax)
             parts.append(braced.group(0))
@@ -489,10 +496,6 @@ def _systemd_word(word: _ShellWord) -> str:
             continue
         if following and following in _SHELL_SPECIAL_PARAMETERS:
             syntax = f"the special parameter ${following}"
-            raise _UncarriedShellSyntaxError(syntax)
-        if following and word.segments[index + 1] != word.segments[index]:
-            # $'...' and $"..." mean different things in bash and in sh.
-            syntax = f"the $ before a quote or escape in {text!r}"
             raise _UncarriedShellSyntaxError(syntax)
         bare = _SHELL_NAME.match(text, index + 1)
         if bare is None:
