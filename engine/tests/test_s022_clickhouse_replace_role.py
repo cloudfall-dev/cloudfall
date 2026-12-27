@@ -521,6 +521,19 @@ class Server:
                     "cloudfall_clickhouse_healthy_retries": 1,
                     "cloudfall_clickhouse_healthy_delay": 0,
                     "cloudfall_clickhouse_report_directory": str(self.reports),
+                    "cloudfall_clickhouse_replicating_retries": 1,
+                    "cloudfall_clickhouse_replicating_delay": 0,
+                    "cloudfall_clickhouse_cluster": {
+                        "clickhouse-main": {
+                            "voters": _voters(
+                                cast("dict[str, Any]", service["clickhouse"])["keeper"][
+                                    "servers"
+                                ]
+                            ),
+                            "address": ADDRESSES[server],
+                            "replicationPort": 9010,
+                        }
+                    },
                 },
                 "tasks": [
                     {

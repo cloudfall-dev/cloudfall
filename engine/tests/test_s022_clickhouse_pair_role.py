@@ -248,7 +248,11 @@ def test_s022_9_a_replica_opens_only_the_pair_ports_on_its_ipv4(
     # Replication over TLS alone, on the server's IPv4
     assert _texts(listeners, "interserver_https_port") == ["9010"]
     assert _texts(listeners, "interserver_listen_host") == [ADDRESSES["h1"]]
-    assert _texts(listeners, "interserver_http_host") == [ADDRESSES["h1"]]
+    # The address the other replica fetches parts from. ClickHouse reads
+    # interserver_https_host for interserver_https_port, never the http one,
+    # and registers the server's hostname in Keeper without it (#840)
+    assert _texts(listeners, "interserver_https_host") == [ADDRESSES["h1"]]
+    assert listeners.find("interserver_http_host") is None
     keeper = _xml("92-cloudfall-keeper.xml.j2", _variables(tmp_path))
     # Keeper's clients over TLS alone; its voters come from the ensemble file
     assert _texts(keeper, "keeper_server/tcp_port_secure") == ["9281"]
@@ -1143,6 +1147,9 @@ class SecondReplica:
                     "cloudfall_clickhouse_client_config_path": str(self.config),
                     "cloudfall_clickhouse_healthy_retries": 1,
                     "cloudfall_clickhouse_healthy_delay": 0,
+                    "cloudfall_clickhouse_replicating_retries": 1,
+                    "cloudfall_clickhouse_replicating_delay": 0,
+                    "cloudfall_clickhouse_cluster": {"clickhouse-main": _node("h2")},
                     **extra,
                 },
                 "tasks": [
@@ -1258,6 +1265,126 @@ def test_s022_10_the_join_waits_until_every_table_is_healthy(tmp_path: Path) -> 
     state["replicas"][0].update(absolute_delay=1, queue_size=0)
     replica.write_state(state)
     done, _ = replica.converge()
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def _registered(hosts: dict[str, str]) -> list[dict[str, object]]:
+    return [
+        {
+            "database": "events",
+            "table": None,
+            "replica": server,
+            "active": 1,
+            "host": host,
+        }
+        for server, host in hosts.items()
+    ]
+
+
+def _fetch(error: str, tries: int, age: int) -> dict[str, object]:
+    return {
+        "database": "events",
+        "table": "page_views",
+        "error": error,
+        "tries": tries,
+        "age": age,
+    }
+
+
+FULL_POOL = "Not executing fetch of part all_0_0_0 because 16 fetches already executing"
+REFUSED = "Code: 210. Connection refused (NETWORK_ERROR), Stack trace (when copying)"
+
+
+# proves: S-022-8
+@requires_ansible
+@pytest.mark.parametrize(
+    ("broken", "said"),
+    [
+        (
+            {"registrations": _registered({"h2": "h2.example.internal"})},
+            "h2 is registered at h2.example.internal, not at 203.0.113.12",
+        ),
+        (
+            {"parts": ["page_views"], "fetches": [_fetch(REFUSED, 3, 5)]},
+            "a fetch of events.page_views failed: Code: 210. Connection refused",
+        ),
+        (
+            {"fetches": [_fetch("", 0, 0)]},
+            "no part of events.page_views arrived yet",
+        ),
+        (
+            {"fetches": [{**_fetch("", 0, 0), "postponed": FULL_POOL}]},
+            f"no part of events.page_views arrived yet: {FULL_POOL}",
+        ),
+    ],
+    ids=["registered-elsewhere", "fetch-fails", "nothing-arrives", "pool-hangs"],
+)
+def test_s022_8_a_pair_that_is_formed_but_does_not_replicate_stops_the_converge(
+    tmp_path: Path, broken: dict[str, object], said: str
+) -> None:
+    """None is unhealthy by S-022 yet: nothing in the queue is old (#840)."""
+    replica = SecondReplica(tmp_path)
+    replica.write_state({**replica.state(), **broken})
+
+    done, _ = replica.converge()
+
+    assert done.returncode != 0
+    output = " ".join(done.stdout.split())
+    assert "formed, but h2 does not replicate" in output
+    assert said in output
+    # ClickHouse named the cause; the port may be fine
+    assert "9010" not in output.split("does not replicate", 1)[1]
+
+
+# proves: S-022-8
+@requires_ansible
+def test_s022_8_a_pair_that_replicates_passes_the_check(tmp_path: Path) -> None:
+    replica = SecondReplica(tmp_path)
+    replica.write_state(
+        {
+            **replica.state(),
+            # A run limited to h2 may find the home as it was before #840
+            "registrations": _registered(
+                {"h1": "h1.example.internal", "h2": ADDRESSES["h2"]}
+            ),
+            # Part of a table is here; one fetch failed once, one long ago,
+            # and one part is on no active replica
+            "parts": ["page_views"],
+            "fetches": [
+                _fetch(REFUSED, 1, 1),
+                _fetch(REFUSED, 9, 200),
+                _fetch("No active replica has part (NO_REPLICA_HAS_PART)", 9, 1),
+            ],
+        }
+    )
+
+    done, _ = replica.converge()
+
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+# proves: S-022-8, S-022-16
+@requires_ansible
+def test_s022_8_a_table_that_waits_for_a_large_copy_does_not_stop_the_converge(
+    tmp_path: Path,
+) -> None:
+    """ClickHouse fetches 16 parts at once for the whole server.
+
+    While those of one large table arrive, another table waits with no part, no
+    fetch and no error.
+    """
+    replica = SecondReplica(tmp_path)
+    waiting = {**_fetch("", 0, 0), "postponed": FULL_POOL}
+    replica.write_state(
+        {
+            **replica.state(),
+            "receiving": True,
+            "fetches": [{**_fetch("", 1, 0), "table": "archive"}, waiting],
+        }
+    )
+
+    done, _ = replica.converge()
+
     assert done.returncode == 0, done.stdout + done.stderr
 
 
