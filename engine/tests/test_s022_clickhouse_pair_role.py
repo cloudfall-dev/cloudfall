@@ -248,7 +248,11 @@ def test_s022_9_a_replica_opens_only_the_pair_ports_on_its_ipv4(
     # Replication over TLS alone, on the server's IPv4
     assert _texts(listeners, "interserver_https_port") == ["9010"]
     assert _texts(listeners, "interserver_listen_host") == [ADDRESSES["h1"]]
-    assert _texts(listeners, "interserver_http_host") == [ADDRESSES["h1"]]
+    # The address the other replica fetches parts from. ClickHouse reads
+    # interserver_https_host for interserver_https_port, never the http one,
+    # and registers the server's hostname in Keeper without it (#840)
+    assert _texts(listeners, "interserver_https_host") == [ADDRESSES["h1"]]
+    assert listeners.find("interserver_http_host") is None
     keeper = _xml("92-cloudfall-keeper.xml.j2", _variables(tmp_path))
     # Keeper's clients over TLS alone; its voters come from the ensemble file
     assert _texts(keeper, "keeper_server/tcp_port_secure") == ["9281"]
