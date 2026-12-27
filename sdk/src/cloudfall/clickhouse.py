@@ -7,7 +7,8 @@ and no date, checked against the supported list in ClickHouse's
 ``SECURITY.md`` when a Cloudfall release is cut. A version outside the table
 fails validation; a version of a series within ``VERSION_ENDING_WINDOW`` of
 its date, or past it, validates with a warning. A series leaves the table in
-the next minor release of Cloudfall.
+the next minor release of Cloudfall, or sooner when the maintainer drops it, as
+26.3 was in #841.
 """
 
 from __future__ import annotations
@@ -141,9 +142,9 @@ class ClickhouseSeries:
 
 
 # Spec 022, Supported versions: the first release of each LTS series plus one
-# year, checked against ClickHouse's SECURITY.md when a release is cut.
+# year, checked against ClickHouse's SECURITY.md when a release is cut. A
+# series that leaves goes to the role's cloudfall_clickhouse_retired_series.
 SUPPORTED_SERIES: tuple[ClickhouseSeries, ...] = (
-    ClickhouseSeries(year=26, release=3, end_of_support=date(2027, 3, 27)),
     ClickhouseSeries(year=26, release=8, end_of_support=date(2027, 8, 30)),
 )
 

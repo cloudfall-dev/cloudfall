@@ -139,7 +139,8 @@
           and [cloudfall_clickhouse_installed_version]
             | cloudfall_clickhouse_version_refusal(
                 cloudfall_clickhouse_service.clickhouse.version,
-                cloudfall_clickhouse_supported_series)
+                cloudfall_clickhouse_supported_series,
+                cloudfall_clickhouse_retired_series)
             | length == 0
         )
     fail_msg: >-
@@ -151,7 +152,8 @@
         [cloudfall_clickhouse_installed_version]
         | cloudfall_clickhouse_version_refusal(
             cloudfall_clickhouse_service.clickhouse.version,
-            cloudfall_clickhouse_supported_series)
+            cloudfall_clickhouse_supported_series,
+            cloudfall_clickhouse_retired_series)
         or 'the version of every server changes from the home of the service, '
            ~ cloudfall_clickhouse_service.server
            ~ ', one server at a time; converge it with this server'

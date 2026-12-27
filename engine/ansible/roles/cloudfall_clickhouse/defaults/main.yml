@@ -159,8 +159,12 @@ cloudfall_clickhouse_series: >-
 # cloudfall.clickhouse.SUPPORTED_SERIES (a test compares them); a version
 # change takes its next accepted series from here too.
 cloudfall_clickhouse_supported_series:
-  - "26.3"
   - "26.8"
+# The LTS series that left the table above, read only to order a change: a
+# server that has one installed moves to the next series, and no change skips
+# one, so 25.8 never goes straight to 26.8. None of them is installed.
+cloudfall_clickhouse_retired_series:
+  - "26.3"
 # ClickHouse's packages carry the build as it is: 26.8.37.168.
 cloudfall_clickhouse_package_version: "{{ cloudfall_clickhouse_service.clickhouse.version }}"
 # What a replica installs, each at the declared version and held
@@ -278,7 +282,8 @@ cloudfall_clickhouse_version_refused: >-
     | cloudfall_clickhouse_known_versions
     | cloudfall_clickhouse_version_refusal(
         cloudfall_clickhouse_service.clickhouse.version,
-        cloudfall_clickhouse_supported_series)
+        cloudfall_clickhouse_supported_series,
+        cloudfall_clickhouse_retired_series)
   }}
 # The build each server with a package runs, as the home read it before any
 # host changed: a replica's server answers it, the third voter's Keeper runs
@@ -326,7 +331,8 @@ cloudfall_clickhouse_version_previewed: >-
     and [cloudfall_clickhouse_installed_version]
       | cloudfall_clickhouse_version_refusal(
           cloudfall_clickhouse_service.clickhouse.version,
-          cloudfall_clickhouse_supported_series)
+          cloudfall_clickhouse_supported_series,
+          cloudfall_clickhouse_retired_series)
       | length == 0
   }}
 # What accounts.yml reads before it changes anything, one JSON row a line.
