@@ -279,7 +279,9 @@ def test_s032_6_the_watchdog_goes_first_and_only_to_the_outside_watch(
         "matchers": ['alertname="cloudfall_watchdog"', 'cloudfall_rule="watchdog"'],
         "group_wait": "0s",
         "group_interval": "300s",
-        "repeat_interval": "300s",
+        # Shorter than group_interval: equal, Alertmanager left out every
+        # second call, 600 seconds apart (seen live, #747)
+        "repeat_interval": "150s",
     }
     assert "continue" not in routes[0]
     receivers = cast("list[dict[str, object]]", config["receivers"])

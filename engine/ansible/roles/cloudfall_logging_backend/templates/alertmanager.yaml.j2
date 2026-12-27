@@ -23,14 +23,18 @@ route:
 {% if outside_watch is not none %}
     # S-032: the watchdog goes to the outside watch's URL alone, every
     # everySeconds: the first route, and no continue, so no other route and
-    # none of the stack's own receivers ever gets it
+    # none of the stack's own receivers ever gets it. Alertmanager looks at
+    # the group every group_interval and sends again only when repeat_interval
+    # has passed since the last call was answered, which is a moment after the
+    # last look: were the two equal, every second call would be left out. Half
+    # leaves room for a slow answer and still sends at every look
     - receiver: cloudfall-outside-watch
       matchers:
         - 'alertname="cloudfall_watchdog"'
         - 'cloudfall_rule="watchdog"'
       group_wait: 0s
       group_interval: {{ outside_watch.everySeconds | int }}s
-      repeat_interval: {{ outside_watch.everySeconds | int }}s
+      repeat_interval: {{ (outside_watch.everySeconds | int) // 2 }}s
 {% endif %}
 {% if bridge_url is not none %}
     - receiver: cloudfall

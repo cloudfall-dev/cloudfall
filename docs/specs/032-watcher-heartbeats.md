@@ -186,8 +186,10 @@ With it:
   `environment`, `severity: none` and `cloudfall_rule: watchdog`
 - Alertmanager's configuration (`templates/alertmanager.yaml.j2`) gains a first child route,
   before every route S-030 adds, matching `alertname="cloudfall_watchdog"` and
-  `cloudfall_rule="watchdog"`, with `group_wait: 0s` and `group_interval` and
-  `repeat_interval` of `everySeconds`, and without `continue`. Its receiver is
+  `cloudfall_rule="watchdog"`, with `group_wait: 0s`, `group_interval` of `everySeconds`
+  and `repeat_interval` of half of it, and without `continue`. Alertmanager sends again
+  only when `repeat_interval` has passed since the last call was answered, so with the two
+  equal it leaves out every second call (seen in the proving run). Its receiver is
   `cloudfall-outside-watch`, one `webhook_configs` entry with
   `url_file: /etc/cloudfall/logging/outside-watch-url` and `send_resolved: false`. So the
   watchdog alert reaches the URL every `everySeconds` and never the stack's own receivers,
@@ -304,7 +306,7 @@ What `logging deploy` puts on the backend:
   `/api/v1/heartbeats/<id>` for `POST` only, behind client-certificate verification
 - S-032-6: With `outsideWatch`, the rendered rule file has `cloudfall_watchdog` with
   `vector(1)`; the Alertmanager configuration's first child route matches it, has
-  `group_interval` and `repeat_interval` of 300 seconds and no `continue`, and goes to
+  a `group_interval` of 300 seconds, a `repeat_interval` of 150 and no `continue`, and goes to
   `cloudfall-outside-watch`, whose webhook has `url_file` set to
   `/etc/cloudfall/logging/outside-watch-url` and `send_resolved: false`; `logging deploy`
   stages `outside-watch-url` once, outside `secret_files`, as a file `0640` with the group
