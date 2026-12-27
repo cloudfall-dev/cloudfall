@@ -200,6 +200,7 @@ def test_s022_19_version_of_an_unsupported_series_is_refused(
     context = _refused_with(project, capsys, "service_clickhouse_version")
     assert context["field"] == "spec.clickhouse.version"
     assert version in context["message"]
+    assert "not of a long-term support series Cloudfall installs" in context["message"]
 
 
 @pytest.mark.parametrize(
