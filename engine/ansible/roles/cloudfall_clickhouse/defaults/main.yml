@@ -136,6 +136,42 @@ cloudfall_clickhouse_unhealthy_query: >-
   AND (is_readonly OR absolute_delay >= 300
   OR (queue_size > 0 AND queue_oldest_time < now() - INTERVAL 300 SECOND))
   FORMAT JSONEachRow
+# Why the joining replica does not replicate, a line for each cause:
+# - Keeper holds it at another host than its Server's address
+# - a fetch failed three times or more, the last in the past 90 seconds
+#   (ClickHouse tries again within 60)
+# - a table waits for its parts, holds none and receives none
+# A part no active replica has is no failure to reach the other one. A cause
+# that lasts five minutes stops the converge.
+cloudfall_clickhouse_replicating_retries: 30
+cloudfall_clickhouse_replicating_delay: 10
+cloudfall_clickhouse_not_replicating_query: >-
+  SELECT concat(database_replica_name, ' is registered at ', host_name,
+  ', not at {{ cloudfall_clickhouse_node.address }}') AS problem
+  FROM system.clusters
+  WHERE cluster IN ({{ cloudfall_clickhouse_declared_names }})
+  AND database_replica_name = '{{ cloudfall_server_id }}'
+  AND host_name != '{{ cloudfall_clickhouse_node.address }}'
+  UNION ALL
+  SELECT DISTINCT concat('a fetch of ', database, '.', table, ' failed: ',
+  splitByString(', Stack trace', last_exception)[1]) AS problem
+  FROM system.replication_queue
+  WHERE database IN ({{ cloudfall_clickhouse_declared_names }})
+  AND type = 'GET_PART' AND last_exception != '' AND num_tries >= 3
+  AND last_exception NOT LIKE '%NO_REPLICA_HAS_PART%'
+  AND last_exception_time > now() - INTERVAL 90 SECOND
+  LIMIT 5
+  UNION ALL
+  SELECT DISTINCT concat('no part of ', database, '.', table, ' arrived yet') AS problem
+  FROM system.replication_queue
+  WHERE database IN ({{ cloudfall_clickhouse_declared_names }})
+  AND type = 'GET_PART'
+  AND last_exception NOT LIKE '%NO_REPLICA_HAS_PART%'
+  AND (database, table) NOT IN (SELECT database, table FROM system.parts WHERE active)
+  AND (database, table) NOT IN (
+  SELECT database, table FROM system.replicated_fetches WHERE bytes_read_compressed > 0)
+  LIMIT 5
+  FORMAT TSVRaw
 # The local addresses a server of a pair listens on by design: the
 # replication port on a replica, Keeper's client port and Raft on each voter,
 # all on its IPv4; with one replica, none (S-022-3).

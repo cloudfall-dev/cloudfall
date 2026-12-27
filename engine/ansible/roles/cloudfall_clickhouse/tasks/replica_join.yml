@@ -5,6 +5,8 @@
 # and fetches their parts from the other replica, and the role waits until
 # every replicated table is healthy. The users and grants are in Keeper
 # already. A replica that holds them changes nothing and fetches nothing.
+# Before the wait it makes sure the pair replicates at all: parts are fetched
+# from the address each replica registered in Keeper.
 - name: Read the replica's databases
   ansible.builtin.command:
     argv:
@@ -62,6 +64,44 @@
   loop_control:
     label: "{{ item.name }}"
   changed_when: false
+
+# A pair forms and answers while no part reaches the other replica: a fetch
+# that fails counts as unhealthy only after five minutes. So a replica Keeper
+# holds at another host than its Server's address, a fetch that keeps failing
+# or a table no part arrives for stops the converge with what ClickHouse said
+# (S-022-8). The home's own fetches are not read here
+- name: Wait until the replica fetches from the other one
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_clickhouse_client }}"
+      - --config-file
+      - "{{ cloudfall_clickhouse_client_config_path }}"
+      - --query
+      - "{{ cloudfall_clickhouse_not_replicating_query }}"
+  register: cloudfall_clickhouse_not_replicating
+  changed_when: false
+  failed_when: false
+  retries: "{{ cloudfall_clickhouse_replicating_retries }}"
+  delay: "{{ cloudfall_clickhouse_replicating_delay }}"
+  until: >-
+    cloudfall_clickhouse_not_replicating.rc == 0
+    and cloudfall_clickhouse_not_replicating.stdout | trim == ''
+  when: cloudfall_clickhouse_service.clickhouse.databases | length > 0
+
+- name: Stop when the replica does not fetch from the other one
+  ansible.builtin.assert:
+    that:
+      - cloudfall_clickhouse_not_replicating.rc == 0
+      - cloudfall_clickhouse_not_replicating.stdout | trim == ''
+    fail_msg: >-
+      The pair of ClickHouse service {{ cloudfall_clickhouse_service.id }} is
+      formed, but {{ cloudfall_server_id }} does not replicate:
+      {{ cloudfall_clickhouse_not_replicating.stdout | trim
+         or cloudfall_clickhouse_not_replicating.stderr | trim }}.
+      Rows inserted on one replica stay there until it does; converge again
+      once the replicas reach each other on port
+      {{ cloudfall_clickhouse_node.replicationPort }}
+  when: cloudfall_clickhouse_service.clickhouse.databases | length > 0
 
 - name: Wait until every replicated table of the replica is healthy
   ansible.builtin.command:
