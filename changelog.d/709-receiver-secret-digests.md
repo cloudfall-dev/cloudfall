@@ -1,6 +1,6 @@
 ### Changed
 
-- `logging deploy --yes` no longer gives a digest for an application receiver's GitHub token or signing key: their entries under `data.delivered` keep `server`, `name`, `path` and `replaces` but carry no `sha256`, since the digest of a short key is enough to find it. Every other delivered file keeps its `sha256` (#709)
+- `logging deploy --yes` no longer gives a digest for an application receiver's GitHub token or signing key: their entries under `data.delivered` keep `server`, `name`, `path` and `replaces` but carry no `sha256`, since the digest of a short key is enough to find it. Since #778 no other stored secret's entry carries one either; only a certificate's keeps its `sha256` (#709)
 
 ### Added
 
