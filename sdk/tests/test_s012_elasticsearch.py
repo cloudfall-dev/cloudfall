@@ -789,6 +789,62 @@ def test_elasticsearch_node_port_taken_by_another_service_is_refused(
     _refused_with(project, capsys, "service_port_conflict")
 
 
+def _redis_on_h2(port: int) -> dict[str, object]:
+    return {
+        "apiVersion": "cloudfall/v1",
+        "kind": "Service",
+        "metadata": {"id": "redis-cache"},
+        "spec": {
+            "serviceKind": "redis",
+            "environment": "production",
+            "server": "h2",
+            "bind": {"address": "127.0.0.1", "port": port},
+            "redis": {"maxmemoryMb": 256, "appendOnly": True},
+            "backup": {
+                "directory": "/var/backups/cloudfall/redis-cache",
+                "onCalendar": "*-*-* 03:00:00 UTC",
+                "retentionDays": 7,
+            },
+        },
+    }
+
+
+def test_another_service_on_a_cluster_node_s_transport_port_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = write_project(
+        tmp_path / "project",
+        elasticsearch_service(
+            nodes=["h1", "h2"], snapshotRepository=SNAPSHOT_REPOSITORY
+        ),
+        _redis_on_h2(9300),
+        servers=("h1", "h2"),
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 80, document
+    assert document["error"]["context"]["code"] == "service_port_conflict"
+    message = document["error"]["message"]
+    assert "the transport port of Service/search-main" in message
+    assert "Service/redis-cache" in message
+
+
+def test_a_node_of_one_takes_no_fixed_transport_port(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = write_project(
+        tmp_path / "project",
+        elasticsearch_service(server="h2"),
+        _redis_on_h2(9300),
+        servers=("h2",),
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 0, document
+
+
 # S-012-16: supported lines and their end-of-life dates
 
 

@@ -498,6 +498,66 @@ def test_node_port_taken_by_another_service_is_refused(
     _refused_with(project, capsys, "service_port_conflict")
 
 
+def _redis(server: str, port: int) -> dict[str, object]:
+    return {
+        "apiVersion": "cloudfall/v1",
+        "kind": "Service",
+        "metadata": {"id": "redis-cache", "description": "Cache"},
+        "spec": {
+            "serviceKind": "redis",
+            "environment": "production",
+            "server": server,
+            "bind": {"address": "127.0.0.1", "port": port},
+            "redis": {"maxmemoryMb": 256, "appendOnly": True},
+            "backup": {
+                "directory": "/var/backups/cloudfall/redis-cache",
+                "onCalendar": "*-*-* 03:00:00 UTC",
+                "retentionDays": 7,
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("port", "role"),
+    [
+        (4369, "epmd"),
+        (25672, "distribution"),
+        (15692, "metrics"),
+        (5671, "client TLS"),
+    ],
+)
+def test_another_service_on_a_node_s_secondary_port_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], port: int, role: str
+) -> None:
+    project = write_project(
+        tmp_path / "project", rabbitmq_service(), _redis("h3", port)
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 80, document
+    assert document["error"]["context"]["code"] == "service_port_conflict"
+    message = document["error"]["message"]
+    assert f"the {role} port of Service/rabbitmq-main" in message
+    assert "Service/redis-cache" in message
+
+
+def test_the_client_tls_port_counts_only_with_client_access(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = write_project(
+        tmp_path / "project",
+        _one_node(vhosts=None),
+        _redis("h1", 5671),
+        servers=ONE_NODE,
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 0, document
+
+
 # S-023-18: the warnings
 
 

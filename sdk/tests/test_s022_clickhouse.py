@@ -571,6 +571,83 @@ def test_replica_port_taken_by_another_service_is_refused(
     _refused_with(project, capsys, "service_port_conflict")
 
 
+def _redis(server: str, port: int) -> dict[str, object]:
+    return {
+        "apiVersion": "cloudfall/v1",
+        "kind": "Service",
+        "metadata": {"id": "redis-cache", "description": "Cache"},
+        "spec": {
+            "serviceKind": "redis",
+            "environment": "production",
+            "server": server,
+            "bind": {"address": "127.0.0.1", "port": port},
+            "redis": {"maxmemoryMb": 256, "appendOnly": True},
+            "backup": {
+                "directory": "/var/backups/cloudfall/redis-cache",
+                "onCalendar": "*-*-* 03:00:00 UTC",
+                "retentionDays": 7,
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("server", "port", "role"),
+    [
+        ("h2", 8123, "HTTP"),
+        ("h2", 9010, "replication"),
+        ("h2", 8443, "HTTPS"),
+        ("h2", 9440, "native TLS"),
+        ("h3", 9281, "Keeper client"),
+        ("h3", 9234, "Raft"),
+    ],
+)
+def test_another_service_on_a_pair_s_secondary_port_is_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    server: str,
+    port: int,
+    role: str,
+) -> None:
+    project = write_project(
+        tmp_path / "project", clickhouse_service(), _redis(server, port)
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 80, document
+    assert document["error"]["context"]["code"] == "service_port_conflict"
+    message = document["error"]["message"]
+    assert f"the {role} port of Service/clickhouse-main" in message
+    assert "Service/redis-cache" in message
+
+
+@pytest.mark.parametrize(("port", "role"), [(9181, "Keeper client"), (9234, "Raft")])
+def test_another_service_on_one_replica_s_keeper_port_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], port: int, role: str
+) -> None:
+    project = write_project(
+        tmp_path / "project", _one_replica(), _redis("h1", port), servers=ONE_SERVER
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 80, document
+    assert f"the {role} port of Service/clickhouse-main" in document["error"]["message"]
+
+
+def test_one_replica_takes_no_pair_port(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = write_project(
+        tmp_path / "project", _one_replica(), _redis("h1", 9010), servers=ONE_SERVER
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 0, document
+
+
 # S-022-19: the warnings
 
 

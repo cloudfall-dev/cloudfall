@@ -121,6 +121,36 @@ def test_s011_8_a_gateway_port_another_service_takes_is_refused(
     assert "redis-cache" in payload["error"]["message"]
 
 
+@pytest.mark.parametrize(
+    ("port", "role"),
+    [
+        (3000, "grafana"),
+        (3100, "backend"),
+        (9096, "backend gRPC"),
+        (9090, "metrics.backend"),
+        (9093, "alerting.alertmanager"),
+        (12345, "collector"),
+    ],
+)
+def test_a_stack_port_a_service_takes_on_its_server_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], port: int, role: str
+) -> None:
+    project = _project(tmp_path)
+    redis = project / "services" / "redis-cache.yaml"
+    _replace(redis, "    port: 6379\n", f"    port: {port}\n")
+
+    exit_code = main(
+        ["config", "validate", "--project", str(project), "--schemas", str(SCHEMAS)]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 80, payload
+    assert payload["error"]["context"]["code"] == "service_port_conflict"
+    message = payload["error"]["message"]
+    assert f"the {role} port of LoggingStack/operations" in message
+    assert "Service/redis-cache" in message
+
+
 def test_a_port_the_baseline_opens_to_everyone_needs_no_rule(tmp_path: Path) -> None:
     project = _project(tmp_path)
     _replace(project / "servers" / "h2.yaml", H2_NETWORK, "")
