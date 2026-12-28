@@ -188,12 +188,8 @@ routine and widen what it can carry, in rough priority order:
   ✔ over an Elasticsearch service, at its cluster's version, with view and
   edit access for declared users, publishing through a Domain, its
   dashboards in the cluster's snapshots, and audit
-  ([spec 024](docs/specs/024-kibana-service.md)); RabbitMQ on one node or
-  three, with its profiles, rolling version changes, definitions backups,
-  audit of drift, the cluster and its queues, and metrics on the services
-  dashboard ([spec 023](docs/specs/023-rabbitmq-service.md)), with node
-  replacement and its guide pending; MySQL and Percona Server as a kind of
-  their own, and the rest, pending)
+  ([spec 024](docs/specs/024-kibana-service.md)); MySQL and Percona Server
+  as a kind of their own, and the rest, pending)
 - **Render API import** ✔ — `cloudfall import render-api` maps a live
   workspace with real environment values and database-URL rewriting; cron
   jobs arrive with their schedules in the gap report, and modeling them as
