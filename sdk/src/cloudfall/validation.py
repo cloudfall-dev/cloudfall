@@ -54,6 +54,8 @@ from cloudfall.domain import (
     HOST_DOWN_RULE_ID,
     OPERATOR_ROUTE_ID,
     WATCHDOG_RULE_ID,
+    AbsolutePath,
+    AgeRecipient,
     AlertRuleSource,
     ConnectionAddress,
     DomainRoutePath,
@@ -61,6 +63,7 @@ from cloudfall.domain import (
     HttpsWebhookUrl,
     IpAddress,
     IpNetworkCidr,
+    LinuxUser,
     OpenSshPublicKey,
     RawDocument,
     ResourceDocument,
@@ -71,6 +74,7 @@ from cloudfall.domain import (
     RuntimeType,
     ServiceKind,
     SourceLocation,
+    SshHostKey,
     SshPublicKeyLifecycle,
     TcpPort,
     TelegramChatId,
@@ -142,6 +146,7 @@ _SCHEMA_FILES: Mapping[ResourceKind, str] = {
     ResourceKind.SERVICE: "service.schema.json",
     ResourceKind.ALERT_RULE: "alert-rule.schema.json",
     ResourceKind.ALERT_CHANNEL: "alert-channel.schema.json",
+    ResourceKind.BACKUP_TARGET: "backup-target.schema.json",
     ResourceKind.OPERATOR_POLICY: "operator-policy.schema.json",
 }
 _YAML_SUFFIXES = frozenset({".yaml", ".yml"})
@@ -1545,6 +1550,7 @@ def _validate_service_references(
             field_path=("spec", "environment"),
         )
         raise ConfigValidationError(issue)
+    _validate_service_off_host(document, spec, index)
 
     if spec.get("serviceKind") == "postgresql":
         _validate_postgresql_service(document, spec, server, index)
@@ -6154,6 +6160,106 @@ def _require_alert_channel(
         raise ConfigValidationError(issue)
 
 
+_BACKUP_TARGET_FIELDS: Mapping[str, Callable[[object], object]] = {
+    "host": ConnectionAddress.from_boundary,
+    "user": LinuxUser.from_boundary,
+    "path": AbsolutePath.from_boundary,
+    "hostKey": SshHostKey.from_boundary,
+}
+
+
+def _validate_backup_target_references(
+    document: ResourceDocument,
+    spec: Mapping[str, object],
+    index: Mapping[ResourceKey, ResourceDocument],
+) -> None:
+    """Check each SFTP field as the inventory reads it (S-026).
+
+    The schema's ``$`` lets a trailing newline through, which a host key
+    line, a user or a host must never carry.
+    """
+    del index
+    sftp = _required_mapping(spec, "sftp", document.source)
+    for field, parse in _BACKUP_TARGET_FIELDS.items():
+        try:
+            parse(sftp.get(field))
+        except (TypeError, ValueError) as error:
+            issue = ValidationIssue(
+                code="backup_target_field_invalid",
+                message=(
+                    f"BackupTarget/{document.key.resource_id} sftp.{field}: {error}"
+                ),
+                source=document.source,
+                field_path=("spec", "sftp", field),
+            )
+            raise ConfigValidationError(issue) from error
+
+
+# The kinds whose backup writes files to backup.directory, the files a copy
+# takes off the host (S-026)
+_OFF_HOST_KINDS = frozenset(
+    {
+        ServiceKind.POSTGRESQL.value,
+        ServiceKind.REDIS.value,
+        ServiceKind.MARIADB.value,
+        ServiceKind.RABBITMQ.value,
+    }
+)
+
+
+def _validate_service_off_host(
+    document: ResourceDocument,
+    spec: Mapping[str, object],
+    index: Mapping[ResourceKey, ResourceDocument],
+) -> None:
+    """Refuse an ``offHost`` copy that can't go where it says (S-026)."""
+    backup = spec.get("backup")
+    off_host = backup.get("offHost") if isinstance(backup, dict) else None
+    if not isinstance(off_host, dict):
+        return
+    field_path: tuple[str | int, ...] = ("spec", "backup", "offHost")
+    kind = spec.get("serviceKind")
+    if kind not in _OFF_HOST_KINDS:
+        issue = ValidationIssue(
+            code="service_backup_off_host_kind",
+            message=(
+                f"backup.offHost applies to the kinds whose backup writes files "
+                f"to backup.directory ({', '.join(sorted(_OFF_HOST_KINDS))}), "
+                f"not to {kind}"
+            ),
+            source=document.source,
+            field_path=field_path,
+        )
+        raise ConfigValidationError(issue)
+    target = off_host.get("target")
+    if not isinstance(target, str) or not any(
+        key.kind is ResourceKind.BACKUP_TARGET and key.resource_id.value == target
+        for key in index
+    ):
+        issue = ValidationIssue(
+            code="backup_target_missing",
+            message=f"no BackupTarget {target} is declared",
+            source=document.source,
+            field_path=(*field_path, "target"),
+        )
+        raise ConfigValidationError(issue)
+    encryption = off_host.get("encryption")
+    age = encryption.get("age") if isinstance(encryption, dict) else None
+    recipients = age.get("recipients") if isinstance(age, dict) else None
+    listed = recipients if isinstance(recipients, list) else []
+    for position, recipient in enumerate(listed):
+        try:
+            AgeRecipient.from_boundary(recipient)
+        except (TypeError, ValueError) as error:
+            issue = ValidationIssue(
+                code="service_backup_age_recipient_invalid",
+                message=str(error),
+                source=document.source,
+                field_path=(*field_path, "encryption", "age", "recipients", position),
+            )
+            raise ConfigValidationError(issue) from error
+
+
 def _validate_alert_rule_references(
     document: ResourceDocument,
     spec: Mapping[str, object],
@@ -6313,5 +6419,6 @@ _REFERENCE_VALIDATORS: Mapping[
     ResourceKind.SERVICE: _validate_service_references,
     ResourceKind.ALERT_RULE: _validate_alert_rule_references,
     ResourceKind.ALERT_CHANNEL: _validate_alert_channel_references,
+    ResourceKind.BACKUP_TARGET: _validate_backup_target_references,
     ResourceKind.OPERATOR_POLICY: _validate_operator_policy_references,
 }
