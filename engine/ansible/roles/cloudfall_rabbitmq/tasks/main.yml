@@ -214,15 +214,13 @@
   when: cloudfall_rabbitmq_home | bool
 
 # Before any task that could change or restart the node too (S-023-31): a
-# cluster of more than one member keeps the mode it was created in, which the
-# majority check's read of its members tells
+# cluster of more than one member keeps the mode it was created in. Every
+# node's own process and membership tell it, read from here, so a node that
+# is stopped, or not installed yet, still finds the running others
 - name: Refuse a change of interNodeTraffic on a running cluster
   ansible.builtin.import_tasks: inter_node.yml
   when:
     - cloudfall_rabbitmq_clustered | bool
-    - cloudfall_rabbitmq_installed.rc == 0
-    - cloudfall_rabbitmq_installed.stdout.startswith('installed|')
-    - cloudfall_rabbitmq_membership.members | length > 1
 
 - name: Install the RabbitMQ repository and the Erlang of the Debian release
   ansible.builtin.import_tasks: package.yml

@@ -1,45 +1,94 @@
 ---
 # The mode is chosen when the cluster is created (S-023, Traffic between
 # nodes): a plain node and a TLS node do not connect, in either direction, so
-# interNodeTraffic can't change one node at a time. A node that runs as a
-# member of a cluster of more than one, in the other mode than the declared
-# one, stops the converge here, before any task that could change or restart
-# it, and the services converge answers it with PRECONDITION (S-023-31). The
-# home runs first, so the cluster's first node to find it stops every node.
-# One node of profile: cluster has no link yet, and converges to the
-# declared mode.
-- name: Read the process of the running node
+# interNodeTraffic can't change one node at a time. Whichever node converges
+# first reads every node of the cluster, delegated to each, before any task
+# that could change or restart one: a node that runs as a member of a cluster
+# of more than one, in the other mode than the declared one, stops the
+# converge on every node, and the services converge answers it with
+# PRECONDITION (S-023-31). A stopped home still finds its running peers. A
+# node that does not run, or can't be reached, has no mode to compare; one
+# node of profile: cluster has no link yet, and converges to the declared
+# mode. Each read takes the node's own systemctl, /proc and
+# rabbitmq-diagnostics when its variables name them.
+- name: Read the process of each node's RabbitMQ
   ansible.builtin.command:
     argv:
-      - "{{ cloudfall_rabbitmq_systemctl }}"
+      - >-
+        {{ hostvars[item].cloudfall_rabbitmq_systemctl
+           | default(cloudfall_rabbitmq_systemctl) }}
       - show
       - --property=MainPID
       - --value
       - rabbitmq-server.service
-  register: cloudfall_rabbitmq_main_pid
-  # A node that does not run has no mode to compare
+  delegate_to: "{{ item }}"
+  loop: "{{ cloudfall_rabbitmq_service.rabbitmq.nodes }}"
+  register: cloudfall_rabbitmq_main_pids
   failed_when: false
+  ignore_unreachable: true
   changed_when: false
   check_mode: false
 
-- name: Read the arguments the running node started with
+- name: Read the arguments each running node started with
   ansible.builtin.slurp:
-    src: "{{ cloudfall_rabbitmq_proc_directory }}/{{ cloudfall_rabbitmq_main_pid.stdout | trim }}/cmdline"
-  register: cloudfall_rabbitmq_node_cmdline
+    src: >-
+      {{ hostvars[item.item].cloudfall_rabbitmq_proc_directory
+         | default(cloudfall_rabbitmq_proc_directory) }}/{{ item.stdout | trim }}/cmdline
+  delegate_to: "{{ item.item }}"
+  loop: "{{ cloudfall_rabbitmq_main_pids.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: cloudfall_rabbitmq_node_cmdlines
   failed_when: false
+  ignore_unreachable: true
   when:
-    - cloudfall_rabbitmq_main_pid.rc == 0
-    - cloudfall_rabbitmq_main_pid.stdout | trim is match('^[1-9][0-9]*$')
+    - not (item.unreachable | default(false))
+    - item.rc | default(1) == 0
+    - item.stdout | default('') | trim is match('^[1-9][0-9]*$')
 
-- name: Plan the running node's inter-node mode
+# "More than one member" is what the running node itself reports, so a node
+# alone in its cluster keeps the carve-out whatever the others' state
+- name: Read the cluster each running node is a member of
+  ansible.builtin.command:
+    argv:
+      - >-
+        {{ hostvars[item.item.item].cloudfall_rabbitmq_diagnostics
+           | default(cloudfall_rabbitmq_diagnostics) }}
+      - --quiet
+      - --formatter
+      - json
+      - cluster_status
+  delegate_to: "{{ item.item.item }}"
+  loop: "{{ cloudfall_rabbitmq_node_cmdlines.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+  register: cloudfall_rabbitmq_node_memberships
+  failed_when: false
+  ignore_unreachable: true
+  changed_when: false
+  check_mode: false
+  when: item.content is defined
+
+- name: Plan the running members' inter-node mode
+  ansible.builtin.set_fact:
+    cloudfall_rabbitmq_inter_node_others: >-
+      {{
+        cloudfall_rabbitmq_node_memberships.results
+        | cloudfall_rabbitmq_member_modes
+        | dict2items
+        | rejectattr('value', 'equalto', cloudfall_rabbitmq_inter_node_traffic)
+        | list
+      }}
+
+- name: Name the member that runs the other mode
   ansible.builtin.set_fact:
     cloudfall_rabbitmq_running_inter_node: >-
-      {{
-        cloudfall_rabbitmq_node_cmdline.content | b64decode
-        | cloudfall_rabbitmq_distribution_mode
-        if cloudfall_rabbitmq_node_cmdline.content is defined
-        else ''
-      }}
+      {{ (cloudfall_rabbitmq_inter_node_others | first).value
+         if cloudfall_rabbitmq_inter_node_others else '' }}
+    cloudfall_rabbitmq_inter_node_runner: >-
+      {{ 'rabbit@' ~ hostvars[(cloudfall_rabbitmq_inter_node_others | first).key]
+           .cloudfall_hostname.split('.')[0]
+         if cloudfall_rabbitmq_inter_node_others else '' }}
 
 - name: Report the converge refused for a change of interNodeTraffic
   ansible.builtin.copy:

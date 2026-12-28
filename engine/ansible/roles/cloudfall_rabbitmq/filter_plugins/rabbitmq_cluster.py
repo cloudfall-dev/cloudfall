@@ -11,6 +11,7 @@ Ansible loads this file itself; it imports nothing from the SDK.
 
 from __future__ import annotations
 
+import base64
 import json
 from itertools import pairwise
 from typing import TYPE_CHECKING, cast
@@ -82,6 +83,39 @@ def distribution_mode(cmdline: str) -> str:
     return "plain"
 
 
+def member_modes(reads: list[dict[str, object]]) -> dict[str, str]:
+    """Return the inter-node mode of each node that runs as a member of more than one.
+
+    ``reads`` are the results of the looped ``cluster_status`` read of
+    ``inter_node.yml``, one per node: each holds, as its ``item``, the slurp
+    of the node's ``cmdline``, whose own ``item`` is the read of its process,
+    whose ``item`` is the server. A node that does not run, can't be reached,
+    or is alone in its cluster has no link to keep, and adds nothing (S-023,
+    Traffic between nodes).
+    """
+    modes: dict[str, str] = {}
+    for read in reads:
+        if read.get("skipped") or read.get("unreachable") or read.get("rc") != 0:
+            continue
+        cmdline = cast("dict[str, object]", read["item"])
+        process = cast("dict[str, object]", cmdline["item"])
+        server = process["item"]
+        content = cmdline["content"]
+        stdout = read["stdout"]
+        if not (
+            isinstance(server, str)
+            and isinstance(content, str)
+            and isinstance(stdout, str)
+        ):
+            message = "a node's process, arguments or cluster read is malformed"
+            raise ClusterStatusError(message)
+        members = cast("list[str]", membership(stdout)["members"])
+        if len(members) > 1:
+            arguments = base64.b64decode(content, validate=True).decode()
+            modes[server] = distribution_mode(arguments)
+    return modes
+
+
 class FilterModule:
     """The role's cluster filters."""
 
@@ -91,4 +125,5 @@ class FilterModule:
             "cloudfall_rabbitmq_membership": membership,
             "cloudfall_rabbitmq_hosts_lines": hosts_lines,
             "cloudfall_rabbitmq_distribution_mode": distribution_mode,
+            "cloudfall_rabbitmq_member_modes": member_modes,
         }
