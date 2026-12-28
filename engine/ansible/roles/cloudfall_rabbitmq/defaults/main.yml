@@ -239,13 +239,14 @@ cloudfall_rabbitmq_no_majority_message: >-
 # refused before anything changes (S-023-31): the services converge turns the
 # report into PRECONDITION.
 cloudfall_rabbitmq_inter_node_change_code: service_rabbitmq_inter_node_traffic_change
-# Where the running node's process is found, and the arguments it started with
+# Where a running node's process is found, and the arguments it started with;
+# a node's own variables may name others for it (inter_node.yml)
 cloudfall_rabbitmq_systemctl: /usr/bin/systemctl
 cloudfall_rabbitmq_proc_directory: /proc
 cloudfall_rabbitmq_inter_node_change_message: >-
   RabbitMQ service {{ cloudfall_rabbitmq_service.id }} runs interNodeTraffic:
   {{ cloudfall_rabbitmq_running_inter_node }} on
-  {{ cloudfall_rabbitmq_node_name }}, and its declaration says
+  {{ cloudfall_rabbitmq_inter_node_runner }}, and its declaration says
   {{ cloudfall_rabbitmq_inter_node_traffic }}: a plain node and a TLS node do
   not connect, so the mode is chosen when the cluster is created and does not
   change on a running cluster. Nothing on {{ cloudfall_server_id }} changed and
