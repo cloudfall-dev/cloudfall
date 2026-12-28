@@ -809,9 +809,11 @@ def _redis_on_h2(port: int) -> dict[str, object]:
     }
 
 
-def test_another_service_on_a_cluster_node_s_transport_port_is_refused(
+def test_a_loopback_service_on_a_cluster_node_s_transport_port_validates(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # transport.host is the node's IPv4 alone, so a Service on 127.0.0.1
+    # binds the same port
     project = write_project(
         tmp_path / "project",
         elasticsearch_service(
@@ -823,11 +825,26 @@ def test_another_service_on_a_cluster_node_s_transport_port_is_refused(
 
     exit_code, document = _validate(project, capsys)
 
+    assert exit_code == 0, document
+
+
+def test_a_loopback_service_on_a_cluster_node_s_http_port_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = write_project(
+        tmp_path / "project",
+        elasticsearch_service(
+            nodes=["h1", "h2"], snapshotRepository=SNAPSHOT_REPOSITORY
+        ),
+        _redis_on_h2(9200),
+        servers=("h1", "h2"),
+    )
+
+    exit_code, document = _validate(project, capsys)
+
     assert exit_code == 80, document
     assert document["error"]["context"]["code"] == "service_port_conflict"
-    message = document["error"]["message"]
-    assert "the transport port of Service/search-main" in message
-    assert "Service/redis-cache" in message
+    assert "the client port of Service/search-main" in document["error"]["message"]
 
 
 def test_a_node_of_one_takes_no_fixed_transport_port(

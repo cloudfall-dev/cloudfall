@@ -595,11 +595,7 @@ def _redis(server: str, port: int) -> dict[str, object]:
     ("server", "port", "role"),
     [
         ("h2", 8123, "HTTP"),
-        ("h2", 9010, "replication"),
-        ("h2", 8443, "HTTPS"),
-        ("h2", 9440, "native TLS"),
         ("h3", 9281, "Keeper client"),
-        ("h3", 9234, "Raft"),
     ],
 )
 def test_another_service_on_a_pair_s_secondary_port_is_refused(
@@ -646,6 +642,47 @@ def test_one_replica_takes_no_pair_port(
     exit_code, document = _validate(project, capsys)
 
     assert exit_code == 0, document
+
+
+@pytest.mark.parametrize(
+    ("server", "port"),
+    [("h2", 9010), ("h2", 8443), ("h2", 9440), ("h2", 9234), ("h3", 9234)],
+)
+def test_a_loopback_service_on_a_port_a_pair_takes_on_its_ipv4_validates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], server: str, port: int
+) -> None:
+    # A pair's replication port and Raft, and the TLS client ports of
+    # clientAccess, listen at the server's IPv4 alone, so a Service on
+    # 127.0.0.1 binds the same port
+    project = write_project(
+        tmp_path / "project", clickhouse_service(), _redis(server, port)
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 0, document
+
+
+@pytest.mark.parametrize(
+    ("server", "port", "role"),
+    [("h2", 8123, "HTTP"), ("h2", 9281, "Keeper client")],
+)
+def test_a_loopback_service_on_a_replica_s_loopback_port_is_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    server: str,
+    port: int,
+    role: str,
+) -> None:
+    project = write_project(
+        tmp_path / "project", clickhouse_service(), _redis(server, port)
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 80, document
+    assert document["error"]["context"]["code"] == "service_port_conflict"
+    assert f"the {role} port of Service/clickhouse-main" in document["error"]["message"]
 
 
 # S-022-19: the warnings
