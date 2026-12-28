@@ -532,6 +532,46 @@ def test_a_report_that_cannot_be_parsed_is_refused(
     assert refused.value.__cause__ is not None
 
 
+class UnreadableReport(Recorder):
+    """The role's report as bytes the controller can't decode."""
+
+    def __init__(self, content: bytes, returncode: int) -> None:
+        """Write ``content`` as mariadb-replica's report when services.yml runs."""
+        super().__init__(None, returncode)
+        self.content = content
+
+    def __call__(self, step: ExecutionStep) -> Finished:
+        """Run as the recorder does, then leave the unreadable report."""
+        finished = super().__call__(step)
+        if step.argv[-1].endswith("services.yml"):
+            extra = json.loads(step.argv[step.argv.index("--extra-vars") + 1])
+            directory = Path(str(extra[REPORT_DIRECTORY_VARIABLE]))
+            (directory / "mariadb-replica.json").write_bytes(self.content)
+        return finished
+
+
+@pytest.mark.parametrize("returncode", [0, 2], ids=["passed", "failed"])
+@pytest.mark.parametrize(
+    "content",
+    [b"not json", b"\xff{}", b"[" * 100_000, b'{"service": "x", "outcome": "?"}'],
+    ids=["not json", "not utf-8", "deep nesting", "malformed"],
+)
+def test_a_replication_report_that_cannot_be_read_ends_in_a_lifecycle_error(
+    tmp_path: Path, content: bytes, returncode: int
+) -> None:
+    """#889: the command's own error naming the file, whether the run passed."""
+    project = _project(tmp_path, SECRETS)
+
+    with pytest.raises(LifecycleError) as error:
+        _converge(project, UnreadableReport(content, returncode), [])
+
+    assert error.value.code == "lifecycle_execution_failed"
+    assert error.value.context["file"] == "mariadb-replica.json"
+    assert "replication report mariadb-replica.json" in error.value.detail
+    assert content.decode(errors="replace")[:20] not in error.value.detail
+    assert isinstance(error.value.__cause__, ValueError)
+
+
 CLOUDFALL = Path(sys.executable).with_name("cloudfall")
 FAKE_SOPS = f"""#!{sys.executable}
 import sys
