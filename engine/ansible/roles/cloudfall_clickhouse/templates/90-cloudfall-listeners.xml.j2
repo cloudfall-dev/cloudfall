@@ -63,6 +63,12 @@
     <tcp_port>{{ cloudfall_clickhouse_service.bind.port }}</tcp_port>
     <http_port>{{ cloudfall_clickhouse_http_port }}</http_port>
     <protocols>
+        <tcp>
+            <type>tcp</type>
+        </tcp>
+        <http>
+            <type>http</type>
+        </http>
         <native_tls>
             <type>tls</type>
             <impl>tcp</impl>

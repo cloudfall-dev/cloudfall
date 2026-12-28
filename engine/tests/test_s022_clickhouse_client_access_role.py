@@ -188,9 +188,16 @@ def test_s022_20_tls_on_the_declared_ipv4_and_plain_on_loopback_only() -> None:
         )
         for item in listeners.findall("protocols/*")
     ] == [
+        (["tcp"], [], [], []),
+        (["http"], [], [], []),
         (["tls"], ["tcp"], [ADDRESS], ["9440"]),
         (["tls"], ["http"], [ADDRESS], ["8443"]),
     ]
+    # ClickHouse reads an impl as the name of another entry of protocols:
+    # each names one that has a type, or TLS wraps no handler
+    entries = {item.tag: item for item in listeners.findall("protocols/*")}
+    for item in listeners.findall("protocols/*/impl"):
+        assert _texts(entries[str(item.text)], "type"), item.text
     tls = _xml("96-cloudfall-tls.xml.j2", _variables())
     assert _texts(tls, "openSSL/server/certificateFile") == [CERTIFICATE_PATH.value]
     assert _texts(tls, "openSSL/server/privateKeyFile") == [KEY_PATH.value]
