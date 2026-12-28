@@ -21,6 +21,7 @@ from cloudfall.application_receivers import (
 )
 from cloudfall.clickhouse import CLOUDFALL_USER as CLICKHOUSE_USER
 from cloudfall.clickhouse import SYSTEM_DATABASES as CLICKHOUSE_SYSTEM_DATABASES
+from cloudfall.clickhouse import supported_series as clickhouse_supported_series
 from cloudfall.clickhouse_cluster import is_pair as is_clickhouse_pair
 from cloudfall.dashboards import bundled_dashboards
 from cloudfall.domain import ResourceKind, Sha256Digest
@@ -47,6 +48,8 @@ from cloudfall.rabbitmq import OWNER_TAG_PREFIX as RABBITMQ_OWNER_TAG_PREFIX
 from cloudfall.rabbitmq_cluster import is_cluster as is_rabbitmq_cluster
 from cloudfall.rabbitmq_cluster import node_name as rabbitmq_node_name
 from cloudfall.requirements import (
+    CLICKHOUSE_KEEPER_PACKAGE,
+    CLICKHOUSE_REPLICA_PACKAGES,
     ELASTICSEARCH_PACKAGE,
     KIBANA_PACKAGE,
     MARIADB_CA_PATH,
@@ -102,6 +105,10 @@ _MAX_PORT = 65535
 _MINIMUM_SOCKET_FIELDS = 5
 ELASTICSEARCH_UNIT = "elasticsearch.service"
 MARIADB_UNIT = "mariadb.service"
+CLICKHOUSE_SERVER_UNIT = "clickhouse-server.service"
+"""What runs on a replica of a ClickHouse service, Keeper inside it (S-022)."""
+CLICKHOUSE_KEEPER_UNIT = "clickhouse-keeper.service"
+"""What runs on the third voter of a ClickHouse pair, Keeper alone (S-022)."""
 MARIADB_SETTINGS_PATH = "/etc/mysql/mariadb.conf.d/90-cloudfall.cnf"
 """The one file the MariaDB role writes its managed settings to (S-019)."""
 MARIADB_LAG_LIMIT_SECONDS = 300
@@ -300,6 +307,15 @@ def audit_inventory(
                 and server.resource_id in service.elasticsearch.nodes
             ),
             rabbitmq_nodes=rabbitmq_nodes,
+            clickhouse_servers=tuple(
+                service
+                for service in inventory.services
+                if service.clickhouse is not None
+                and (
+                    server.resource_id in service.clickhouse.replicas
+                    or server.resource_id in service.clickhouse.keeper_servers
+                )
+            ),
             clickhouse_pairs=tuple(
                 service
                 for service in inventory.services
@@ -348,6 +364,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     stack_alerting: LoggingAlerting | None = None,
     elasticsearch_nodes: tuple[ServiceInventory, ...] = (),
     rabbitmq_nodes: Mapping[ResourceId, tuple[str, ...]] | None = None,
+    clickhouse_servers: tuple[ServiceInventory, ...] = (),
     clickhouse_pairs: tuple[ServiceInventory, ...] = (),
     kibana: tuple[_KibanaContext, ...] = (),
 ) -> ServerAudit:
@@ -406,6 +423,11 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     for context in kibana:
         checks.extend(_audit_kibana(context, snapshot))
     checks.extend(_audit_rabbitmq_accounts(services, snapshot))
+    checks.extend(
+        check
+        for service in clickhouse_servers
+        for check in _audit_clickhouse_server(service, server, snapshot)
+    )
     checks.extend(_audit_clickhouse_accounts(services, snapshot))
     checks.extend(_audit_rabbitmq_cluster(services, rabbitmq_nodes, snapshot))
     checks.extend(_audit_clickhouse_cluster(clickhouse_pairs, snapshot))
@@ -2125,6 +2147,102 @@ def _audit_rabbitmq_accounts(
             continue
         checks.append(_rabbitmq_accounts_check(name, desired, entry))
     return tuple(checks)
+
+
+def _audit_clickhouse_server(
+    service: ServiceInventory,
+    server: ServerInventory,
+    snapshot: ObservedServerSnapshot,
+) -> tuple[AuditCheck, ...]:
+    """Check one server of a ClickHouse service; every check only reads (S-022-21).
+
+    A replica holds ``clickhouse-server``, ``clickhouse-client`` and
+    ``clickhouse-common-static`` at ``version`` and runs the server; the
+    third voter holds ``clickhouse-keeper`` at ``version`` alone and runs it.
+    Each server's own observation says it, so a server left on another
+    build, or with its unit stopped, is reported on that server.
+    """
+    clickhouse = service.clickhouse
+    if clickhouse is None:
+        return ()
+    service_id = service.resource_id.value
+    replica = server.resource_id in clickhouse.replicas
+    names = (
+        tuple(package.value for package in CLICKHOUSE_REPLICA_PACKAGES)
+        if replica
+        else (CLICKHOUSE_KEEPER_PACKAGE.value,)
+    )
+    version = clickhouse.version.value
+    installed: dict[str, list[str]] = {name: [] for name in names}
+    for entry in _mapping_sequence(snapshot.spec, "packages"):
+        name = _string(entry, "name")
+        if name in installed:
+            installed[name].append(_string(entry, "version"))
+    unit_name = CLICKHOUSE_SERVER_UNIT if replica else CLICKHOUSE_KEEPER_UNIT
+    unit = _optional_mapping(_mapping(snapshot.spec, "services").get(unit_name))
+    unit_observed = (
+        None
+        if unit is None
+        else {"state": _string(unit, "state"), "status": _string(unit, "status")}
+    )
+    unit_desired = {"state": "running", "status": "enabled"}
+    return (
+        _comparison(
+            f"clickhouse.version[{service_id}]",
+            {"packages": dict.fromkeys(names, version)},
+            {"packages": installed},
+            matches=all(found == [version] for found in installed.values()),
+        ),
+        _audit_clickhouse_series(service, snapshot),
+        _comparison(
+            f"clickhouse.unit[{service_id}]",
+            {"unit": unit_name, **unit_desired},
+            unit_observed,
+            matches=unit_observed == unit_desired,
+        ),
+    )
+
+
+def _audit_clickhouse_series(
+    service: ServiceInventory, snapshot: ObservedServerSnapshot
+) -> AuditCheck:
+    """Report a service whose series is past its end of support (S-022)."""
+    clickhouse = service.clickhouse
+    if clickhouse is None:
+        message = f"not a ClickHouse service: {service.resource_id.value}"
+        raise ValueError(message)
+    check = f"clickhouse.series[{service.resource_id.value}]"
+    version = clickhouse.version.value
+    series = clickhouse_supported_series(clickhouse.version)
+    observed_on = datetime.fromisoformat(_string(snapshot.spec, "observedAt")).date()
+    if series is None:
+        return AuditCheck(
+            check=check,
+            status=AuditStatus.DRIFT,
+            desired={"supported": True},
+            observed={"version": version, "series": None},
+            message=(
+                f"ClickHouse {version} is of no supported series; Cloudfall "
+                "installs only LTS series ClickHouse still maintains"
+            ),
+        )
+    ended = observed_on >= series.end_of_support
+    return AuditCheck(
+        check=check,
+        status=AuditStatus.DRIFT if ended else AuditStatus.COMPLIANT,
+        desired={
+            "series": series.label,
+            "endOfSupport": series.end_of_support.isoformat(),
+        },
+        observed={"version": version, "on": observed_on.isoformat()},
+        message=(
+            f"the service runs an unsupported version: series {series.label} "
+            f"reached its end of support on {series.end_of_support.isoformat()}"
+            if ended
+            else f"series {series.label} is supported until "
+            f"{series.end_of_support.isoformat()}"
+        ),
+    )
 
 
 def _audit_clickhouse_accounts(
