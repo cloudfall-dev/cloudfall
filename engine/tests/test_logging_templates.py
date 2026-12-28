@@ -84,6 +84,36 @@ def test_backend_templates_render_safe_endpoints() -> None:
     assert "-config.file=/etc/loki/cloudfall-operations.yaml" in loki_override
 
 
+@pytest.mark.parametrize(
+    ("listen_address", "listen_line"),
+    [
+        ("::", "    listen [::]:3101 ssl ipv6only=off;\n"),
+        ("0.0.0.0", "    listen 0.0.0.0:3101 ssl;\n"),  # noqa: S104 - a rendered value.
+    ],
+)
+def test_gateway_listens_on_every_address_it_declares(
+    listen_address: str, listen_line: str
+) -> None:
+    # nginx binds [::] to IPv6 alone unless told ipv6only=off, while every
+    # collector reaches the gateway at the backend's IPv4 (#908).
+    stack = copy.deepcopy(_logging_stack())
+    gateway_settings = cast("dict[str, object]", stack["gateway"])
+    gateway_settings["listenAddress"] = listen_address
+
+    gateway = _render(
+        BACKEND_TEMPLATES,
+        "nginx-loki-gateway.conf.j2",
+        cloudfall_logging_backend_stack=stack,
+    )
+
+    listen_lines = [
+        line + "\n"
+        for line in gateway.splitlines()
+        if line.strip().startswith("listen")
+    ]
+    assert listen_lines == [listen_line]
+
+
 def test_backend_metrics_templates_render_loopback_prometheus() -> None:
     stack = _logging_stack()
     context = {"cloudfall_logging_backend_stack": stack}
@@ -233,15 +263,11 @@ def test_backend_prometheus_config_targets_declared_alertmanager() -> None:
     )
 
     alertmanagers = prometheus["alerting"]["alertmanagers"]
-    assert alertmanagers == [
-        {"static_configs": [{"targets": ["127.0.0.1:9093"]}]}
-    ]
+    assert alertmanagers == [{"static_configs": [{"targets": ["127.0.0.1:9093"]}]}]
 
 
 def test_backend_prometheus_config_omits_alerting_when_undeclared() -> None:
-    stack = {
-        key: value for key, value in _logging_stack().items() if key != "alerting"
-    }
+    stack = {key: value for key, value in _logging_stack().items() if key != "alerting"}
     prometheus = yaml.safe_load(
         _render(
             BACKEND_TEMPLATES,
@@ -271,17 +297,11 @@ def test_collector_template_renders_postgres_exporter_for_declared_metrics() -> 
         '?host=/var/run/postgresql&sslmode=disable"' in rendered
     )
     assert 'prometheus.scrape "postgresql_main"' in rendered
-    assert (
-        "forward_to      = [prometheus.relabel.postgresql_main.receiver]"
-        in rendered
-    )
+    assert "forward_to      = [prometheus.relabel.postgresql_main.receiver]" in rendered
     assert 'replacement  = "postgresql-main"' in rendered
     assert 'prometheus.exporter.redis "redis_cache"' in rendered
     assert 'redis_addr = "127.0.0.1:6379"' in rendered
-    assert (
-        "targets         = prometheus.exporter.redis.redis_cache.targets"
-        in rendered
-    )
+    assert "targets         = prometheus.exporter.redis.redis_cache.targets" in rendered
     assert 'replacement  = "redis-cache"' in rendered
     assert "password" not in rendered
 
