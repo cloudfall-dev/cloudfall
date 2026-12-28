@@ -152,6 +152,16 @@ argument_specs:
       cloudfall_logging_collector_elasticsearch_ca_path:
         type: path
         default: /etc/elasticsearch/certs/ca.crt
+      cloudfall_logging_collector_clickhouse_metrics_port:
+        type: int
+        default: 9363
+        description: >-
+          The loopback port a ClickHouse replica or the third voter's Keeper
+          serves its metrics on
+      cloudfall_logging_collector_clickhouse_metrics_path:
+        type: str
+        default: /metrics
+        description: The path of that endpoint
   # services.yml re-renders the exporters of a converged host (#329)
   exporters:
     short_description: Re-render the Alloy files where logging deploy set Alloy up

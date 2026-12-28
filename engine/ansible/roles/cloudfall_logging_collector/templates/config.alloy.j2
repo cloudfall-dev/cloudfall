@@ -215,6 +215,31 @@ prometheus.scrape "{{ component }}" {
 {% endif %}
 }
 {% endif %}
+{% if service.metrics is defined and service.serviceKind == 'clickhouse' %}
+{% set component = service.id | replace('-', '_') %}
+{# The endpoint ClickHouse, or the third voter's Keeper, serves on loopback:
+   one scrape on each replica and voter, none on another server (S-022) #}
+
+prometheus.relabel "{{ component }}" {
+  forward_to = [prometheus.remote_write.cloudfall.receiver]
+
+  rule {
+    target_label = "service"
+    replacement  = "{{ service.id }}"
+  }
+}
+
+prometheus.scrape "{{ component }}" {
+  targets         = [{"__address__" = "127.0.0.1:{{ cloudfall_logging_collector_clickhouse_metrics_port }}"}]
+  metrics_path    = "{{ cloudfall_logging_collector_clickhouse_metrics_path }}"
+  job_name        = "{{ service.id }}"
+  forward_to      = [prometheus.relabel.{{ component }}.receiver]
+  scrape_interval = "{{ scrape_seconds }}s"
+{% if scrape_seconds < 10 %}
+  scrape_timeout  = "{{ scrape_seconds }}s"
+{% endif %}
+}
+{% endif %}
 {% endfor %}
 {% for item in cloudfall_logging_collector_stack.collectors.files %}
 {% if cloudfall_server_id in item.servers %}
