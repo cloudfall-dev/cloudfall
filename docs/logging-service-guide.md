@@ -114,6 +114,10 @@ Private keys and the password must not be world-readable. The roles verify all
 files before installing packages, then apply the minimum service-readable
 ownership and modes.
 
+The gateway's `listenAddress` is `0.0.0.0` or `::`. With `::` the gateway
+takes its port on every IPv4 and IPv6 address of the backend, since collectors
+reach it at the backend's IPv4 address, or `127.0.0.1` on the backend itself.
+
 The gateway port needs no firewall entry by hand: `logging deploy` opens it on
 the backend to each remote collector's addresses only, so a collector behind a
 default-deny firewall needs an IP, as its `address` or a `network` block.
