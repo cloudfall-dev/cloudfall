@@ -8,12 +8,12 @@
         <disks>
             <{{ cloudfall_clickhouse_backup_disk }}>
                 <type>local</type>
-                <path>{{ cloudfall_clickhouse_service.backup.directory }}/</path>
+                <path>{{ cloudfall_clickhouse_service.backup.directory | e }}/</path>
             </{{ cloudfall_clickhouse_backup_disk }}>
         </disks>
     </storage_configuration>
     <backups>
         <allowed_disk>{{ cloudfall_clickhouse_backup_disk }}</allowed_disk>
-        <allowed_path>{{ cloudfall_clickhouse_service.backup.directory }}/</allowed_path>
+        <allowed_path>{{ cloudfall_clickhouse_service.backup.directory | e }}/</allowed_path>
     </backups>
 </clickhouse>
