@@ -75,6 +75,19 @@ argument_specs:
                 type: dict
           backup:
             type: dict
+            required: true
+            options:
+              directory:
+                type: path
+                required: true
+              onCalendar:
+                type: str
+                required: true
+              restoreCheckOnCalendar:
+                type: str
+              retentionDays:
+                type: int
+                required: true
           metrics:
             type: dict
       cloudfall_clickhouse_files:

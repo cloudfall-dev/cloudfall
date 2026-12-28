@@ -1,0 +1,71 @@
+---
+# The backups and the restore drill (S-022, Backups and the restore drill), on
+# the service's home only: run by their timers and by cloudfall backup run /
+# verify through backup.yml, as clickhouse, which owns the backup directory
+# the server writes the backups to and reads the cloudfall client
+# configuration. The backup directory itself is made with the backup disk, in
+# main.yml, before the server starts with it.
+- name: Install the backup script
+  ansible.builtin.template:
+    src: backup.sh.j2
+    dest: /usr/local/sbin/cloudfall-clickhouse-backup
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the restore-check script
+  ansible.builtin.template:
+    src: restore-check.sh.j2
+    dest: /usr/local/sbin/cloudfall-clickhouse-restore-check
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the backup service unit
+  ansible.builtin.template:
+    src: backup.service.j2
+    dest: /etc/systemd/system/cloudfall-clickhouse-backup.service
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the backup timer unit
+  ansible.builtin.template:
+    src: backup.timer.j2
+    dest: /etc/systemd/system/cloudfall-clickhouse-backup.timer
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Enable the backup timer
+  ansible.builtin.systemd_service:
+    name: cloudfall-clickhouse-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Install the restore-drill service unit
+  ansible.builtin.template:
+    src: restore-check.service.j2
+    dest: /etc/systemd/system/cloudfall-clickhouse-restore-check.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: cloudfall_clickhouse_service.backup.restoreCheckOnCalendar is defined
+
+- name: Install the restore-drill timer unit
+  ansible.builtin.template:
+    src: restore-check.timer.j2
+    dest: /etc/systemd/system/cloudfall-clickhouse-restore-check.timer
+    owner: root
+    group: root
+    mode: "0644"
+  when: cloudfall_clickhouse_service.backup.restoreCheckOnCalendar is defined
+
+- name: Enable the restore-drill timer
+  ansible.builtin.systemd_service:
+    name: cloudfall-clickhouse-restore-check.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  when: cloudfall_clickhouse_service.backup.restoreCheckOnCalendar is defined

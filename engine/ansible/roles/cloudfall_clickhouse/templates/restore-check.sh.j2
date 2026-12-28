@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# Managed by Cloudfall. Local changes will be overwritten.
+# Restores the newest backup of service {{ cloudfall_clickhouse_service.id }}
+# one declared database at a time into a scratch database, compares its
+# MergeTree tables and the rows of each with the count file written beside the
+# backup, and drops the scratch database again, also when the drill fails.
+# The count file was summed from the parts the backup holds, so rows written
+# since then cannot make them disagree.
+#
+# The scratch database is Atomic and made on this server alone, so the other
+# replica never creates it, and RESTORE must find it (create_database
+# must-exist) rather than make a Replicated one on the live database's Keeper
+# path. Its tables take Keeper paths of their own, from the identifiers the
+# restore gives them, and the drop removes them from Keeper, which the drill
+# checks. A table whose Keeper path is literal, not made from its identifier,
+# would restore onto the path of the live table, so it is refused before
+# anything is restored.
+set -euo pipefail
+shopt -s nullglob
+export LC_ALL=C
+
+backup_directory="{{ cloudfall_clickhouse_service.backup.directory }}"
+service="{{ cloudfall_clickhouse_service.id }}"
+disk="{{ cloudfall_clickhouse_backup_disk }}"
+data_path="{{ cloudfall_clickhouse_data_path }}"
+databases=({% for database in cloudfall_clickhouse_service.clickhouse.databases %} "{{ database.name }}"{% endfor %} )
+scratch="{{ cloudfall_clickhouse_scratch_database }}"
+marker="{{ cloudfall_clickhouse_scratch_comment }}"
+made_scratch=0
+
+client() {
+  "{{ cloudfall_clickhouse_client }}" \
+    --config-file "{{ cloudfall_clickhouse_client_config_path }}" "$@"
+}
+
+# The status of the BACKUP or RESTORE of id once the server ended it: run
+# ASYNC, a long one outlasts no client timeout.
+wait_for() {
+  local id="$1" running="$2" status
+  while :; do
+    status="$(client --query "SELECT status FROM system.backups
+      WHERE id = '${id}' FORMAT TSVRaw")"
+    if [ "${status}" != "${running}" ]; then
+      printf '%s' "${status}"
+      return 0
+    fi
+    sleep {{ cloudfall_clickhouse_backup_poll_seconds }}
+  done
+}
+
+# SYNC: an Atomic database otherwise drops its tables, and their Keeper
+# paths, minutes later.
+drop_scratch() {
+  client --query "DROP DATABASE ${scratch} SYNC"
+  made_scratch=0
+}
+
+cleanup() {
+  local status=$?
+  if [ "${made_scratch}" = 1 ] && ! drop_scratch; then
+    echo "could not drop the scratch database ${scratch}" >&2
+    status=1
+  fi
+  exit "${status}"
+}
+trap cleanup EXIT
+
+# Makes the scratch database. One the drill left behind (the host stopped
+# mid-drill) is dropped first; a database of that name the drill did not
+# make is left as it is, and the drill stops.
+create_scratch() {
+  local found
+  found="$(client --query "SELECT concat('comment:', comment)
+    FROM system.databases WHERE name = '${scratch}' FORMAT TSVRaw")"
+  if [ -n "${found}" ] && [ "${found}" != "comment:${marker}" ]; then
+    echo "restore check stopped: a database named ${scratch} exists that" \
+      "the restore drill did not make; it is left as it is" >&2
+    exit 1
+  fi
+  if [ -n "${found}" ]; then
+    drop_scratch
+  fi
+  client --query "CREATE DATABASE ${scratch} ENGINE = Atomic COMMENT '${marker}'"
+  made_scratch=1
+}
+
+unescape() {
+  printf '%b' "${1//%/\\x}"
+}
+
+# "database.table (path)" of each replicated table of the backup whose
+# Keeper path is written out and holds no {uuid}.
+literal_tables() {
+  local database file match path code
+  for database in "${databases[@]}"; do
+    for file in "${latest}/metadata/${database}/"*.sql; do
+      code=0
+      match="$(grep -Eo -m 1 "ENGINE = Replicated[A-Za-z]*MergeTree\\('[^']*'" \
+        "${file}")" || code=$?
+      if [ "${code}" -gt 1 ]; then
+        exit "${code}"
+      fi
+      if [ -z "${match}" ]; then
+        continue
+      fi
+      match="${match%%$'\n'*}"
+      path="${match#*\(\'}"
+      path="${path%\'}"
+      case "${path}" in
+        *'{uuid}'*) ;;
+        *)
+          path="${file##*/}"
+          printf '%s.%s (%s)\n' "${database}" \
+            "$(unescape "${path%.sql}")" "${match#*\(}"
+          ;;
+      esac
+    done
+  done
+}
+
+# Fails when restoring a database would leave the data volume with less than
+# a tenth of its space: the restore takes about what its parts take in the
+# backup.
+check_space() {
+  local database="$1" need size avail
+  need=0
+  if [ -d "${latest}/data/${database}" ]; then
+    need="$(du -sb -- "${latest}/data/${database}" | cut -f 1)"
+  fi
+  read -r size avail < <(df -B1 --output=size,avail -- "${data_path}" | tail -n 1)
+  if [ $(((avail - need) * 10)) -lt "${size}" ]; then
+    echo "restore check failed for ${database}: restoring its ${need} bytes" \
+      "would leave ${data_path} with less than a tenth of its ${size} bytes" \
+      "(${avail} available)" >&2
+    exit 1
+  fi
+}
+
+# "<tables> tables, <rows> rows" of count lines.
+totals() {
+  awk -F '\t' '{ rows += $2 }
+    END { printf "%d tables, %.0f rows\n", NR, rows }' <<<"$1"
+}
+
+drill() {
+  local database="$1" expected restored paths path missing unexpected answer
+  local id status left
+  if [ ! -f "${latest}/metadata/${database}.sql" ]; then
+    echo "restore check failed for ${database}: ${latest} holds no such" \
+      "database" >&2
+    exit 1
+  fi
+  expected="$(awk -F '\t' -v database="${database}" \
+    '$1 == database { print $2 "\t" $3 }' "${counts}" | sort)"
+  check_space "${database}"
+  create_scratch
+  answer="$(client --query "RESTORE DATABASE ${database} AS ${scratch}
+    FROM Disk('${disk}', '${latest##*/}')
+    SETTINGS create_database = 'must-exist', allow_different_database_def = 1
+    ASYNC FORMAT TSVRaw")"
+  id="${answer%%$'\t'*}"
+  status="$(wait_for "${id}" RESTORING)"
+  if [ "${status}" != "RESTORED" ]; then
+    echo "restore check failed for ${database}: the restore of ${latest}" \
+      "ended as ${status:-no status}, not RESTORED: $(client --query "SELECT
+        error FROM system.backups WHERE id = '${id}' FORMAT TSVRaw")" >&2
+    exit 1
+  fi
+  restored="$(client --query "SELECT name, total_rows FROM system.tables
+    WHERE database = '${scratch}' AND engine LIKE '%MergeTree'
+      AND NOT startsWith(name, '.inner') FORMAT TSVRaw" | sort)"
+  paths="$(client --query "SELECT zookeeper_path FROM system.replicas
+    WHERE database = '${scratch}' FORMAT TSVRaw")"
+  drop_scratch
+  # The drop removed every Keeper path of the scratch tables. A table's owner
+  # writes its path, so it goes to the server as a parameter, never as SQL.
+  while IFS= read -r path; do
+    if [ -z "${path}" ]; then
+      continue
+    fi
+    left="$(client --param_path="${path%/*}" --param_name="${path##*/}" \
+      --query "SELECT count() FROM system.zookeeper
+      WHERE path = {path:String} AND name = {name:String} FORMAT TSVRaw")"
+    if [ "${left}" != 0 ]; then
+      echo "restore check failed for ${database}: the scratch database left" \
+        "${path} in Keeper" >&2
+      exit 1
+    fi
+  done <<<"${paths}"
+  missing="$(comm -23 <(printf '%s\n' "${expected}") <(printf '%s\n' "${restored}"))"
+  unexpected="$(comm -13 <(printf '%s\n' "${expected}") <(printf '%s\n' "${restored}"))"
+  if [ -n "${missing}" ] || [ -n "${unexpected}" ]; then
+    {
+      echo "restore check failed for ${database}: ${latest}"
+      if [ -n "${missing}" ]; then
+        printf '%s\n' "in the count file, not restored as such:" "${missing}"
+      fi
+      if [ -n "${unexpected}" ]; then
+        printf '%s\n' "restored, not in the count file as such:" "${unexpected}"
+      fi
+    } >&2
+    exit 1
+  fi
+  if [ -z "${expected}" ]; then
+    echo "restore check passed for ${database}: ${latest} (no table, as in" \
+      "the count file)"
+  else
+    echo "restore check passed for ${database}: ${latest}" \
+      "($(totals "${expected}"), as in the count file)"
+  fi
+}
+
+{% if cloudfall_clickhouse_service.clickhouse.databases | length == 0 %}
+echo "service ${service} declares no database to check" >&2
+exit 1
+{% else %}
+latest=""
+for file in "${backup_directory}/${service}-"*; do
+  if [[ "${file##*/}" =~ ^${service}-[0-9]{8}T[0-9]{6}Z$ ]] && [ -d "${file}" ]; then
+    latest="${file}"
+  fi
+done
+if [ -z "${latest}" ]; then
+  echo "no backup found for service ${service} in ${backup_directory}" >&2
+  exit 1
+fi
+counts="${latest}.counts"
+if [ ! -f "${counts}" ]; then
+  echo "restore check failed: ${latest} has no count file ${counts}" >&2
+  exit 1
+fi
+literal="$(literal_tables)"
+if [ -n "${literal}" ]; then
+  printf '%s\n' "restore check refused before any restore: these tables of" \
+    "${latest} name a literal Keeper path, without {uuid}, which a restore" \
+    "would share with the live table:" "${literal}" >&2
+  exit 1
+fi
+for database in "${databases[@]}"; do
+  drill "${database}"
+done
+{% endif %}
