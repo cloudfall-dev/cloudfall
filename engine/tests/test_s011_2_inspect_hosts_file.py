@@ -116,6 +116,60 @@ def test_s011_2_an_earlier_unmarked_line_naming_the_gateway_is_recorded(
     }
 
 
+def test_s011_2_an_earlier_line_naming_the_gateway_in_another_case_is_recorded(
+    tmp_path: Path,
+) -> None:
+    # The resolver matches names case-insensitively
+    hosts = tmp_path / "hosts"
+    hosts.write_text(
+        "10.0.0.9 LOGS.gateway.internal\n"
+        "10.0.0.5 logs.gateway.internal # cloudfall logging gateway\n",
+        encoding="utf-8",
+    )
+
+    evidence = _inspect(tmp_path, hosts)["hostsFile"]
+
+    assert evidence == {
+        "path": str(hosts),
+        "managedEntries": [{"address": "10.0.0.9", "name": "logs.gateway.internal"}],
+    }
+
+
+def test_s011_2_a_stale_line_below_the_pin_is_recorded(tmp_path: Path) -> None:
+    # getaddrinfo returns every line naming the host, so the pin alone does
+    # not hold
+    hosts = tmp_path / "hosts"
+    hosts.write_text(
+        "10.0.0.5 logs.gateway.internal # cloudfall logging gateway\n"
+        "# 10.0.0.8 logs.gateway.internal\n"
+        "10.0.0.9\tother\tLogs.Gateway.Internal # old\n",
+        encoding="utf-8",
+    )
+
+    evidence = _inspect(tmp_path, hosts)["hostsFile"]
+
+    assert evidence == {
+        "path": str(hosts),
+        "managedEntries": [{"address": "10.0.0.9", "name": "logs.gateway.internal"}],
+    }
+
+
+def test_s011_2_lines_agreeing_with_the_pin_record_the_pin(tmp_path: Path) -> None:
+    hosts = tmp_path / "hosts"
+    hosts.write_text(
+        "fd00::5 logs.gateway.internal # cloudfall logging gateway\n"
+        "fd00::5\tother LOGS.gateway.internal\n",
+        encoding="utf-8",
+    )
+
+    evidence = _inspect(tmp_path, hosts)["hostsFile"]
+
+    assert evidence == {
+        "path": str(hosts),
+        "managedEntries": [{"address": "fd00::5", "name": "logs.gateway.internal"}],
+    }
+
+
 def test_s011_2_inspect_records_no_lines_without_a_hosts_file(
     tmp_path: Path,
 ) -> None:
