@@ -168,7 +168,7 @@ class RenderedSecretsPayload(Payload):
 
 
 class SecretsWrittenPayload(Payload):
-    """What ``secrets generate`` and ``input`` wrote: references and hashes only."""
+    """What ``secrets generate`` and ``input`` wrote: references only, never hashes."""
 
     writes = True
 
@@ -190,7 +190,7 @@ class SecretsInputPayload(SecretsWrittenPayload):
     description=(
         "Generate every secret a requirement marks `generate` that the store "
         "lacks, and keep it sops-encrypted under secrets/; a stored key is "
-        "never overwritten. The answer names references and hashes, never values"
+        "never overwritten. The answer names references, never values or hashes"
     ),
     danger_level="mutating",
     exit_codes=[

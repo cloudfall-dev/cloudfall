@@ -141,6 +141,16 @@ def _store_all(
     ]
 
 
+def _stored_values(project: Path) -> set[str]:
+    """Return every value the stand-in store keeps in clear, typed or generated."""
+    return {
+        line.split("=", 1)[1]
+        for path in (project / "secrets").rglob("*.env")
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.startswith("sops_")
+    }
+
+
 def _receiver_states(
     project: Path, environment: dict[str, str]
 ) -> dict[str, dict[tuple[str, str], str]]:
@@ -327,17 +337,27 @@ def test_s030_3_the_deploy_stages_each_secret_for_the_bridge(tmp_path: Path) -> 
         "path": KEY_FILE,
         "replaces": True,
     }
-    others = [
-        item
-        for path, item in delivered.items()
-        if path not in {TOKEN_FILE, KEY_FILE}
-    ]
-    assert others
-    assert all(len(str(item["sha256"])) == 64 for item in others)
-    for value in (TOKEN, SIGNING_KEY):
+    # No credential file carries a digest either (#778): the stack's own
+    # secrets, generated or typed, are named by path alone; a certificate,
+    # which holds no secret, keeps its digest
+    stored = _stored_values(project)
+    assert {TOKEN, SIGNING_KEY, SMTP} <= set(stored)
+    for value in stored:
         assert hashlib.sha256(value.encode("utf-8")).hexdigest() not in json.dumps(
             answer
         )
+    credentials = {
+        key.split(":", 1)[1]
+        for key, item in record["files"].items()
+        if item["value"] in stored
+    }
+    assert {TOKEN_FILE, KEY_FILE} < credentials
+    assert set(delivered) - credentials
+    for path, item in delivered.items():
+        if path in credentials:
+            assert "sha256" not in item
+        else:
+            assert len(str(item["sha256"])) == 64
 
 
 def test_s030_3_a_bridge_no_application_uses_asks_for_no_secret(tmp_path: Path) -> None:
