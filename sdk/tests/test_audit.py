@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
+from typing import cast
 
 import pytest
 import yaml
@@ -597,6 +598,53 @@ def test_remote_access_port_open_to_every_address_is_drift(tmp_path: Path) -> No
     assert allowed.status is AuditStatus.DRIFT
     assert isinstance(allowed.observed, list)
     assert "tcp/5432" in allowed.observed
+
+
+def _negated(rule: dict[str, object], field: str) -> dict[str, object]:
+    """Return ``rule`` with its ``field`` match negated, as ``nft -j`` prints ``!=``."""
+    negated = json.loads(json.dumps(rule))
+    for expression in negated["rule"]["expr"]:
+        match = expression.get("match")
+        if match is not None and match["left"]["payload"]["field"] == field:
+            match["op"] = "!="
+    return cast("dict[str, object]", negated)
+
+
+def test_negated_single_dport_is_drift(tmp_path: Path) -> None:
+    """Regression for #857: ``tcp dport != 22 accept`` read as tcp/22 accepted."""
+    observations = tmp_path / "observed"
+    shutil.copytree(COMPLIANT, observations)
+    h1 = observations / "h1.json"
+    content = json.loads(h1.read_text(encoding="utf-8"))
+    table = json.loads(content["spec"]["firewall"]["managedTableJson"])
+    table["nftables"] = [
+        _negated(entry, "dport")
+        if entry.get("rule", {}).get("comment") == "ssh"
+        else entry
+        for entry in table["nftables"]
+    ]
+    content["spec"]["firewall"]["managedTableJson"] = json.dumps(table)
+    h1.write_text(json.dumps(content), encoding="utf-8")
+
+    allowed = _h1_check(EXAMPLES, observations, "firewall.allowedInbound")
+
+    assert allowed.status is AuditStatus.DRIFT
+    assert "tcp/22" in cast("list[str]", allowed.desired)
+    assert "tcp/22" not in cast("list[str]", allowed.observed)
+
+
+def test_negated_saddr_is_drift(tmp_path: Path) -> None:
+    """``ip saddr != 10.0.0.0/24 tcp dport 5432 accept`` is not the declared rule."""
+    project = _remote_access_project(tmp_path)
+    rendered = _rendered_remote_access_rules()
+    observations = _remote_access_observations(
+        tmp_path, [_negated(rendered[0], "saddr"), *rendered[1:]]
+    )
+
+    allowed = _h1_check(project, observations, "firewall.allowedInbound")
+
+    assert allowed.status is AuditStatus.DRIFT
+    assert "tcp/5432 from 10.0.0.0/24" not in cast("list[str]", allowed.observed)
 
 
 def test_remote_access_from_a_wrong_source_is_drift(tmp_path: Path) -> None:
