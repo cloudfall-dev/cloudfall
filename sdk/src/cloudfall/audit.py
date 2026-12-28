@@ -103,6 +103,33 @@ _ONE_PORT = ""
 """The port set of a rule that admits one port, as ``_Inbound`` holds it."""
 _ANY_PROTOCOL = "any"
 """The protocol of an accept rule that matches no protocol's port."""
+
+
+def _role_fixed_accept_rule(
+    left: dict[str, object], right: object, op: str = "=="
+) -> str:
+    """Return a fixed accept rule's ``expr`` as ``nft -j`` prints it, sorted JSON."""
+    expr = [{"match": {"op": op, "left": left, "right": right}}, {"accept": None}]
+    return json.dumps(expr, sort_keys=True)
+
+
+_ROLE_FIXED_ACCEPT_RULES = frozenset(
+    {
+        # iif "lo" accept
+        _role_fixed_accept_rule({"meta": {"key": "iif"}}, "lo"),
+        # ct state established,related accept
+        _role_fixed_accept_rule(
+            {"ct": {"key": "state"}}, ["established", "related"], "in"
+        ),
+        # ip protocol icmp accept
+        _role_fixed_accept_rule(
+            {"payload": {"protocol": "ip", "field": "protocol"}}, "icmp"
+        ),
+        # meta l4proto ipv6-icmp accept
+        _role_fixed_accept_rule({"meta": {"key": "l4proto"}}, "ipv6-icmp"),
+    }
+)
+"""The accept rules ``nftables.conf.j2`` renders by itself; they open no port."""
 _MAX_PORT = 65535
 _MINIMUM_SOCKET_FIELDS = 5
 ELASTICSEARCH_UNIT = "elasticsearch.service"
@@ -1139,18 +1166,21 @@ def _accepted_inbound_endpoint(
 ) -> _Inbound | None:
     """Return the endpoint an accept rule opens; ``None`` for one opening no port.
 
-    An accept rule whose port or source the reader can't map to a declared
-    endpoint (a port range, a named set, a source with no port, no match at
-    all) is kept with port 0 and its raw JSON, so it can never match a
-    declared rule and shows up as drift. An accept rule matching neither a
-    port nor a source, such as the loopback, conntrack and ICMP rules the
-    firewall role renders by itself, opens no port the audit compares.
+    Only the loopback, conntrack and ICMP rules the firewall role renders by
+    itself, matched on their exact ``nft -j`` shape, open no port the audit
+    compares. Any other accept rule whose port or source the reader can't map
+    to a declared endpoint (a port range, a named set, a source with no port,
+    a protocol, state or interface match with no port, no match at all) is
+    kept with port 0 and its raw JSON, so it can never match a declared rule
+    and shows up as drift.
     """
+    raw = json.dumps(rule.get("expr"), sort_keys=True)
+    if raw in _ROLE_FIXED_ACCEPT_RULES:
+        return None
     expressions = _mapping_values_sequence(rule.get("expr"))
     endpoint: tuple[str, int, str] | None = None
     source: str | None = None
     accepts = False
-    matched = False
     for expression in expressions:
         if "accept" in expression:
             accepts = True
@@ -1158,7 +1188,6 @@ def _accepted_inbound_endpoint(
         match = _optional_mapping(expression.get("match"))
         if match is None:
             continue
-        matched = True
         left = _optional_mapping(match.get("left"))
         payload = None if left is None else _optional_mapping(left.get("payload"))
         if payload is None:
@@ -1173,9 +1202,7 @@ def _accepted_inbound_endpoint(
     if not accepts:
         return None
     if endpoint is None:
-        if matched and source is None:
-            return None
-        endpoint = (_ANY_PROTOCOL, 0, json.dumps(rule.get("expr"), sort_keys=True))
+        endpoint = (_ANY_PROTOCOL, 0, raw)
     protocol, port, ports = endpoint
     return (protocol, port, _ANY_SOURCE if source is None else source, ports)
 
