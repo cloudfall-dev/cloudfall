@@ -79,6 +79,8 @@
 # shared/env/<component>.env when its deploy wrote none for it. The unit names
 # the file of the release it runs, so a rollback points it at the target's
 # before the restart; only the EnvironmentFile= line a deploy writes changes.
+# The unit writes % in that path as %% (#816), so the match and the
+# replacement do too.
 - name: Inspect the rollback target's own environment file
   ansible.builtin.stat:
     path: >-
@@ -96,10 +98,13 @@
       }}.service
     regexp: >-
       ^EnvironmentFile=-{{
-        cloudfall_deploy_rollback_environment_directory | regex_escape
+        cloudfall_deploy_rollback_environment_directory | replace('%', '%%')
+        | regex_escape
       }}/{{ cloudfall_deploy_component.id | regex_escape }}(\.[^/]+)?\.env$
     replace: >-
-      EnvironmentFile=-{{ cloudfall_deploy_rollback_environment_directory }}/{{
+      EnvironmentFile=-{{
+        cloudfall_deploy_rollback_environment_directory | replace('%', '%%')
+      }}/{{
         cloudfall_deploy_component.id
       }}{{
         '.' ~ (cloudfall_deploy_release_directory | basename)
