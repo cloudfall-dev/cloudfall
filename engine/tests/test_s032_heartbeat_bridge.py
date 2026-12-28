@@ -105,6 +105,14 @@ def _between(moment: int, before: float, after: float) -> bool:
     return math.floor(before) <= moment <= after
 
 
+def _wait_past(moment: int) -> None:
+    """Wait until the clock shows a later second than ``moment``."""
+    deadline = time.monotonic() + 30
+    while int(time.time()) <= moment:
+        assert time.monotonic() < deadline, "the clock did not move on"
+        time.sleep(0.01)
+
+
 def test_s032_8_a_check_in_is_answered_204_and_reported_in_metrics_and_status(
     tmp_path: Path,
 ) -> None:
@@ -163,12 +171,18 @@ def test_s032_8_an_undeclared_id_is_404_and_another_method_405(bridge: Bridge) -
 
 def test_s032_8_a_restart_reports_the_same_last_check_in(bridge: Bridge) -> None:
     bridge.start()
+    loaded = _metrics(bridge)
+    # Moments are whole seconds: a check-in in the second of the load would
+    # read the same whether the bridge saved it or only the load
+    _wait_past(max(loaded.values()))
     assert bridge.post("/v1/heartbeat/operator", b"").status == 204
     reported = _metrics(bridge)
+    assert reported["operator"] > loaded["operator"]
+    assert reported["crm-agent"] == loaded["crm-agent"]
     status = _status_heartbeats(bridge)
-    # A restart a second later would report another first load, were it to
+    # A restart in a later second would report another first load, were it to
     # grant a new grace
-    time.sleep(1.1)
+    _wait_past(reported["operator"])
     bridge.stop()
 
     bridge.start()
