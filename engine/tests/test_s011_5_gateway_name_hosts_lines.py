@@ -91,6 +91,27 @@ def test_a_commented_line_below_the_pin_stays(tmp_path: Path) -> None:
     ]
 
 
+def test_a_stale_line_below_the_pin_is_removed(tmp_path: Path) -> None:
+    hosts = tmp_path / "hosts"
+    hosts.write_text(
+        "10.0.0.8 logs.gateway.internal\n"
+        f"{PINNED}\n"
+        "10.1.1.1 logs.gateway.internal2\n"
+        "10.0.0.9\tlogs.gateway.internal\t# old\n"
+        f"{PINNED}\n",
+        encoding="utf-8",
+    )
+
+    _pin(tmp_path, hosts)
+    second = _pin(tmp_path, hosts)
+
+    assert hosts.read_text(encoding="utf-8").splitlines() == [
+        PINNED,
+        "10.1.1.1 logs.gateway.internal2",
+    ]
+    assert "changed=0" in second
+
+
 def test_a_stale_marked_line_is_replaced_by_the_pin(tmp_path: Path) -> None:
     hosts = tmp_path / "hosts"
     hosts.write_text(

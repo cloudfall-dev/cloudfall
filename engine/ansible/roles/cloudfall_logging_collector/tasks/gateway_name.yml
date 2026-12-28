@@ -11,6 +11,19 @@
       {{ cloudfall_logging_collector_stack.gateway.serverName }}
       # cloudfall logging gateway
   block:
+    # lineinfile rewrites the last line its regexp matches, so a line naming
+    # the gateway below a pin already in place would become a second pin
+    - name: Remove every line naming the gateway below the pin
+      ansible.builtin.replace:
+        path: "{{ cloudfall_logging_collector_hosts_file }}"
+        after: >-
+          (?m)^{{ cloudfall_logging_collector_gateway_line | regex_escape }}$
+        regexp: >-
+          ^[ \t]*[^#\s]+([ \t]+[^#\s]+)*[ \t]+{{
+          cloudfall_logging_collector_stack.gateway.serverName
+          | regex_escape }}([ \t#].*)?$\n?
+        replace: ""
+
     - name: Pin the gateway name to the backend's address
       ansible.builtin.lineinfile:
         path: "{{ cloudfall_logging_collector_hosts_file }}"
