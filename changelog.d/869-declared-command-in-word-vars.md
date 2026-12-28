@@ -1,3 +1,0 @@
-### Breaking
-
-- A declared `service.command` argument with a variable inside a word (`127.0.0.1:$PORT`) is written into `ExecStart=` braced (`127.0.0.1:${PORT}`), so systemd expands it as an imported Render start command already did; a whole-argument `$NAME`, a braced `${NAME}` and `$$` (a literal `$`, so `$$NAME` stays `$NAME`) are written as before. `cloudfall inventory show` shows the braced form. An argument with an in-word `$NAME` renders a different unit: before upgrading, write `$$` where such an argument meant a literal `$` followed by a name, such as `--pattern=a$$b` for the program to get `a$b` (#869)
