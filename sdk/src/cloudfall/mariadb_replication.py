@@ -313,12 +313,17 @@ def read_outcomes(directory: Path) -> tuple[ReplicationOutcome, ...]:
     """Read every outcome the role reported, by service id; strictly."""
     found: list[ReplicationOutcome] = []
     for path in sorted(directory.glob("*.json")):
-        content = json.loads(path.read_text(encoding="utf-8"))
+        message = f"replication report {path.name} is not a mapping of strings"
+        try:
+            content = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, RecursionError) as error:
+            # ValueError: not UTF-8, not JSON, or an integer past the digit limit
+            # RecursionError: nesting too deep to decode
+            raise ValueError(message) from error
         if not isinstance(content, dict) or not all(
             isinstance(key, str) and isinstance(value, str)
             for key, value in content.items()
         ):
-            message = f"replication report {path.name} is not a mapping of strings"
             raise ValueError(message)
         unknown = set(content) - _REPORT_FIELDS
         outcome = content.get("outcome", "")

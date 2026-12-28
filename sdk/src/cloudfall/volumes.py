@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cloudfall.domain import BlockDevicePath
 from cloudfall.requirements import ServerRequirements, VolumeRequirement
@@ -160,9 +160,14 @@ def read_reports(
         if not source.is_file():
             message = f"{server} wrote no volume report; expected {source}"
             raise VolumeRefusedError(server, "-", message)
-        content = json.loads(source.read_text(encoding="utf-8"))
+        message = f"{source} is not a volume report"
+        try:
+            content = json.loads(source.read_text(encoding="utf-8"))
+        except (ValueError, RecursionError) as error:
+            # ValueError: not UTF-8, not JSON, or an integer past the digit limit
+            # RecursionError: nesting too deep to decode
+            raise VolumeRefusedError(server, "-", message) from error
         if not isinstance(content, dict):
-            message = f"{source} is not a volume report"
             raise VolumeRefusedError(server, "-", message)
         reports[server] = content
     return reports
@@ -218,7 +223,7 @@ def parse_logical_volumes(text: str) -> dict[str, dict[str, object]]:
     """
     rows = {
         (str(row["vg_name"]), str(row["lv_name"])): row
-        for section in json.loads(text)["report"]
+        for section in _lvm_json(text, "lvs output")["report"]
         for row in section.get("lv", [])
     }
     return {
@@ -247,8 +252,19 @@ def _rows(raw: dict[str, object], key: str, kind: str) -> list[dict[str, object]
     if not isinstance(text, str):
         message = f"volume report has no {key} output"
         raise TypeError(message)
-    report = json.loads(text)["report"]
+    report = _lvm_json(text, f"volume report field {key!r}")["report"]
     return [row for section in report for row in section.get(kind, [])]
+
+
+def _lvm_json(text: str, name: str) -> Any:  # noqa: ANN401 - LVM's decoded JSON
+    """Decode what an LVM command printed on the host; refuse what is not JSON."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as error:
+        # ValueError: not JSON, or an integer past the digit limit
+        # RecursionError: nesting too deep to decode
+        message = f"{name} is not JSON"
+        raise TypeError(message) from error
 
 
 def _devices(
