@@ -154,6 +154,15 @@ cloudfall_rabbitmq_version_members: >-
     and cloudfall_rabbitmq_membership.members | length > 0
     else [cloudfall_rabbitmq_node_name]
   }}
+# The declared members that do not run, as the majority check read them on a
+# node that runs; while any is missing, a converge restarts no running member
+# (S-023-11). A node that does not run read none.
+cloudfall_rabbitmq_missing_members: >-
+  {{
+    cloudfall_rabbitmq_node_names
+    | intersect((cloudfall_rabbitmq_membership | default({})).members | default([]))
+    | difference((cloudfall_rabbitmq_membership | default({})).running | default([]))
+  }}
 # Before a node of a cluster stops, every quorum queue must keep its majority
 # without it; the wait gives up after this and the converge stops.
 cloudfall_rabbitmq_quorum_timeout: 3600

@@ -226,7 +226,13 @@ exist stay quorum queues of one member.
 - **Healthy** means: every declared node is running and a cluster member, no node has a
   memory or disk alarm, no partition is reported, and every quorum queue has a leader and as
   many members online as the service has nodes. The role waits up to one hour for it and
-  then stops with what is missing; a later converge resumes the wait
+  then stops with what is missing; a later converge resumes the wait. The service's home,
+  which converges first, skips the wait while a declared member is not running (a node that
+  came back empty starts only on its own turn); the turns that follow wait, the last one
+  included
+- **While a declared member is not running**, a converge restarts no running member: where
+  a node's turn would restart it for a pending change, the converge stops before the
+  restart and names the missing member, so the nodes that run keep their majority
 - **With one node of three down**, the other two keep every quorum queue and every
   definition writable. A client connected to the lost node reconnects to another; `audit`
   reports the node as missing. When it returns, it catches up with no converge
@@ -530,7 +536,12 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
   messages with no converge. With `h2` and `h3` stopped, the same publish is not confirmed,
   `audit` reports the cluster without majority, and a converge stops with `PRECONDITION`
   without restarting `h1`; when a node returns, publishing works again with no step by a
-  person
+  person. While a declared member is not running, a converge restarts no running member:
+  where a node's turn would restart it for a pending change, the converge stops before that
+  restart and names the missing member. The home's turn skips the health wait while a
+  declared member is not running; the wait runs on the turns that follow, the last one
+  included, once every declared node has started, so a converge still ends on a healthy
+  cluster
 - S-023-12: Changing `version` to a later patch of the same series on the cluster restarts
   one node at a time with `spec.server` last, a publisher that uses confirms and reconnects
   to another node loses no message, and every node reports the new version
