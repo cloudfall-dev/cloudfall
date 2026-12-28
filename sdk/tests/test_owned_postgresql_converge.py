@@ -32,7 +32,7 @@ from cloudfall.lifecycle import (
     LifecycleError,
     converge_services,
 )
-from cloudfall.migrate import MigrateError, MigrateOptions, execute_migration
+from cloudfall.migrate import MigrateOptions, execute_migration
 from cloudfall.operator import (
     AutonomyReport,
     OperationKind,
@@ -282,9 +282,7 @@ def test_s006_7_a_missing_file_or_key_stops_before_any_playbook(
     tmp_path: Path, content: str | None, expected: str
 ) -> None:
     project = _project(tmp_path)
-    secrets = (
-        project / "secrets" if content is None else _secrets(project, content)
-    )
+    secrets = project / "secrets" if content is None else _secrets(project, content)
     recorder = Recorder()
 
     with pytest.raises(LifecycleError) as error:
@@ -447,7 +445,7 @@ def test_s006_7_migrate_stops_before_the_baseline_playbook(tmp_path: Path) -> No
     recorder = Recorder()
     config = _agent_config(project, recorder, project / "secrets")
 
-    with pytest.raises(MigrateError) as error:
+    with pytest.raises(LifecycleError) as error:
         execute_migration(config, _migrate_options(project))
 
     assert error.value.code == ERROR_SERVICES_SECRET
@@ -578,6 +576,4 @@ def test_the_converge_services_tool_proposes_before_reading_a_secret(
     proposals = ProposalStore(
         directory=project / RecordStore.PROPOSALS.path, catalog=SchemaCatalog(SCHEMAS)
     ).list()
-    assert [record.status for record in proposals.records] == [
-        ProposalStatus.PROPOSED
-    ]
+    assert [record.status for record in proposals.records] == [ProposalStatus.PROPOSED]
