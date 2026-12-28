@@ -44,6 +44,7 @@ def test_a_backend_known_only_by_name_leaves_the_name_to_dns(tmp_path: Path) -> 
     assert _addresses(project)["h1"] == "127.0.0.1"
 
 
+# proves: S-011-5
 def test_the_role_pins_the_name_once_and_keeps_other_lines(tmp_path: Path) -> None:
     hosts = tmp_path / "hosts"
     hosts.write_text(
