@@ -595,8 +595,9 @@ def _turns(
     variables: dict[str, object],
     handlers: list[dict[str, Any]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``tasks`` on ``servers`` one at a time, as services.yml converges them."""
+    """Run ``tasks`` on ``servers`` one at a time, in that order, as services.yml does."""
     inventory = tmp_path / "turns-inventory.yml"
+    order = [*servers, *(server for server in SERVERS if server not in servers)]
     inventory.write_text(
         yaml.safe_dump(
             {
@@ -604,14 +605,15 @@ def _turns(
                     "hosts": {
                         server: {
                             "cloudfall_server_id": server,
-                            "cloudfall_hostname": hostname,
+                            "cloudfall_hostname": HOSTVARS[server],
                             "ansible_connection": "local",
                             "ansible_python_interpreter": sys.executable,
                         }
-                        for server, hostname in HOSTVARS.items()
+                        for server in order
                     }
                 }
-            }
+            },
+            sort_keys=False,
         ),
         encoding="utf-8",
     )
@@ -653,20 +655,20 @@ def _turns(
     )
 
 
-# proves: S-023-11
-# proves: S-023-15
-@requires_ansible
-def test_s023_15_an_empty_node_joins_again_in_one_converge_from_the_home(
-    tmp_path: Path,
-) -> None:
+def _rejoin_turns(
+    tmp_path: Path, empty: str, order: list[str]
+) -> tuple[subprocess.CompletedProcess[str], Path, Path]:
+    """Run the turns of ``order`` while ``empty`` came back empty and is stopped."""
     state = fresh_state()
-    # h2 came back empty: the cluster still holds its membership
-    state["cluster"] = _status(["h1", "h2", "h3"], ["h1", "h3"])
+    # The cluster still holds the empty node's membership
+    running = [node for node in ["h1", "h2", "h3"] if node != empty]
+    state["cluster"] = _status(["h1", "h2", "h3"], running)
     ctl, state_path, log = write_ctl(tmp_path / "node", state)
     data = tmp_path / "data"
-    home_data = data / "mnesia" / "rabbit@h1" / "coordination"
-    home_data.mkdir(parents=True)
-    (home_data / "00000001.wal").write_text("log", "utf-8")
+    for node in running:
+        held = data / "mnesia" / f"rabbit@{node}" / "coordination"
+        held.mkdir(parents=True)
+        (held / "00000001.wal").write_text("log", "utf-8")
     start = tmp_path / "start.py"
     start.write_text(_START, encoding="utf-8")
     main = _raw(ROLE / "tasks" / "main.yml")
@@ -693,7 +695,7 @@ def test_s023_15_an_empty_node_joins_again_in_one_converge_from_the_home(
 
     done = _turns(
         tmp_path,
-        ["h1", "h2"],
+        order,
         tasks,
         {
             "cloudfall_rabbitmq_ctl": str(ctl),
@@ -701,6 +703,17 @@ def test_s023_15_an_empty_node_joins_again_in_one_converge_from_the_home(
             "cloudfall_rabbitmq_data_path": str(data),
         },
     )
+    return done, state_path, log
+
+
+# proves: S-023-11
+# proves: S-023-15
+@requires_ansible
+def test_s023_15_an_empty_node_joins_again_in_one_converge_from_the_home(
+    tmp_path: Path,
+) -> None:
+    # h2 came back empty; h3 runs and is left out of this converge
+    done, state_path, log = _rejoin_turns(tmp_path, "h2", ["h1", "h2"])
 
     assert done.returncode == 0, done.stdout + done.stderr
     # The home's turn skipped the wait while rabbit@h2 did not run; h2's turn
@@ -714,12 +727,66 @@ def test_s023_15_an_empty_node_joins_again_in_one_converge_from_the_home(
     assert sorted(cluster["running_nodes"]) == ["rabbit@h1", "rabbit@h2", "rabbit@h3"]
 
 
+# proves: S-023-11
+# proves: S-023-15
+@pytest.mark.parametrize(
+    ("empty", "order"),
+    [
+        pytest.param("h3", ["h1", "h2", "h3"], id="empty node last"),
+        pytest.param("h2", ["h1", "h3", "h2"], id="empty node last, h3 before it"),
+        pytest.param("h2", ["h1", "h2", "h3"], id="empty node in the middle"),
+    ],
+)
+@requires_ansible
+def test_s023_15_every_turn_before_the_last_skips_the_wait_while_a_node_is_stopped(
+    tmp_path: Path, empty: str, order: list[str]
+) -> None:
+    done, state_path, log = _rejoin_turns(tmp_path, empty, order)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    health = done.stdout.split("TASK [Wait until the service is healthy]")[1:]
+    assert len(health) == len(order)
+    stopped = order.index(empty)
+    for turn, (server, output) in enumerate(zip(order, health, strict=True)):
+        # A turn before the empty node's skips the wait; the empty node's turn
+        # and every later one find every declared node running, and the last
+        # turn always waits, so the converge ends on a healthy cluster
+        expected = "skipping" if turn < stopped else "ok"
+        assert f"{expected}: [{server}]" in output, output
+    assert ["forget_cluster_node", f"rabbit@{empty}"] in _log(log)
+    cluster = json.loads(state_path.read_text("utf-8"))["cluster"]
+    assert sorted(cluster["running_nodes"]) == ["rabbit@h1", "rabbit@h2", "rabbit@h3"]
+
+
+# proves: S-023-11
+@requires_ansible
+def test_s023_11_the_last_turn_waits_while_a_declared_node_is_stopped(
+    tmp_path: Path,
+) -> None:
+    # h2 is stopped and left out of the converge: h3's turn is the last one,
+    # and it waits, so the converge does not end on a cluster missing h2
+    done, _, _ = _rejoin_turns(tmp_path, "h2", ["h1", "h3"])
+
+    assert done.returncode != 0
+    health = done.stdout.split("TASK [Wait until the service is healthy]")[1:]
+    assert "skipping: [h1]" in health[0]
+    assert "fatal: [h3]" in health[1]
+
+
 def _pending_restart(
-    tmp_path: Path, running: list[str]
+    tmp_path: Path,
+    running: list[str] | None,
+    *,
+    server: str = "h3",
+    nodes: list[str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
-    """Run h3's turn with a changed setting; return the run and the restart marker."""
+    """Run ``server``'s turn with a changed setting; return the run and the marker.
+
+    ``running`` None is a node that does not run, which reads no cluster.
+    """
     state = fresh_state()
-    state["cluster"] = _status(["h1", "h2", "h3"], running)
+    if running is not None:
+        state["cluster"] = _status(["h1", "h2", "h3"], running)
     ctl, _, _ = write_ctl(tmp_path / "node", state)
     marker = tmp_path / "restarted"
     handlers = [
@@ -748,9 +815,14 @@ def _pending_restart(
     ]
     done = _turns(
         tmp_path,
-        ["h3"],
+        [server],
         tasks,
-        {"cloudfall_rabbitmq_diagnostics": str(ctl)},
+        {
+            "cloudfall_rabbitmq_diagnostics": str(ctl),
+            "cloudfall_rabbitmq_service": _service(
+                JOBS, nodes=nodes or ["h1", "h2", "h3"]
+            ),
+        },
         handlers,
     )
     return done, marker
@@ -778,6 +850,36 @@ def test_s023_11_a_pending_restart_goes_on_with_every_member_running(
     tmp_path: Path,
 ) -> None:
     done, marker = _pending_restart(tmp_path, ["h1", "h2", "h3"])
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert marker.exists()
+
+
+# proves: S-023-11
+@requires_ansible
+def test_s023_11_a_pending_restart_waits_for_a_replaced_member(
+    tmp_path: Path,
+) -> None:
+    # h2 was destroyed and replaced by h4: h2 is still a member that does not
+    # run, and h4 is declared and not yet running. Restarting h1 before its
+    # turn forgets h2 would leave h3 alone of members h1, h2, h3
+    done, marker = _pending_restart(
+        tmp_path, ["h1", "h3"], server="h1", nodes=REPLACED
+    )
+
+    assert done.returncode != 0
+    assert not marker.exists()
+    assert "Go on after the restart" not in done.stdout
+    assert "rabbit@h2" in done.stdout
+    assert "rabbit@h4" in done.stdout
+
+
+# proves: S-023-11
+@requires_ansible
+def test_s023_11_a_node_that_does_not_run_still_starts(tmp_path: Path) -> None:
+    # The home of a new service of three: the handler is what starts it, and
+    # nobody else runs yet
+    done, marker = _pending_restart(tmp_path, None, server="h1")
 
     assert done.returncode == 0, done.stdout + done.stderr
     assert marker.exists()
