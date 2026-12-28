@@ -867,6 +867,25 @@
       }}
   when: cloudfall_inspect_rabbitmq_cluster is defined
 
+# Each node of a cluster of three runs its own inter-node mode, read on it
+- name: Collect RabbitMQ inter-node evidence
+  ansible.builtin.include_tasks: rabbitmq_inter_node.yml
+  loop: "{{ cloudfall_inspect_rabbitmq_cluster_nodes }}"
+  loop_control:
+    loop_var: cloudfall_inspect_rabbitmq_cluster_node
+    label: "{{ cloudfall_inspect_rabbitmq_cluster_node.id }}"
+
+- name: Attach RabbitMQ inter-node evidence
+  ansible.builtin.set_fact:
+    cloudfall_inspect_snapshot: >-
+      {{
+        cloudfall_inspect_snapshot | combine(
+          {'spec': {'rabbitmqInterNode': cloudfall_inspect_rabbitmq_inter_node}},
+          recursive=true
+        )
+      }}
+  when: cloudfall_inspect_rabbitmq_inter_node is defined
+
 - name: Collect what each replica sees of its ClickHouse pair
   ansible.builtin.include_tasks: clickhouse_cluster.yml
   loop: "{{ cloudfall_inspect_clickhouse_pairs }}"

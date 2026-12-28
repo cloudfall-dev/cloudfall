@@ -19,10 +19,17 @@
       - >-
         cloudfall_rabbitmq_service.rabbitmq.nodes | length == 1
         or cloudfall_rabbitmq_service.rabbitmq.profile == "cluster"
+      # Only the cluster profile has a link between nodes (S-023, Traffic
+      # between nodes)
+      - cloudfall_rabbitmq_inter_node_traffic in cloudfall_rabbitmq_inter_node_modes
+      - >-
+        cloudfall_rabbitmq_service.rabbitmq.interNodeTraffic is not defined
+        or cloudfall_rabbitmq_service.rabbitmq.profile == "cluster"
     fail_msg: >-
       RabbitMQ service {{ cloudfall_rabbitmq_service.id }} needs a Debian 13
-      node that it declares, a loopback-only bind address, and profile: cluster
-      for more than one node
+      node that it declares, a loopback-only bind address, profile: cluster
+      for more than one node, and interNodeTraffic tls or plain with
+      profile: cluster only
 
 # A node with clientAccess takes clients where the inventory says: its IPv4,
 # the TLS port, and its certificate's paths
@@ -205,6 +212,17 @@
             cloudfall_rabbitmq_erlang_minimum | list)
       }}
   when: cloudfall_rabbitmq_home | bool
+
+# Before any task that could change or restart the node too (S-023-31): a
+# cluster of more than one member keeps the mode it was created in, which the
+# majority check's read of its members tells
+- name: Refuse a change of interNodeTraffic on a running cluster
+  ansible.builtin.import_tasks: inter_node.yml
+  when:
+    - cloudfall_rabbitmq_clustered | bool
+    - cloudfall_rabbitmq_installed.rc == 0
+    - cloudfall_rabbitmq_installed.stdout.startswith('installed|')
+    - cloudfall_rabbitmq_membership.members | length > 1
 
 - name: Install the RabbitMQ repository and the Erlang of the Debian release
   ansible.builtin.import_tasks: package.yml

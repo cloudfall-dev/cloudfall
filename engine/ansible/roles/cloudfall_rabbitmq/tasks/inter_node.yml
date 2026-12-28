@@ -1,0 +1,69 @@
+---
+# The mode is chosen when the cluster is created (S-023, Traffic between
+# nodes): a plain node and a TLS node do not connect, in either direction, so
+# interNodeTraffic can't change one node at a time. A node that runs as a
+# member of a cluster of more than one, in the other mode than the declared
+# one, stops the converge here, before any task that could change or restart
+# it, and the services converge answers it with PRECONDITION (S-023-31). The
+# home runs first, so the cluster's first node to find it stops every node.
+# One node of profile: cluster has no link yet, and converges to the
+# declared mode.
+- name: Read the process of the running node
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_rabbitmq_systemctl }}"
+      - show
+      - --property=MainPID
+      - --value
+      - rabbitmq-server.service
+  register: cloudfall_rabbitmq_main_pid
+  # A node that does not run has no mode to compare
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Read the arguments the running node started with
+  ansible.builtin.slurp:
+    src: "{{ cloudfall_rabbitmq_proc_directory }}/{{ cloudfall_rabbitmq_main_pid.stdout | trim }}/cmdline"
+  register: cloudfall_rabbitmq_node_cmdline
+  failed_when: false
+  when:
+    - cloudfall_rabbitmq_main_pid.rc == 0
+    - cloudfall_rabbitmq_main_pid.stdout | trim is match('^[1-9][0-9]*$')
+
+- name: Plan the running node's inter-node mode
+  ansible.builtin.set_fact:
+    cloudfall_rabbitmq_running_inter_node: >-
+      {{
+        cloudfall_rabbitmq_node_cmdline.content | b64decode
+        | cloudfall_rabbitmq_distribution_mode
+        if cloudfall_rabbitmq_node_cmdline.content is defined
+        else ''
+      }}
+
+- name: Report the converge refused for a change of interNodeTraffic
+  ansible.builtin.copy:
+    content: >-
+      {{ {'service': cloudfall_rabbitmq_service.id,
+          'server': cloudfall_server_id,
+          'outcome': 'refused',
+          'code': cloudfall_rabbitmq_inter_node_change_code,
+          'message': cloudfall_rabbitmq_inter_node_change_message} | to_json }}
+    dest: >-
+      {{ cloudfall_rabbitmq_report_directory }}/{{ cloudfall_rabbitmq_service.id }}.json
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  when:
+    - cloudfall_rabbitmq_running_inter_node
+      not in ['', cloudfall_rabbitmq_inter_node_traffic]
+    - cloudfall_rabbitmq_report_directory | length > 0
+
+- name: Refuse a change of interNodeTraffic on a running cluster
+  ansible.builtin.fail:
+    msg: >-
+      PRECONDITION {{ cloudfall_rabbitmq_inter_node_change_code }}:
+      {{ cloudfall_rabbitmq_inter_node_change_message }}
+  when: >-
+    cloudfall_rabbitmq_running_inter_node
+    not in ['', cloudfall_rabbitmq_inter_node_traffic]

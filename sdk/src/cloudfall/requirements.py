@@ -829,14 +829,17 @@ def _rabbitmq_requirements(
     expendable with three (the copies are on the other nodes), the package at
     the declared version, and the Erlang cookie Cloudfall generates, which
     the nodes and their command-line tools share. A node of three also needs
-    node discovery and the inter-node port open to the other nodes only. A
-    node of three, or one with ``clientAccess``, needs its one certificate
-    from the project CA, usage server and client: the nodes verify each other
-    with it in both directions, a node of three's naming its short hostname
-    too, which a connecting node checks, and the clients of ``clientAccess``
-    verify the node; the TLS client port is opened to ``allowedSources``, networks
-    rather than servers, by the firewall alone. One node without
-    ``clientAccess`` listens on loopback only and needs neither.
+    node discovery and the inter-node port open to the other nodes only, in
+    either ``interNodeTraffic`` mode. A node of three on
+    ``interNodeTraffic: tls``, or one with ``clientAccess``, needs its one
+    certificate from the project CA, usage server and client: the nodes
+    verify each other with it in both directions, a node of three on ``tls``
+    naming its short hostname too, which a connecting node checks, and the
+    clients of ``clientAccess`` verify the node; the TLS client port is opened
+    to ``allowedSources``, networks rather than servers, by the firewall
+    alone. One node without ``clientAccess`` listens on loopback only and
+    needs neither; three nodes on ``plain`` without ``clientAccess`` need no
+    certificate.
     """
     rabbitmq = service.rabbitmq
     if rabbitmq is None:
@@ -888,12 +891,12 @@ def _rabbitmq_requirements(
                     (RABBITMQ_DISTRIBUTION_NAME, RABBITMQ_DISTRIBUTION_PORT),
                 )
             )
-    if len(rabbitmq.nodes) == 1 and rabbitmq.client_access is None:
+    if not rabbitmq.inter_node_tls and rabbitmq.client_access is None:
         return placed
     # One certificate per node from the project CA serves the nodes of three
     # between them and the clients of clientAccess, which verify it at its IPv4;
-    # a node of three's also names its short hostname, the host part of its
-    # node name, which the connecting node checks
+    # a node of three on tls also names its short hostname, the host part of
+    # its node name, which the connecting node checks
     placed.extend(
         (
             node_id,
@@ -905,7 +908,7 @@ def _rabbitmq_requirements(
                     rabbitmq_node_certificate_names(
                         elasticsearch_node_names(servers[node_id]), servers[node_id]
                     )
-                    if len(rabbitmq.nodes) > 1
+                    if rabbitmq.inter_node_tls
                     else elasticsearch_node_names(servers[node_id]),
                     RABBITMQ_CERTIFICATE_PATH,
                     RABBITMQ_KEY_PATH,

@@ -51,6 +51,13 @@ argument_specs:
                   - simple
                   - cluster
                 required: true
+              # Rendered for profile: cluster only; absent means tls
+              interNodeTraffic:
+                type: str
+                choices:
+                  - tls
+                  - plain
+                required: false
               nodes:
                 type: list
                 elements: str

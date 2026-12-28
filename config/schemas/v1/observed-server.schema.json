@@ -1321,6 +1321,34 @@
             "additionalProperties": false
           }
         },
+        "rabbitmqInterNode": {
+          "description": "The inter-node mode the running node of each RabbitMQ cluster of three the server is a node of speaks (S-023): tls when it runs -proto_dist inet_tls, plain otherwise; the mode is absent when the node could not be read",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "service": {
+                "$ref": "common.schema.json#/$defs/resourceId"
+              },
+              "available": {
+                "type": "boolean"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "tls",
+                  "plain"
+                ]
+              }
+            },
+            "required": [
+              "service",
+              "available"
+            ],
+            "additionalProperties": false
+          }
+        },
         "alerting": {
           "type": "object",
           "properties": {
