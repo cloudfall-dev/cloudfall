@@ -913,8 +913,8 @@ is older than its silence, or when Prometheus could not read the bridge for
 the whole silence, and waits one collection interval more: the alert fires
 one to two collection intervals after the silence ran out. The stack's own
 receivers hear of the first missed heartbeat of an environment 30 seconds
-later (`group_wait`). A second one missed while the first alert is open joins
-its group and is told at the group's next look, up to 5 minutes after it
+later (`group_wait`). A second one missed while the first one's group is open
+joins it and is told at the group's next look, up to 5 minutes after it
 fires (`group_interval`). The operator's wake is told at once. The alert's
 labels are `heartbeat`, `environment`, `severity`, `kind: cause`,
 `measure: heartbeat` and `cloudfall_rule: heartbeat`, and it has no `application` and no

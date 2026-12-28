@@ -6,7 +6,7 @@
 | **Scope** | S-032-13, and S-032-14: a stopped operator raises an alert inside the stack, and a stopped Alertmanager is noticed from outside it |
 | **Code** | `main` at 769b6e07, which holds every build part of spec 032 (#742 to #746), then the same with this pull request's fix of the watchdog route, deployed at 05:20Z |
 | **Host** | One privileged Debian 13 (trixie) systemd container, `aarch64`, built from `engine/tests/converge/Dockerfile`: the stack's backend and its only collector |
-| **Verdict** | S-032-13 is met with the fix and was not met before it. S-032-14, operator half: the alert and its recovery reached the stack's receiver in each of three trials, but inside the criterion's time in only one of three; the time leaves out the receiver's 30 seconds of `group_wait`. S-032-14, hosted half: met, a hosted check told its owner's inbox that the calls had stopped |
+| **Verdict** | S-032-13 is met with the fix and was not met before it. S-032-14, operator half: the alert and its recovery reached the stack's receiver in each of three trials, but inside the criterion's time in only one of three; the time leaves out the receiver's 30 seconds of `group_wait`. S-032-14, hosted half: a hosted check went down when its period and grace ran out and then told its owner's inbox. The criterion asked for the notice within that time, which such a check cannot give (see Findings) |
 
 ## Method
 
@@ -60,7 +60,10 @@ bridge's own, in whole seconds.
   the deploy exited 0 in 2 minutes: Prometheus 2.53.3, Alertmanager 0.28.1, Loki 3.7.2,
   Grafana 13.1.0 and Alloy 1.17.1. `/etc/cloudfall/logging/outside-watch-url` was `0640`,
   `root:prometheus`. `cloudfall audit` later exited 0 with 25 of 25 checks compliant,
-  `alerting.heartbeats` and `alerting.outsideWatch` among them
+  `alerting.heartbeats` and `alerting.outsideWatch` among them. An audit about a minute earlier,
+  seconds after Prometheus was restarted at 05:33Z, had exited 83: Prometheus had not
+  evaluated the heartbeat's rule yet, and `alerting.heartbeats` reports its health `unknown`
+  as drift
 - **S-032-13, the calls**: before the fix the stand-in was called every 120 seconds, not
   every 60 (see Findings). Calls before the fix:
 
@@ -138,8 +141,8 @@ bridge's own, in whole seconds.
 
   `systemctl stop prometheus-alertmanager` had returned by 00:43:09.989Z. The check's page
   counts five pings and says it went down at 00:44:57Z, two minutes after the last call:
-  its period and its grace. The owner reports the mail at 00:44Z, to the minute, so it came
-  within three seconds of the check going down
+  its period and its grace. The owner reports the mail at 00:44Z, to the minute: it followed the
+  check going down, after the period and the grace had run out, in what was left of that minute
 
 ## Findings
 
@@ -163,6 +166,10 @@ bridge's own, in whole seconds.
   trial 3 (05:38:02.916Z). After the run #846 added those 30 seconds to the criterion, which
   now allows 270 here: trials 1 and 3 are inside it and trial 2 is not. The times and the
   240 above are as the run was judged
+- **A hosted check tells its owner after its period and grace, not within them.** It goes down
+  at the end of that time, and only then sends its mail. S-032-14 asked for the notice "within
+  the check's period and grace of the last call" when the run was made; the pull request that
+  set spec 032 to `built` rewrote it to say what such a check does
 - **The recovery is told up to 5 minutes later**, at the stack's `group_interval`:
   Prometheus resolved trial 3's alert at 05:40:02.898Z and the receiver heard at
   05:43:32.935Z
@@ -171,7 +178,7 @@ bridge's own, in whole seconds.
   the wall clock was set back by as little as half a millisecond after its start, every
   evaluation carried the timestamp before its own, and in trial 2 one was skipped
   (`prometheus_rule_group_iterations_missed_total` 1). That made trial 1's
-  notification 30 seconds later and trial 2's 91. It is a likely cause of what the S-030
+  notification 30 seconds later and trial 2's 90. It is a likely cause of what the S-030
   record saw, each `startsAt` one whole interval before the first notification
 
 ## Caveats

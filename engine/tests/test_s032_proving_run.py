@@ -53,6 +53,8 @@ def _time_after(words: str) -> datetime:
 
 
 def test_s032_13_the_record_shows_a_call_every_period_until_the_stop() -> None:
+    # The calls and the stop only: that no other receiver got the watchdog
+    # rests on the record's packet capture, which no test reads
     calls = _calls("Calls after the fix")
     gaps = [after - before for before, after in pairwise(calls)]
 

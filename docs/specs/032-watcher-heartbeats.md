@@ -1,6 +1,6 @@
 # S-032: Silence from a watcher or the alerting stack raises an alert
 
-status: approved
+status: built
 serves: G-1
 
 ## Problem
@@ -365,8 +365,8 @@ Audit and the proving run:
   receiver within the heartbeat's silence plus two collection intervals plus the receiver's
   `group_wait` of 30 seconds of its last check-in, no other heartbeat of the environment being
   missed, and resolved it after the operator was started again; and stopping Alertmanager
-  made the hosted check notify the owner's receiver, an address outside the stack, within the
-  check's period and grace of the last call
+  made the hosted check go down once its period and grace had passed since the last call, and
+  then notify the owner's receiver, an address outside the stack
 
 ## Out of scope
 
@@ -407,22 +407,97 @@ Audit and the proving run:
 
 ## Verification
 
-In part. S-032-1 to S-032-12 landed with their own pull requests (#742 to #746); their
-tests carry the criterion's id. The proving run is
-[2026-12-27, one disposable Debian 13 host](../proving-runs/2026-12-27-debian-container-s032.md):
+Checked on the default branch with the build parts merged (#742 in #751, #743 in #754, #744 in
+#753, #745 in #752, #746 in #782, and #747 in #831, #847, #849 and the pull request that sets
+this status) and on one disposable Debian 13 host, a privileged systemd container on `aarch64`
+([proving run](../proving-runs/2026-12-27-debian-container-s032.md)). Each test named here was
+read against its criterion. CI ran them on Python 3.14 with none skipped. Per criterion:
 
-- S-032-13: met on that host. The stand-in was called every 60 seconds with
-  `everySeconds: 60`, no other receiver got the watchdog, and no call came after
+- S-032-1: `test_s032_1_*` in `sdk/tests/test_s032_heartbeats_declared.py` run `cloudfall config
+  validate` on the examples with the bridge, both heartbeats and the outside watch (exit 0) and
+  read them back from the validated config and the typed inventory with the defaults (3,
+  `critical`, 300). They hold a stack without the fields to what it serialized to before. Those
+  in `engine/tests/test_s032_heartbeats_argument_spec.py` hold the role's argument spec to the
+  same stack. Holds
+- S-032-2: `test_s032_2_*` in the same SDK file check both codes and every schema error the
+  criterion lists through `config validate`'s `CONFIG_INVALID`. Holds
+- S-032-3: `test_s032_3_*` in `sdk/tests/test_s032_outside_watch.py` run the installed CLI, with
+  stand-ins for `sops` and `ansible-playbook`: `needs-input` and then `met` on `h1`, exit 4 with
+  `INPUT_REQUIRED`, and `PRECONDITION` with `outside_watch_url_invalid`. After both refusals no
+  playbook ran and the project's files are as before. The proving run's first deploy also exited
+  4 with `INPUT_REQUIRED`. For the `http://` URL the test asserts the codes and that the exit is
+  not 0, not which one. Holds
+- S-032-4: `test_s032_4_a_project_without_the_fields_renders_as_before_the_spec` in
+  `engine/tests/test_s032_heartbeat_render.py` compares the renders of two example projects with
+  golden copies. The copies came in with the change they guard, so they were checked again for
+  this section: the templates of 03ec8975, the commit before that change, render the same nine
+  files byte for byte. Holds
+- S-032-5: `test_s032_5_*` in the same file read the rules, the scrape job, the bridge's
+  configuration and the gateway's location from the rendered files, and the one in
+  `engine/tests/test_s032_heartbeat_bridge.py` starts the bridge on the rendered configuration.
+  On the proving-run host the operator checked in through the gateway with its client
+  certificate. That the gateway refuses another method or a client without a certificate is read
+  from its configuration; the record has no request that tried it. Holds
+- S-032-6: `test_s032_6_*` in `sdk/tests/test_s032_outside_watch.py` read the watchdog rule, the
+  route and the receiver from the rendered files, run `logging deploy --yes` twice with a
+  stand-in for `ansible-playbook` to see each URL staged once and the second replace the first,
+  read the role's delivery task, and run its version gate against 0.25 and 0.26. On the
+  proving-run host the file was `0640`, `root:prometheus`, and a deploy after
+  `secrets input --replace` replaced it and restarted Alertmanager. No host had an Alertmanager
+  older than 0.26. Holds
+- S-032-7: `test_s032_7_*` in the same file stores a sentinel, runs the three commands, and finds
+  it in no argv, inventory, rendered Alertmanager configuration or answer, nor in any file of the
+  project outside its secrets. `audit` reads observations made beforehand there, so what `inspect`
+  records rests on S-032-12's tests: it only stats the URL's file, and an observation with a field
+  for the URL is refused. The record has no such search of the host. Holds
+- S-032-8: `test_s032_8_*` in `engine/tests/test_s032_heartbeat_bridge.py` run
+  `cloudfall-receivers.py` as its own process for each statement of the criterion. Holds
+- S-032-9: `test_s032_9_promtool_passes_its_cases_on_the_rendered_rule` in
+  `engine/tests/test_s032_heartbeat_render.py` runs `promtool` on the rendered rule: nothing 930
+  seconds after the last check-in, the alert at 990, resolved after a check-in; for an absent
+  series nothing after 840 seconds and the alert after 1080, with no sample between them.
+  `promtool` compares the labels exactly. CI installs `promtool` 2.53.3; where it is missing the
+  test is skipped, and `CLOUDFALL_REQUIRE_PROMTOOL` does not fail this one. Holds
+- S-032-10: `test_s032_10_*` in `sdk/tests/test_s032_operator_heartbeat.py` run `cloudfall
+  operator run --interval 60 --heartbeat operator` against a TLS gateway stand-in: one `POST`
+  after each round with the client certificate the alerts are read with, and one warning for each
+  of two outages with every round run. The stand-in's movements start the rounds, so the test
+  does not wait the 60 seconds. Holds
+- S-032-11: `test_s032_11_*` in the same file check the three refusals: a usage error (exit 2)
+  and the two `PRECONDITION` codes, each with no round reported and no request at the stand-in.
+  For the two they assert the codes and that the exit is not 0, not which one. Holds
+- S-032-12: `test_s032_12_*` in `engine/tests/test_s032_heartbeat_audit.py` give `audit` evidence
+  built by the role's own tasks from a running bridge's answer, the rendered rules and stand-in
+  answers of Alertmanager, for each compliant, drift and unknown case, and for a stack without
+  the fields. On the proving-run host `cloudfall audit` reported both checks compliant. For the
+  seconds between a restart of Prometheus and its first evaluation the rule's health is `unknown`
+  and `alerting.heartbeats` reports drift, as the run saw once. Holds
+- S-032-13: on the proving-run host, with `everySeconds: 60`, the stand-in was called every 60
+  seconds for 21 minutes and not once in the 200 seconds after
   `systemctl stop prometheus-alertmanager`. `test_s032_13_*` in
-  `engine/tests/test_s032_proving_run.py` works this out again from the times the record
-  quotes. Before this run's fix to S-032-6 the calls came every 120 seconds. Holds
-- S-032-14, the operator: met in the one trial on a sound clock. The alert reached the
-  stack's receiver 238.9 seconds after the last check-in, where the silence of 120 seconds,
-  two collection intervals of 60 and the `group_wait` allow 270, and its recovery followed
-  the operator's start. It is one trial: the longer end was not measured. Of the two trials on
-  a clock that was being set back, one took 248.8 seconds and one 324.9, past the limit. The
-  criterion left the `group_wait` out until #846. `test_s032_14_*` in the same file reads both
-  halves from the record
-- S-032-14, the hosted check: met. With Alertmanager stopped, a Healthchecks.io check with a
-  period and a grace of one minute went down two minutes after the last call, and its owner's
-  inbox had the mail in that minute
+  `engine/tests/test_s032_proving_run.py` works both out again from the times the record quotes.
+  That no other receiver got the watchdog rests on the record's packet capture, which no test
+  reads. It took the run's fix to S-032-6: before it the calls came every 120 seconds. Other
+  values of `everySeconds` were not run. Holds
+- S-032-14: the record has both halves, and `test_s032_14_*` in the same file read them from it.
+  - The operator: on a sound clock the alert reached the stack's receiver 238.9 seconds after the
+    last check-in, where the criterion allows 270 (a silence of 120, two collection intervals of
+    60 and the `group_wait`), and its recovery followed the operator's start. That is one trial;
+    the longer end was not measured. Of two trials on a clock that was being set back, one took
+    248.8 seconds and one 324.9, past the limit
+  - The hosted check: a Healthchecks.io check with a period and a grace of one minute went down
+    two minutes after the last call, and the mail reached its owner's inbox in that same minute.
+    The owner read both times; the mail's is known to the minute. It is one stop of Alertmanager,
+    with one service and one kind of receiver
+
+  The criterion was reworded twice to say what the stack and such a check do: #846 added the
+  `group_wait`, and the pull request that set this status changed "within the check's period and
+  grace of the last call", since a check notifies only after they have passed. Holds, as reworded
+
+Where the build departs from the Behaviour's words, or adds to them:
+
+- **A changed URL** restarts Alertmanager, where the Behaviour and S-032-6 say it reloads
+- **The outside watch's URL** is also refused, with the same code, when its host or port cannot
+  be read or it holds a space or a control character
+- **`audit`** also reports drift for a `cloudfall_heartbeat_missed` rule of a heartbeat the stack
+  does not declare
