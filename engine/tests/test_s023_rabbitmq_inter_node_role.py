@@ -3,7 +3,8 @@
 Three Debian 13 hosts are what a live cluster needs, so the role's decisions
 are evaluated with Ansible's own templating and its settings rendered from
 its templates; the refusal of a change of the mode runs for real on localhost
-against a stand-in ``systemctl`` and ``/proc``. What only three live hosts
+against a stand-in ``systemctl``, ``/proc`` and ``rabbitmq-diagnostics`` for
+each of the three nodes. What only three live hosts
 prove (a message published through ``h1`` and consumed through ``h3`` on
 ``plain``, a node with another cookie that does not join, the cluster taking
 publishes while a change is refused) is listed in the pull request as
@@ -12,16 +13,23 @@ unverified.
 
 from __future__ import annotations
 
+import base64
 import json
+import os
+import re
+import shutil
+import subprocess
+import sys
 from typing import TYPE_CHECKING, Any, cast
 
+import pytest
 import yaml
 from cloudfall.rabbitmq import RabbitmqInterNodeTraffic
+from rabbitmq_node import fresh_state, write_ctl
 from test_s023_rabbitmq_cluster_role import (
     ADDRESSES,
     THREE,
     _env_block,
-    _play,
     _rendered_cluster,
     _three,
     requires_ansible,
@@ -52,9 +60,7 @@ def _plain_cluster(server: str) -> dict[str, object]:
     """Return what the inventory renders for ``server`` on plain: no TLS files."""
     rendered = cast("dict[str, dict[str, object]]", _rendered_cluster(server))
     entry = rendered["rabbitmq-main"]
-    return {
-        "rabbitmq-main": {"address": entry["address"], "nodes": entry["nodes"]}
-    }
+    return {"rabbitmq-main": {"address": entry["address"], "nodes": entry["nodes"]}}
 
 
 def _plain(server: str = "h1", **rabbitmq: object) -> dict[str, object]:
@@ -167,8 +173,9 @@ def test_s023_30_plain_with_client_access_serves_clients_with_a_certificate() ->
 
         needs = _template("{{ cloudfall_rabbitmq_needs_certificate }}", variables)
         assert needs is True
-        assert _template("{{ cloudfall_rabbitmq_certificate }}", variables) == (
-            _client_access(server)["rabbitmq-main"]
+        assert (
+            _template("{{ cloudfall_rabbitmq_certificate }}", variables)
+            == (_client_access(server)["rabbitmq-main"])
         )
         settings = _settings(variables)
         assert settings["listeners.ssl.default"] == f"{ADDRESSES[server]}:5671"
@@ -206,7 +213,6 @@ def test_s023_31_one_node_of_profile_cluster_converges_to_plain() -> None:
     # One node has no link yet: the change is not refused, and nothing TLS
     refuse = _task(REFUSE, _tasks("main.yml"))
     assert "cloudfall_rabbitmq_clustered | bool" in refuse["when"]
-    assert "cloudfall_rabbitmq_membership.members | length > 1" in refuse["when"]
     assert _template("{{ cloudfall_rabbitmq_clustered }}", one) is False
     assert _template("{{ cloudfall_rabbitmq_needs_certificate }}", one) is False
     # The two nodes that join meet it in the declared mode
@@ -218,69 +224,168 @@ def test_s023_31_the_refusal_comes_before_any_change() -> None:
     names = [task["name"] for task in _tasks("main.yml")]
     refuse = names.index(REFUSE)
     assert names.index("Refuse a converge while the cluster has no majority") < refuse
-    assert refuse < names.index(
-        "Install the RabbitMQ repository and the Erlang of the Debian release"
-    )
+    # Before the first task that changes a node: the version change, the
+    # package, rabbitmq-env.conf, the managed settings, and the restart
+    for name in (
+        "Install the RabbitMQ repository and the Erlang of the Debian release",
+        "Change the RabbitMQ version of every node one at a time",
+        "Install the managed settings",
+        "Keep the node's name and epmd on loopback",
+        "Start the node with its settings",
+    ):
+        assert refuse < names.index(name)
     reads = _tasks("inter_node.yml")
     for name in (
-        "Read the process of the running node",
-        "Read the arguments the running node started with",
+        "Read the process of each node's RabbitMQ",
+        "Read the arguments each running node started with",
+        "Read the cluster each running node is a member of",
     ):
         task = _task(name, reads)
         assert task["failed_when"] is False
-    assert _task("Read the process of the running node", reads)["changed_when"] is False
+        # A node that is down adds no mode, as a stopped one
+        assert task["ignore_unreachable"] is True
+    assert _task("Read the process of each node's RabbitMQ", reads)["changed_when"] is (
+        False
+    )
     assert _defaults()["cloudfall_rabbitmq_inter_node_change_code"] == (
         "service_rabbitmq_inter_node_traffic_change"
     )
 
 
-def _running_node(tmp_path: Path, arguments: list[str] | None) -> dict[str, str]:
-    """Write a stand-in systemctl and /proc; ``None`` is a node that does not run."""
+def _node_stand_ins(
+    directory: Path, arguments: list[str] | None, cluster: dict[str, list[str]]
+) -> dict[str, str]:
+    """Write one node's stand-in systemctl, /proc and rabbitmq-diagnostics.
+
+    ``None`` is a node that does not run: no process, and no cluster to report.
+    """
+    directory.mkdir(parents=True)
     pid = "0" if arguments is None else "4242"
-    systemctl = tmp_path / "systemctl"
+    systemctl = directory / "systemctl"
     systemctl.write_text(f"#!/bin/sh\necho {pid}\n", encoding="utf-8")
     systemctl.chmod(0o755)
-    proc = tmp_path / "proc"
+    proc = directory / "proc"
+    state = fresh_state()
     if arguments is not None:
         (proc / pid).mkdir(parents=True)
         (proc / pid / "cmdline").write_bytes(
             b"".join(item.encode() + b"\0" for item in arguments)
         )
+        state["cluster"] = cluster
+    diagnostics, _, _ = write_ctl(directory / "diagnostics", state)
     return {
         "cloudfall_rabbitmq_systemctl": str(systemctl),
         "cloudfall_rabbitmq_proc_directory": str(proc),
+        "cloudfall_rabbitmq_diagnostics": str(diagnostics),
     }
 
 
 BEAM = "/usr/lib/erlang/erts-15/bin/beam.smp"
 TLS_NODE = [BEAM, "-W", "w", "-proto_dist", "inet_tls"]
 PLAIN_NODE = [BEAM, "-W", "w", "-sname", "rabbit"]
+# Never reached when refused: the converge stopped before any change
+CHANGES = [
+    {
+        "name": "Keep the node's name and epmd on loopback",
+        "ansible.builtin.meta": "noop",
+    },
+    {"name": "Start the node with its settings", "ansible.builtin.meta": "noop"},
+]
 
 
 def _refusal_play(
-    tmp_path: Path, declared: str, arguments: list[str] | None
-) -> tuple[Any, int | None, Path]:
+    tmp_path: Path,
+    declared: str,
+    running: dict[str, list[str] | None],
+    members: list[str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], int | None, Path]:
+    """Run inter_node.yml on the home, ``h1``, of three nodes on localhost.
+
+    ``running`` gives each node's arguments, ``None`` for one that does not
+    run; every running node reports ``members`` (the three by default).
+    """
     reports = tmp_path / "reports"
     reports.mkdir()
-    tasks = yaml.safe_load((ROLE / "tasks" / "inter_node.yml").read_text("utf-8"))
-    done, changed = _play(
-        tmp_path,
-        [
-            *tasks,
-            # Never reached when refused: the converge stopped before any change
-            {"name": "Change the node", "ansible.builtin.meta": "noop"},
+    names = [f"rabbit@{node}" for node in THREE]
+    cluster = {
+        "disk_nodes": names if members is None else members,
+        "ram_nodes": [],
+        "running_nodes": [
+            f"rabbit@{node}" for node in THREE if running[node] is not None
         ],
-        {
-            "cloudfall_server_id": "h1",
-            "cloudfall_hostname": "h1.example.internal",
-            "cloudfall_rabbitmq_service": _service(
-                JOBS, nodes=THREE, interNodeTraffic=declared
-            ),
-            "cloudfall_rabbitmq_report_directory": str(reports),
-            **_running_node(tmp_path, arguments),
-        },
+    }
+    inventory = tmp_path / "inventory.yml"
+    inventory.write_text(
+        yaml.safe_dump(
+            {
+                "all": {
+                    "hosts": {
+                        node: {
+                            "cloudfall_hostname": f"{node}.example.internal",
+                            "ansible_connection": "local",
+                            "ansible_python_interpreter": sys.executable,
+                            # Each node's own stand-ins, which the home's
+                            # delegated reads find in the node's variables
+                            **_node_stand_ins(tmp_path / node, running[node], cluster),
+                        }
+                        for node in THREE
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
     )
-    return done, changed, reports
+    tasks = yaml.safe_load((ROLE / "tasks" / "inter_node.yml").read_text("utf-8"))
+    playbook = tmp_path / "inter-node-play.yml"
+    playbook.write_text(
+        yaml.safe_dump(
+            [
+                {
+                    "name": "Replay inter_node.yml of cloudfall_rabbitmq",
+                    "hosts": "h1",
+                    "gather_facts": False,
+                    "vars": {
+                        **_defaults(),
+                        "cloudfall_server_id": "h1",
+                        "cloudfall_hostname": "h1.example.internal",
+                        "cloudfall_rabbitmq_service": _service(
+                            JOBS, nodes=THREE, interNodeTraffic=declared
+                        ),
+                        "cloudfall_rabbitmq_report_directory": str(reports),
+                    },
+                    "tasks": [*tasks, *CHANGES],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    binary = shutil.which("ansible-playbook")
+    assert binary is not None
+    done = subprocess.run(  # noqa: S603 - fixed binary and arguments.
+        [binary, "--inventory", str(inventory), str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={**os.environ, "ANSIBLE_FILTER_PLUGINS": str(ROLE / "filter_plugins")},
+    )
+    recap = re.search(r"h1\s+:\s+ok=\d+\s+changed=(\d+)", done.stdout)
+    return done, None if recap is None else int(recap[1]), reports
+
+
+def _refused(done: subprocess.CompletedProcess[str], reports: Path) -> dict[str, str]:
+    assert done.returncode != 0
+    assert "PRECONDITION service_rabbitmq_inter_node_traffic_change" in done.stdout
+    for change in CHANGES:
+        assert change["name"] not in done.stdout
+    report = cast(
+        "dict[str, str]",
+        json.loads((reports / "rabbitmq-main.json").read_text("utf-8")),
+    )
+    assert report["outcome"] == "refused"
+    assert report["code"] == "service_rabbitmq_inter_node_traffic_change"
+    assert "no node was restarted" in report["message"]
+    return report
 
 
 # proves: S-023-31
@@ -288,17 +393,11 @@ def _refusal_play(
 def test_s023_31_tls_to_plain_on_a_running_cluster_stops_with_precondition(
     tmp_path: Path,
 ) -> None:
-    done, _, reports = _refusal_play(tmp_path, "plain", TLS_NODE)
+    done, _, reports = _refusal_play(tmp_path, "plain", dict.fromkeys(THREE, TLS_NODE))
 
-    assert done.returncode != 0
-    assert "PRECONDITION service_rabbitmq_inter_node_traffic_change" in done.stdout
-    assert "Change the node" not in done.stdout
-    report = json.loads((reports / "rabbitmq-main.json").read_text("utf-8"))
-    assert report["outcome"] == "refused"
-    assert report["code"] == "service_rabbitmq_inter_node_traffic_change"
-    assert "runs interNodeTraffic: tls" in report["message"]
+    report = _refused(done, reports)
+    assert "runs interNodeTraffic: tls on rabbit@h1" in report["message"]
     assert "its declaration says plain" in report["message"]
-    assert "no node was restarted" in report["message"]
 
 
 # proves: S-023-31
@@ -306,27 +405,77 @@ def test_s023_31_tls_to_plain_on_a_running_cluster_stops_with_precondition(
 def test_s023_31_plain_to_tls_on_a_running_cluster_stops_with_precondition(
     tmp_path: Path,
 ) -> None:
-    done, _, reports = _refusal_play(tmp_path, "tls", PLAIN_NODE)
+    done, _, reports = _refusal_play(tmp_path, "tls", dict.fromkeys(THREE, PLAIN_NODE))
 
-    assert done.returncode != 0
-    report = json.loads((reports / "rabbitmq-main.json").read_text("utf-8"))
-    assert report["code"] == "service_rabbitmq_inter_node_traffic_change"
+    report = _refused(done, reports)
     assert "runs interNodeTraffic: plain" in report["message"]
     assert "its declaration says tls" in report["message"]
 
 
 # proves: S-023-31
 @requires_ansible
-def test_s023_31_the_declared_mode_or_a_stopped_node_goes_on(tmp_path: Path) -> None:
-    for name, declared, arguments in (
-        ("same-tls", "tls", TLS_NODE),
-        ("same-plain", "plain", PLAIN_NODE),
-        ("stopped", "plain", None),
+def test_s023_31_a_stopped_home_refuses_from_its_running_peers(
+    tmp_path: Path,
+) -> None:
+    # #907: the home's own reads find no process and no cluster, and h2 and
+    # h3 run on tls as members of three: the home refuses before it changes
+    done, _, reports = _refusal_play(
+        tmp_path, "plain", {"h1": None, "h2": TLS_NODE, "h3": TLS_NODE}
+    )
+
+    report = _refused(done, reports)
+    assert "runs interNodeTraffic: tls on rabbit@h2" in report["message"]
+    assert "its declaration says plain" in report["message"]
+
+
+# proves: S-023-31
+@requires_ansible
+def test_s023_31_the_declared_mode_a_stopped_cluster_or_one_member_goes_on(
+    tmp_path: Path,
+) -> None:
+    def every(arguments: list[str] | None) -> dict[str, list[str] | None]:
+        return dict.fromkeys(THREE, arguments)
+
+    for name, declared, running, members in (
+        ("same-tls", "tls", every(TLS_NODE), None),
+        ("same-plain", "plain", every(PLAIN_NODE), None),
+        ("stopped", "plain", every(None), None),
+        # The one node of S-023-23, alone in its cluster, has no link yet
+        ("one-member", "plain", {**every(None), "h1": TLS_NODE}, ["rabbit@h1"]),
     ):
         directory = tmp_path / name
         directory.mkdir()
-        done, changed, reports = _refusal_play(directory, declared, arguments)
+        done, changed, reports = _refusal_play(directory, declared, running, members)
 
         assert done.returncode == 0, done.stdout + done.stderr
         assert changed == 0
         assert list(reports.iterdir()) == []
+        for change in CHANGES:
+            assert change["name"] in done.stdout
+
+
+def test_member_modes_skip_a_node_that_does_not_run_or_is_down() -> None:
+    def status(server: str, cmdline: str, members: list[str]) -> dict[str, object]:
+        return {
+            "rc": 0,
+            "stdout": json.dumps(
+                {"disk_nodes": members, "ram_nodes": [], "running_nodes": members}
+            ),
+            "item": {
+                "content": base64.b64encode(cmdline.encode()).decode(),
+                "item": {"item": server},
+            },
+        }
+
+    three = [f"rabbit@{node}" for node in THREE]
+    reads = [
+        {"skipped": True, "item": {"skipped": True, "item": {"item": "h1"}}},
+        status("h2", "beam.smp\0-proto_dist\0inet_tls\0", three),
+        {"unreachable": True, "item": {"content": "", "item": {"item": "h3"}}},
+    ]
+    assert CLUSTER_FILTERS.member_modes(reads) == {"h2": "tls"}
+    # A node alone in its cluster has no link yet
+    alone = [status("h1", "beam.smp\0-sname\0rabbit\0", ["rabbit@h1"])]
+    assert CLUSTER_FILTERS.member_modes(alone) == {}
+    with pytest.raises(CLUSTER_FILTERS.ClusterStatusError):
+        CLUSTER_FILTERS.member_modes([{**status("h2", "", three), "stdout": "x"}])
