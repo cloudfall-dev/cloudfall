@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -166,7 +167,14 @@ def _exec_start_words(rendered: str) -> list[str]:
 
 
 def _expand_environment(word: str, environment: dict[str, str]) -> str:
-    """Expand ``$$``, ``$NAME`` and ``${NAME}`` as systemd does at exec time."""
+    """Expand ``$$``, ``$NAME`` and ``${NAME}`` as systemd does at exec time.
+
+    systemd expands ``${NAME}`` anywhere in a word but a braceless ``$NAME``
+    only as a whole word (systemd.service(5), "Command lines"); inside a larger
+    word it stays literal.
+    """
+    if re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", word):
+        return environment[word[1:]]
     result: list[str] = []
     index = 0
     while index < len(word):
@@ -181,16 +189,17 @@ def _expand_environment(word: str, environment: dict[str, str]) -> str:
             result.append(environment[word[index + 2 : end]])
             index = end + 1
         else:
-            end = index + 1
-            while end < len(word) and (word[end].isalnum() or word[end] == "_"):
-                end += 1
-            result.append(environment[word[index + 1 : end]])
-            index = end
+            result.append("$")
+            index += 1
     return "".join(result)
 
 
 def test_exec_start_hands_the_program_the_declared_arguments() -> None:
-    r"""``%`` and ``\`` reach the program as written; ``$PORT`` still expands."""
+    r"""``%`` and ``\`` reach the program as written; ``$PORT`` still expands.
+
+    A braceless ``$PORT`` expands only as a whole word; inside a larger word
+    only ``${PORT}`` does.
+    """
     component = _component()
     component["install_root"] = "/srv/apps/100%/backend"
     component["service"] = {
@@ -200,7 +209,9 @@ def test_exec_start_hands_the_program_the_declared_arguments() -> None:
             "bin/web%q",
             "--log-format=%h",
             "100%%",
+            "$PORT",
             "127.0.0.1:$PORT",
+            "127.0.0.1:${PORT}",
             "--port=${PORT}",
             "price=$$5",
             "C:\\temp\\n",
@@ -215,7 +226,9 @@ def test_exec_start_hands_the_program_the_declared_arguments() -> None:
         "/srv/apps/100%/backend/current/bin/web%q",
         "--log-format=%h",
         "100%%",
+        "$PORT",
         "127.0.0.1:$PORT",
+        "127.0.0.1:${PORT}",
         "--port=${PORT}",
         "price=$$5",
         "C:\\temp\\n",
@@ -226,6 +239,8 @@ def test_exec_start_hands_the_program_the_declared_arguments() -> None:
         "/srv/apps/100%/backend/current/bin/web%q",
         "--log-format=%h",
         "100%%",
+        "8100",
+        "127.0.0.1:$PORT",
         "127.0.0.1:8100",
         "--port=8100",
         "price=$5",
