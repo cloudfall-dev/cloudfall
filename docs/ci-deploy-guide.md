@@ -318,8 +318,9 @@ differences in its declaration:
 
 The arguments of `command:` reach the program as written, `%` and `\`
 included. systemd fills variables from the release's environment file:
-`${NAME}` anywhere in an argument, `$NAME` only as a whole argument (a
-`$NAME` inside an argument stays as written). `$$` is a literal dollar sign.
+`$NAME` and `${NAME}`, as a whole argument or inside one (Cloudfall writes
+an in-word `$NAME` as `${NAME}`, so `127.0.0.1:$PORT` expands). `$$` writes
+a literal `$`, so `$$NAME` stays `$NAME`.
 
 A task longer than 1800 seconds still dies on a deploy; such a task needs a
 queue that redelivers it, as Celery's `acks_late` does, and must be safe to
