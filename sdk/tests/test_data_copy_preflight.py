@@ -187,6 +187,35 @@ def test_a_malformed_findings_file_is_refused(tmp_path: Path) -> None:
     assert raised.value.code == "data_copy_preflight_findings_invalid"
 
 
+@pytest.mark.parametrize(
+    "content",
+    [b"not json", b"\xff{}", b"[" * 100_000],
+    ids=["not json", "not utf-8", "deep nesting"],
+)
+def test_a_findings_file_that_cannot_be_decoded_is_refused(
+    tmp_path: Path, content: bytes
+) -> None:
+    """#902: the refusal names the file, not its content, with no traceback."""
+    receipts = tmp_path / "data-migrations"
+
+    def run(step: ExecutionStep) -> subprocess.CompletedProcess[str]:
+        if "--extra-vars" in step.argv:
+            extra_vars = json.loads(step.argv[step.argv.index("--extra-vars") + 1])
+            directory = Path(extra_vars["cloudfall_data_receipt_directory"])
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / FINDINGS).write_bytes(content)
+            return subprocess.CompletedProcess(step.argv, 2, NOISE, "")
+        return subprocess.CompletedProcess(step.argv, 0, "", "")
+
+    with pytest.raises(LifecycleError) as raised:
+        _copy(tmp_path, run, receipts)
+
+    assert raised.value.code == "data_copy_preflight_findings_invalid"
+    assert str(receipts / FINDINGS) in raised.value.detail
+    assert content.decode(errors="replace")[:20] not in raised.value.detail
+    assert isinstance(raised.value.__cause__, ValueError | RecursionError)
+
+
 def _migrate_data_step(tmp_path: Path, run: StepRunner) -> dict[str, object]:
     config = AgentConfig(
         project_directory=EXAMPLES,

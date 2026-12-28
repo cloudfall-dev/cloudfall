@@ -518,6 +518,41 @@ def test_a_malformed_reading_fails_the_engine_step(
     assert error.value.code == "lifecycle_execution_failed"
 
 
+@dataclass(slots=True)
+class _BytesRecorder:
+    """Answer each step, writing ``content`` as the reading, byte for byte."""
+
+    content: bytes
+
+    def __call__(self, step: ExecutionStep) -> _Done:
+        if step.description == "run domains-observe.yml":
+            argv = list(step.argv)
+            extra_vars = json.loads(argv[argv.index("--extra-vars") + 1])
+            reading = Path(extra_vars["cloudfall_domains_observe_reading"])
+            reading.write_bytes(self.content)
+        return _Done(0)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"not json", b"\xff{}", b"[" * 100_000],
+    ids=["not json", "not utf-8", "deep nesting"],
+)
+def test_a_reading_that_cannot_be_decoded_fails_the_engine_step(
+    content: bytes, tmp_path: Path
+) -> None:
+    """#902: the refusal names the file, not its content, with no traceback."""
+    context, request = _recorded(tmp_path, _BytesRecorder(content))
+
+    with pytest.raises(LifecycleError) as error:
+        observe_domain(context, request)
+
+    assert error.value.code == "lifecycle_execution_failed"
+    assert str(request.reading_file) in error.value.detail
+    assert content.decode(errors="replace")[:20] not in error.value.detail
+    assert isinstance(error.value.__cause__, ValueError | RecursionError)
+
+
 STAND_IN_PLAYBOOK = """\
 ---
 - name: Hand back a canned reading without contacting a server
