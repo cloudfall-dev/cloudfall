@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+{% if cloudfall_clickhouse_service.metrics is defined %}
+<!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+     The metrics endpoint the collector scrapes, Keeper's metrics among the
+     server's, on loopback alone: a listener of its own, whatever address
+     listen_host names. -->
+<clickhouse>
+    <prometheus>
+        <endpoint>{{ cloudfall_clickhouse_metrics_path }}</endpoint>
+        <metrics>true</metrics>
+        <events>true</events>
+        <asynchronous_metrics>true</asynchronous_metrics>
+    </prometheus>
+    <protocols>
+        <prometheus>
+            <type>prometheus</type>
+            <host>127.0.0.1</host>
+            <port>{{ cloudfall_clickhouse_metrics_port }}</port>
+            <description>metrics on loopback</description>
+        </prometheus>
+    </protocols>
+</clickhouse>
+{% else %}
+<!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+     No metrics declared: no metrics endpoint. -->
+<clickhouse/>
+{% endif %}
