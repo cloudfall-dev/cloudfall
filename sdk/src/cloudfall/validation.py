@@ -174,6 +174,8 @@ class DeprecatedName:
     path: Path
     old: str
     new: str
+
+
 # The schema enums keep node, pm2, npm, pnpm and yarn as reserved values; the
 # deploy role runs only these (S-002-14).
 _DEPLOYABLE_RUNTIME: Mapping[str, str] = {
@@ -758,9 +760,7 @@ def _validate_application_telemetries(
         if spec.get("telemetry") is None:
             continue
         component_ids = _resource_id_list(spec, "components", document.source)
-        _validate_application_telemetry(
-            document, spec, frozenset(component_ids), index
-        )
+        _validate_application_telemetry(document, spec, frozenset(component_ids), index)
 
 
 def _validate_application_telemetry(
@@ -894,8 +894,7 @@ def _telemetry_component(
         issue = ValidationIssue(
             code="telemetry_component_not_in_application",
             message=(
-                f"Component/{component_id} is not in this application's "
-                "spec.components"
+                f"Component/{component_id} is not in this application's spec.components"
             ),
             source=source,
             field_path=field_path,
@@ -1531,15 +1530,12 @@ def _validate_service_references(
         ("spec", "server"),
     )
     server_spec = _required_mapping(server.content, "spec", server.source)
-    server_environment = _resource_id_value(
-        server_spec, "environment", server.source
-    )
+    server_environment = _resource_id_value(server_spec, "environment", server.source)
     if server_environment != environment:
         issue = ValidationIssue(
             code="service_environment_mismatch",
             message=(
-                f"Server/{server_id} belongs to {server_environment}, "
-                f"not {environment}"
+                f"Server/{server_id} belongs to {server_environment}, not {environment}"
             ),
             source=document.source,
             field_path=("spec", "environment"),
@@ -1731,8 +1727,7 @@ def _validate_service_database_owners(
             holder = (
                 "a role Cloudfall reserves"
                 if owner in _RESERVED_POSTGRES_ROLES
-                else "the Linux user of an Application with a database on "
-                "this service"
+                else "the Linux user of an Application with a database on this service"
             )
             issue = ValidationIssue(
                 code="service_database_owner_reserved",
@@ -1792,9 +1787,7 @@ def _validate_remote_access_rules(  # noqa: PLR0913
         server.source,
         ("spec", "baseline"),
     )
-    baseline_spec = _required_mapping(
-        baseline.content, "spec", baseline.source
-    )
+    baseline_spec = _required_mapping(baseline.content, "spec", baseline.source)
     if "firewall" not in baseline_spec:
         issue = ValidationIssue(
             code="service_remote_access_unfirewalled",
@@ -1995,8 +1988,7 @@ def _validate_kibana_cluster(
         raise _kibana_refusal(
             document,
             ERROR_KIBANA_ENVIRONMENT,
-            f"Service/{service_id} belongs to {cluster_environment}, "
-            f"not {environment}",
+            f"Service/{service_id} belongs to {cluster_environment}, not {environment}",
             (*_KIBANA_PATH, "elasticsearch"),
         )
     server_id = _resource_id_value(spec, "server", document.source)
@@ -2106,9 +2098,8 @@ def _upstream_is_bind(upstream: object, bind: Mapping[str, object]) -> bool:
     address, bound = content.get("address"), bind.get("address")
     if not isinstance(address, str) or not isinstance(bound, str):
         return False
-    return (
-        ip_address(address) == ip_address(bound)
-        and content.get("port") == bind.get("port")
+    return ip_address(address) == ip_address(bound) and content.get("port") == bind.get(
+        "port"
     )
 
 
@@ -2623,13 +2614,50 @@ _ALLOY_HTTP_PORT = TcpPort(12345)
 _BIND_PORT_FIELD = ("spec", "bind", "port")
 
 
+class _ListenAddress(StrEnum):
+    """The address a listener binds its port on, on its server (#808).
+
+    Linux lets two sockets bind one port on two different specific
+    addresses, so two listeners clash only when one takes every address or
+    both take the same one. ``SERVER`` is the server's own IPv4, where the
+    roles put the ports other nodes or ``clientAccess`` sources reach.
+    """
+
+    LOOPBACK = "127.0.0.1"
+    EVERY = "every address"
+    SERVER = "the server's IPv4"
+
+    @classmethod
+    def declared(cls, raw: object) -> _ListenAddress:
+        """Return the address a declared ``listenAddress`` names."""
+        if not isinstance(raw, str):
+            message = f"listenAddress {raw!r} is not a string"
+            raise TypeError(message)
+        address = ip_address(raw)
+        if address.is_unspecified:
+            return cls.EVERY
+        if address == IPv4Address(cls.LOOPBACK.value):
+            return cls.LOOPBACK
+        message = f"listenAddress {raw} is not 127.0.0.1, 0.0.0.0 or ::"
+        raise ValueError(message)
+
+    def overlaps(self, other: _ListenAddress) -> bool:
+        """Return whether a socket here and one at ``other`` share a port."""
+        return (
+            self is _ListenAddress.EVERY
+            or other is _ListenAddress.EVERY
+            or self is other
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class _Listener:
-    """A port a declaration listens on, what for, and the field it comes from."""
+    """A port a declaration listens on, where, what for, and its field."""
 
     document: ResourceDocument
     role: _PortRole
     field: tuple[str | int, ...]
+    address: _ListenAddress
 
     @property
     def name(self) -> str:
@@ -2637,14 +2665,27 @@ class _Listener:
         return f"{self.document.key.kind.value}/{self.document.key.resource_id}"
 
 
-type _Listeners = dict[tuple[ResourceId, TcpPort], _Listener]
+type _Listeners = dict[tuple[ResourceId, TcpPort], list[_Listener]]
+
+
+def _listener_at(
+    ports: Mapping[tuple[ResourceId, TcpPort], Sequence[_Listener]],
+    server: ResourceId,
+    port: TcpPort,
+    address: _ListenAddress,
+) -> _Listener | None:
+    """Return the listener a socket at ``address`` would clash with, if any."""
+    for taken in ports.get((server, port), ()):
+        if taken.address.overlaps(address):
+            return taken
+    return None
 
 
 def _claim_port(
     ports: _Listeners, server: ResourceId, port: TcpPort, listener: _Listener
 ) -> None:
-    """Refuse a port another listener holds on the server; else hold it."""
-    taken = ports.get((server, port))
+    """Refuse a port another listener holds on the server's address; else hold it."""
+    taken = _listener_at(ports, server, port, listener.address)
     if taken is not None:
         issue = ValidationIssue(
             code="service_port_conflict",
@@ -2658,7 +2699,7 @@ def _claim_port(
             field_path=listener.field,
         )
         raise ConfigValidationError(issue)
-    ports[(server, port)] = listener
+    ports.setdefault((server, port), []).append(listener)
 
 
 def _validate_service_uniqueness(
@@ -2719,14 +2760,16 @@ def _validate_service_uniqueness(
             ports,
             server_id,
             raw_port,
-            _Listener(document, _PortRole.CLIENT, _BIND_PORT_FIELD),
+            _Listener(
+                document, _PortRole.CLIENT, _BIND_PORT_FIELD, _ListenAddress.LOOPBACK
+            ),
         )
     return ports
 
 
 def _validate_logging_gateway_ports(
     documents: Sequence[ResourceDocument],
-    listeners: Mapping[tuple[ResourceId, TcpPort], _Listener],
+    listeners: Mapping[tuple[ResourceId, TcpPort], Sequence[_Listener]],
 ) -> None:
     """Refuse a gateway port a service already listens on at the backend (S-011-8).
 
@@ -2749,7 +2792,10 @@ def _validate_logging_gateway_ports(
                 field_path=("spec", "gateway", "port"),
             )
             raise ConfigValidationError(issue)
-        taken = listeners.get((backend_id, TcpPort(port)))
+        address = _logging_listen_address(
+            document, gateway, ("spec", "gateway", "listenAddress")
+        )
+        taken = _listener_at(listeners, backend_id, TcpPort(port), address)
         if taken is None:
             continue
         issue = ValidationIssue(
@@ -2827,7 +2873,12 @@ def _validate_logging_listeners(
                     field_path=field,
                 )
                 raise ConfigValidationError(issue) from error
-            _claim_port(ports, backend_id, port, _Listener(document, role, field))
+            address = _logging_listen_address(
+                document, block, ("spec", *path, "listenAddress")
+            )
+            _claim_port(
+                ports, backend_id, port, _Listener(document, role, field, address)
+            )
         _claim_port(
             ports,
             backend_id,
@@ -2836,6 +2887,7 @@ def _validate_logging_listeners(
                 document,
                 _PortRole.LOGGING_BACKEND_GRPC,
                 ("spec", "backend", "server"),
+                _ListenAddress.LOOPBACK,
             ),
         )
         collectors = _required_mapping(spec, "collectors", document.source)
@@ -2849,8 +2901,27 @@ def _validate_logging_listeners(
                     document,
                     _PortRole.COLLECTOR,
                     ("spec", "collectors", "servers", position),
+                    _ListenAddress.LOOPBACK,
                 ),
             )
+
+
+def _logging_listen_address(
+    document: ResourceDocument,
+    block: Mapping[str, object],
+    field: tuple[str, ...],
+) -> _ListenAddress:
+    """Return where a stack's block listens, from its ``listenAddress``."""
+    try:
+        return _ListenAddress.declared(block.get("listenAddress"))
+    except (TypeError, ValueError) as error:
+        issue = ValidationIssue(
+            code="internal_state_shape_invalid",
+            message=f"validated logging listenAddress has an invalid shape: {error}",
+            source=document.source,
+            field_path=field,
+        )
+        raise ConfigValidationError(issue) from error
 
 
 def _service_kind_and_port(
@@ -2895,9 +2966,10 @@ def _claim_elasticsearch_nodes(
     """Refuse a node already in another cluster, or a port another holds.
 
     The Debian package runs one Elasticsearch instance per host. Every node
-    listens on the service's port, and a node of a cluster, two nodes or
-    ``existingCluster``, on the transport port too; a node of one leaves its
-    transport port unset, so it takes the first free one.
+    listens on the service's port on loopback, and a node of a cluster, two
+    nodes or ``existingCluster``, on the transport port too, at the server's
+    IPv4 alone (``transport.host``); a node of one leaves its transport port
+    unset, so it takes the first free one.
     """
     elasticsearch = _required_mapping(spec, "elasticsearch", document.source)
     nodes = _elasticsearch_nodes(document, spec)
@@ -2915,7 +2987,12 @@ def _claim_elasticsearch_nodes(
             )
         nodes_taken[node] = document
         _claim_port(
-            ports, node, port, _Listener(document, _PortRole.CLIENT, _BIND_PORT_FIELD)
+            ports,
+            node,
+            port,
+            _Listener(
+                document, _PortRole.CLIENT, _BIND_PORT_FIELD, _ListenAddress.LOOPBACK
+            ),
         )
         if cluster:
             _claim_port(
@@ -2926,6 +3003,7 @@ def _claim_elasticsearch_nodes(
                     document,
                     _PortRole.TRANSPORT,
                     _node_field(elasticsearch, _ELASTICSEARCH_PATH, position),
+                    _ListenAddress.SERVER,
                 ),
             )
 
@@ -2943,9 +3021,7 @@ def _validate_elasticsearch_files(
         elasticsearch = _required_mapping(spec, "elasticsearch", document.source)
         if "existingCluster" not in elasticsearch:
             continue
-        existing = _required_mapping(
-            elasticsearch, "existingCluster", document.source
-        )
+        existing = _required_mapping(elasticsearch, "existingCluster", document.source)
         _validate_ca_certificate_file(
             document, existing.get("caCertificateFile"), project_directory
         )
@@ -3294,8 +3370,7 @@ def _validate_mariadb_database_names(
             holder = (
                 "an account MariaDB or Cloudfall holds, or a system database"
                 if reserved
-                else "the Linux user of an Application with a database on "
-                "this service"
+                else "the Linux user of an Application with a database on this service"
             )
             raise _mariadb_refusal(
                 document,
@@ -4168,11 +4243,15 @@ def _claim_rabbitmq_nodes(
     """Refuse a node already in another RabbitMQ service, or a port another holds.
 
     The Debian package runs one RabbitMQ node per host. Every node listens on
-    the service's port, epmd, the inter-node port and the metrics port, on
-    loopback with one node, and with ``clientAccess`` on the TLS client port.
+    loopback on the service's port, epmd and the metrics port; on the
+    inter-node port on loopback with one node and at the server's IPv4 alone
+    in a cluster; and with ``clientAccess`` on the TLS client port at the
+    server's IPv4 alone.
     """
     rabbitmq = _required_mapping(spec, "rabbitmq", document.source)
-    for position, node in enumerate(_rabbitmq_nodes(document, spec)):
+    nodes = _rabbitmq_nodes(document, spec)
+    distribution = _ListenAddress.SERVER if len(nodes) > 1 else _ListenAddress.LOOPBACK
+    for position, node in enumerate(nodes):
         if node in nodes_taken:
             raise _rabbitmq_refusal(
                 document,
@@ -4185,11 +4264,19 @@ def _claim_rabbitmq_nodes(
             )
         nodes_taken[node] = document
         node_field = _node_field(rabbitmq, _RABBITMQ_PATH, position)
-        listeners: list[tuple[TcpPort, _PortRole, tuple[str | int, ...]]] = [
-            (port, _PortRole.CLIENT, _BIND_PORT_FIELD),
-            (RABBITMQ_EPMD_PORT, _PortRole.EPMD, node_field),
-            (RABBITMQ_DISTRIBUTION_PORT, _PortRole.DISTRIBUTION, node_field),
-            (_RABBITMQ_METRICS_PORT, _PortRole.METRICS, node_field),
+        loopback = _ListenAddress.LOOPBACK
+        listeners: list[
+            tuple[TcpPort, _PortRole, tuple[str | int, ...], _ListenAddress]
+        ] = [
+            (port, _PortRole.CLIENT, _BIND_PORT_FIELD, loopback),
+            (RABBITMQ_EPMD_PORT, _PortRole.EPMD, node_field, loopback),
+            (
+                RABBITMQ_DISTRIBUTION_PORT,
+                _PortRole.DISTRIBUTION,
+                node_field,
+                distribution,
+            ),
+            (_RABBITMQ_METRICS_PORT, _PortRole.METRICS, node_field, loopback),
         ]
         if "clientAccess" in rabbitmq:
             listeners.append(
@@ -4197,10 +4284,13 @@ def _claim_rabbitmq_nodes(
                     RABBITMQ_CLIENT_TLS_PORT,
                     _PortRole.CLIENT_TLS,
                     (*_RABBITMQ_PATH, "clientAccess"),
+                    _ListenAddress.SERVER,
                 )
             )
-        for listened, role, field in listeners:
-            _claim_port(ports, node, listened, _Listener(document, role, field))
+        for listened, role, field, address in listeners:
+            _claim_port(
+                ports, node, listened, _Listener(document, role, field, address)
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -4802,16 +4892,11 @@ def _claim_clickhouse_servers(
     """Refuse a server already in another ClickHouse service, or a port another holds.
 
     The Debian packages run one instance per host, so a server is a replica
-    or a voter of one service only. Every replica listens on the service's
-    port and HTTP, and with ``clientAccess`` on the two TLS client ports;
-    every voter on Keeper's client port and Raft. A pair takes the
-    replication port on its replicas and its own Keeper client port.
+    or a voter of one service only; ``_clickhouse_member_listeners`` names
+    the ports each one listens on, and where.
     """
     clickhouse = _required_mapping(spec, "clickhouse", document.source)
     pair = len(_clickhouse_replicas(document, spec)) > 1
-    keeper_port = (
-        CLICKHOUSE_KEEPER_CLIENT_PORT if pair else _CLICKHOUSE_SINGLE_KEEPER_PORT
-    )
     for member in _clickhouse_members(document, spec):
         if member.server in servers_taken:
             raise _clickhouse_refusal(
@@ -4824,33 +4909,76 @@ def _claim_clickhouse_servers(
                 *member.field,
             )
         servers_taken[member.server] = document
-        member_field = (
-            (*_CLICKHOUSE_PATH, *member.field) if member.field else ("spec", "server")
-        )
-        listeners: list[tuple[TcpPort, _PortRole, tuple[str | int, ...]]] = []
-        if member.replica:
-            listeners += [
-                (port, _PortRole.CLIENT, _BIND_PORT_FIELD),
-                (_CLICKHOUSE_HTTP_PORT, _PortRole.HTTP, member_field),
-            ]
-            if pair:
-                listeners.append(
-                    (CLICKHOUSE_REPLICATION_PORT, _PortRole.REPLICATION, member_field)
-                )
-            if "clientAccess" in clickhouse:
-                access_field = (*_CLICKHOUSE_PATH, "clientAccess")
-                listeners += [
-                    (CLICKHOUSE_HTTPS_PORT, _PortRole.HTTPS, access_field),
-                    (CLICKHOUSE_NATIVE_TLS_PORT, _PortRole.NATIVE_TLS, access_field),
-                ]
-        listeners += [
-            (keeper_port, _PortRole.KEEPER_CLIENT, member_field),
-            (CLICKHOUSE_RAFT_PORT, _PortRole.RAFT, member_field),
+        for listener_port, listener in _clickhouse_member_listeners(
+            document, clickhouse, member, port, pair=pair
+        ):
+            _claim_port(ports, member.server, listener_port, listener)
+
+
+def _clickhouse_member_listeners(
+    document: ResourceDocument,
+    clickhouse: Mapping[str, object],
+    member: _ClickhouseMember,
+    port: TcpPort,
+    *,
+    pair: bool,
+) -> list[tuple[TcpPort, _Listener]]:
+    """Return each port a member of the service listens on, and where.
+
+    As 90-cloudfall-listeners.xml.j2, 90-cloudfall-voter.xml.j2 and
+    92-cloudfall-keeper.xml.j2 put them: a replica's clients and HTTP on
+    loopback, and with ``clientAccess`` the TLS client ports at the server's
+    IPv4 alone. Keeper's client port on every ``listen_host``: loopback, and
+    in a pair the server's IPv4 too; the third voter replaces one with its
+    IPv4, and the package's own may stay, so it counts loopback as well. Raft
+    on ``interserver_listen_host``: loopback with one replica, the server's
+    IPv4 alone in a pair, as the replication port.
+    """
+    member_field = (
+        (*_CLICKHOUSE_PATH, *member.field) if member.field else ("spec", "server")
+    )
+    loopback = _ListenAddress.LOOPBACK
+    server = _ListenAddress.SERVER
+    keeper_port = (
+        CLICKHOUSE_KEEPER_CLIENT_PORT if pair else _CLICKHOUSE_SINGLE_KEEPER_PORT
+    )
+    interserver = server if pair else loopback
+    found: list[tuple[TcpPort, _PortRole, tuple[str | int, ...], _ListenAddress]] = []
+    if member.replica:
+        found += [
+            (port, _PortRole.CLIENT, _BIND_PORT_FIELD, loopback),
+            (_CLICKHOUSE_HTTP_PORT, _PortRole.HTTP, member_field, loopback),
         ]
-        for listened, role, field in listeners:
-            _claim_port(
-                ports, member.server, listened, _Listener(document, role, field)
+        if pair:
+            found.append(
+                (
+                    CLICKHOUSE_REPLICATION_PORT,
+                    _PortRole.REPLICATION,
+                    member_field,
+                    server,
+                )
             )
+        if "clientAccess" in clickhouse:
+            access_field = (*_CLICKHOUSE_PATH, "clientAccess")
+            found += [
+                (CLICKHOUSE_HTTPS_PORT, _PortRole.HTTPS, access_field, server),
+                (
+                    CLICKHOUSE_NATIVE_TLS_PORT,
+                    _PortRole.NATIVE_TLS,
+                    access_field,
+                    server,
+                ),
+            ]
+    keeper_hosts = (loopback, server) if pair else (loopback,)
+    found += [
+        (keeper_port, _PortRole.KEEPER_CLIENT, member_field, address)
+        for address in keeper_hosts
+    ]
+    found.append((CLICKHOUSE_RAFT_PORT, _PortRole.RAFT, member_field, interserver))
+    return [
+        (listened, _Listener(document, role, field, address))
+        for listened, role, field, address in found
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -5105,9 +5233,7 @@ def _validate_logging_gateway_sources(
     ):
         return
     for collector in remote_collectors:
-        collector_spec = _required_mapping(
-            collector.content, "spec", collector.source
-        )
+        collector_spec = _required_mapping(collector.content, "spec", collector.source)
         if "network" in collector_spec or _is_ip(collector_spec.get("address")):
             continue
         issue = ValidationIssue(
@@ -5178,9 +5304,7 @@ def _validate_logging_volume_pools(
             reason = f"Baseline/{baseline_id} declares no storage pool"
         elif named is None:
             code = "volume_requirement_pool_ambiguous"
-            reason = (
-                f"Baseline/{baseline_id} declares {len(pools)} pools; name one"
-            )
+            reason = f"Baseline/{baseline_id} declares {len(pools)} pools; name one"
         else:
             code = "volume_requirement_pool_unknown"
             reason = f"Baseline/{baseline_id} declares no pool {named}"
@@ -5252,9 +5376,7 @@ def _validate_logging_secret_paths(
         seen.add(path)
 
 
-def _validate_logging_ports(
-    spec: Mapping[str, object], source: SourceLocation
-) -> None:
+def _validate_logging_ports(spec: Mapping[str, object], source: SourceLocation) -> None:
     backend = _required_mapping(spec, "backend", source)
     gateway = _required_mapping(spec, "gateway", source)
     grafana = _required_mapping(spec, "grafana", source)
@@ -5280,8 +5402,7 @@ def _validate_logging_ports(
             issue = ValidationIssue(
                 code="logging_port_conflict",
                 message=(
-                    f"logging {name} port {raw_port} conflicts with "
-                    f"{seen[raw_port]}"
+                    f"logging {name} port {raw_port} conflicts with {seen[raw_port]}"
                 ),
                 source=source,
                 field_path=("spec", name, "port"),
@@ -5983,9 +6104,7 @@ def _validate_alert_rule_references(
         if key.kind is not ResourceKind.LOGGING_STACK:
             continue
         stack_spec = _required_mapping(stack.content, "spec", stack.source)
-        stacks[_resource_id_value(stack_spec, "environment", stack.source)] = (
-            stack_spec
-        )
+        stacks[_resource_id_value(stack_spec, "environment", stack.source)] = stack_spec
     if environment not in stacks:
         issue = ValidationIssue(
             code="alert_rule_environment_unmonitored",
@@ -6110,6 +6229,7 @@ def validate_config(project_directory: Path, schema_directory: Path) -> Validate
     """Load and validate a directory of Cloudfall YAML resources."""
     catalog = SchemaCatalog(schema_directory)
     return StateValidator(catalog).validate_directory(project_directory)
+
 
 _REFERENCE_VALIDATORS: Mapping[
     ResourceKind,
