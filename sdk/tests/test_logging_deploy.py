@@ -611,8 +611,35 @@ def test_s011_10_a_hand_provided_certificate_is_kept(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.parametrize("report", [b"[]", b'"x"', b"null", b"not json", b"\xff{}"])
+@pytest.mark.parametrize("report", ["[]", '"x"', "null", "not json"])
 def test_a_signing_request_report_that_is_not_an_object_is_refused(
+    tmp_path: Path, report: str
+) -> None:
+    project, _ = _project(tmp_path)
+    inventory = PlatformInventory.from_state(validate_config(project, SCHEMAS))
+    servers = stack_requirements(inventory, declared_stack(inventory))
+    directory = tmp_path / "requests"
+    for server in servers:
+        for item in server.requirements:
+            if isinstance(item.spec, CertificateRequirement):
+                name = f"{item.spec.name.value}.json"
+                source = directory / server.server_id.value / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text(report, encoding="utf-8")
+
+    with pytest.raises(LoggingDeployError) as refused:
+        read_requests(directory, servers)
+
+    assert refused.value.code == ERROR_REQUEST_MISSING
+    assert refused.value.message.endswith("is not a signing request report")
+
+
+@pytest.mark.parametrize(
+    "report",
+    [b"\xff{}", b'{"request": ' + b"1" * 5000 + b"}", b"[" * 100_000],
+    ids=["not utf-8", "long integer", "deep nesting"],
+)
+def test_a_signing_request_report_that_cannot_be_parsed_is_refused(
     tmp_path: Path, report: bytes
 ) -> None:
     project, _ = _project(tmp_path)

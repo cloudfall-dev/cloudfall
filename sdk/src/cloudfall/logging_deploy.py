@@ -630,7 +630,9 @@ def read_requests(
         message = f"{source} is not a signing request report"
         try:
             content = json.loads(source.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        except (ValueError, RecursionError) as error:
+            # ValueError: not UTF-8, not JSON, or an integer past the digit limit
+            # RecursionError: nesting too deep to decode
             raise LoggingDeployError(ERROR_REQUEST_MISSING, message) from error
         if not isinstance(content, dict):
             raise LoggingDeployError(ERROR_REQUEST_MISSING, message)
