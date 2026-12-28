@@ -204,9 +204,18 @@ class Voter:
     the home's endpoint alone and refuses any call the role does not make.
     """
 
-    def __init__(self, tmp_path: Path, running: dict[int, str]) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        running: dict[int, str],
+        service: dict[str, object] = REPLACED,
+    ) -> None:
         """Lay out the server's directories, the stand-in and the inventory."""
         self.tmp_path = tmp_path
+        self.service = service
+        self.servers = cast("dict[str, Any]", service["clickhouse"])["keeper"][
+            "servers"
+        ]
         self.data = tmp_path / "data"
         (self.data / "coordination").mkdir(parents=True)
         self.answers(running)
@@ -216,9 +225,7 @@ class Voter:
         }
         self.inventory = tmp_path / "keeper-inventory.yml"
         self.inventory.write_text(
-            yaml.safe_dump(
-                {"all": {"hosts": dict.fromkeys(("h1", "h3", "h4"), local)}}
-            ),
+            yaml.safe_dump({"all": {"hosts": dict.fromkeys(self.servers, local)}}),
             encoding="utf-8",
         )
 
@@ -257,12 +264,13 @@ class Voter:
                         )
                     },
                     "cloudfall_server_id": server,
-                    "cloudfall_clickhouse_service": REPLACED,
+                    "cloudfall_clickhouse_service": self.service,
                     "cloudfall_clickhouse_cluster": {
                         "clickhouse-main": {
                             "address": ADDRESSES[server],
-                            "voters": _voters(("h1", "h4", "h3")),
+                            "voters": _voters(self.servers),
                             "keeperPort": 9281,
+                            "raftPort": 9234,
                             **dict(
                                 zip(
                                     ("certificatePath", "keyPath", "caPath"),
@@ -459,6 +467,75 @@ def test_s022_16_a_replica_that_comes_back_keeps_its_keeper_id() -> None:
     assert plan["id"] == 2
     assert plan["leaving"] == []
     assert _members(plan["voters"]) == running
+
+
+def _unprivileged(name: str) -> list[dict[str, Any]]:
+    """Return a task file whose files are written as the user who runs the test.
+
+    The role writes them root-owned on each server; here every server is this
+    host. The role's template is named by its path, outside the role.
+    """
+    tasks = cast(
+        "list[dict[str, Any]]",
+        yaml.safe_load((ROLE / "tasks" / name).read_text("utf-8")),
+    )
+    for task in tasks:
+        template = task.get("ansible.builtin.template")
+        if template is not None:
+            del template["owner"], template["group"]
+            template["src"] = str(ROLE / "templates" / template["src"])
+    return tasks
+
+
+# proves: S-022-16
+@requires_ansible
+def test_s022_16_a_replica_reinstalled_under_its_id_rejoins_by_one_converge(
+    tmp_path: Path,
+) -> None:
+    """h2 was reinstalled from scratch: the ensemble still holds it (#854).
+
+    The home converges first, while h2 has no package and no ``config.d``
+    yet; then h2's own converge writes its configuration as a new server's
+    and joins under the id the ensemble holds it as.
+    """
+    running = {1: ADDRESSES["h1"], 2: ADDRESSES["h2"], 3: ADDRESSES["h3"]}
+    voter = Voter(tmp_path, running, PAIR)
+    keeper = tmp_path / "keeper_config.d"
+    keeper.mkdir()
+    replicas = tmp_path / "config.d"
+    steps = [_include("ensemble_read.yml"), *_unprivileged("ensemble_join.yml")]
+    where = {"cloudfall_clickhouse_keeper_config_directory": str(keeper)}
+
+    done, changed, plans = voter.run("h1", steps, **where)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    read = cast("dict[str, Any]", plans["read"])
+    assert (read["id"], read["held"], read["leaving"]) == (1, True, [])
+    # The third voter, installed, has the configuration; h2 got nothing
+    assert changed == 1
+    written = ET.parse(keeper / "95-cloudfall-ensemble.xml").getroot()  # noqa: S314 - the role's own file
+    assert [
+        (item.findtext("id"), item.findtext("hostname"))
+        for item in written.findall("keeper_server/raft_configuration/server")
+    ] == [(str(key), address) for key, address in sorted(running.items())]
+    assert not replicas.exists()
+
+    # A second converge of the home changes nothing
+    done, changed, _ = voter.run("h1", steps, **where)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert changed == 0
+
+    # h2's own converge created its configuration directories (main.yml)
+    # and joins under the id the ensemble holds it as, with every voter
+    replicas.mkdir()
+    done, _, plans = voter.run("h2", steps, **where)
+    assert done.returncode == 0, done.stdout + done.stderr
+    read = cast("dict[str, Any]", plans["read"])
+    assert (read["id"], read["held"], read["leaving"]) == (2, True, [])
+    assert _members(plans["voters"]) == running
+    done, changed, _ = voter.run("h2", steps, **where)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert changed == 0
 
 
 def _registration(
