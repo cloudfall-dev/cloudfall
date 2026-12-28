@@ -237,6 +237,7 @@ def _import_worker_start(
         ("run $PORT_NUMBER-x", ["run", "${PORT_NUMBER}-x"]),
         ("run --name 'a;b|c'", ["run", "--name", "a;b|c"]),
         ('run "$OPTS" $OPTS', ["run", "${OPTS}", "$OPTS"]),
+        ('run "${OPTS}" ${OPTS}', ["run", "${OPTS}", "$OPTS"]),
         ("\ngunicorn app\n", ["gunicorn", "app"]),
     ],
 )

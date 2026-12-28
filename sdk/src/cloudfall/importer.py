@@ -491,28 +491,29 @@ def _systemd_word(word: _ShellWord) -> str:
             ):
                 syntax = f"the parameter expansion in {text!r}"
                 raise _UncarriedShellSyntaxError(syntax)
-            parts.append(braced.group(0))
-            index = braced.end()
-            continue
-        if following and following in _SHELL_SPECIAL_PARAMETERS:
-            syntax = f"the special parameter ${following}"
-            raise _UncarriedShellSyntaxError(syntax)
-        bare = _SHELL_NAME.match(text, index + 1)
-        if bare is None:
-            parts.append("$$")
-            index += 1
-            continue
-        end = next(
-            (
-                position
-                for position in range(index + 1, bare.end())
-                if word.segments[position] != word.segments[index]
-            ),
-            bare.end(),
-        )
-        name = text[index + 1 : end]
+            name = braced.group(0)[2:-1]
+            end = braced.end()
+        else:
+            if following and following in _SHELL_SPECIAL_PARAMETERS:
+                syntax = f"the special parameter ${following}"
+                raise _UncarriedShellSyntaxError(syntax)
+            bare = _SHELL_NAME.match(text, index + 1)
+            if bare is None:
+                parts.append("$$")
+                index += 1
+                continue
+            end = next(
+                (
+                    position
+                    for position in range(index + 1, bare.end())
+                    if word.segments[position] != word.segments[index]
+                ),
+                bare.end(),
+            )
+            name = text[index + 1 : end]
         # systemd splits a whole-word $NAME at whitespace, as the shell splits
-        # an unquoted one; ${NAME} is never split, as "$NAME" in the shell.
+        # an unquoted $NAME or ${NAME}; systemd's ${NAME} is never split, as
+        # "$NAME" in the shell.
         whole_word = index == 0 and end == len(text) and index in word.splitting
         parts.append(f"${name}" if whole_word else f"${{{name}}}")
         index = end
