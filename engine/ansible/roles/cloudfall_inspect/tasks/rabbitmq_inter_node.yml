@@ -1,0 +1,57 @@
+---
+# The mode the running RabbitMQ node of a cluster of three speaks to the
+# others in (S-023, Audit and metrics), read on the node from the arguments
+# its process started with: tls when they hold -proto_dist inet_tls, plain
+# otherwise. Audit reports it beside the declared interNodeTraffic. A node
+# that does not run has no mode, and is recorded as not read.
+- name: Read the process of the running RabbitMQ node
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_inspect_rabbitmq_systemctl }}"
+      - show
+      - --property=MainPID
+      - --value
+      - rabbitmq-server.service
+  register: cloudfall_inspect_rabbitmq_main_pid
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Read the arguments the running RabbitMQ node started with
+  ansible.builtin.slurp:
+    src: "{{ cloudfall_inspect_rabbitmq_proc_directory }}/{{ cloudfall_inspect_rabbitmq_main_pid.stdout | trim }}/cmdline"
+  register: cloudfall_inspect_rabbitmq_cmdline
+  failed_when: false
+  when:
+    - cloudfall_inspect_rabbitmq_main_pid.rc == 0
+    - cloudfall_inspect_rabbitmq_main_pid.stdout | trim is match('^[1-9][0-9]*$')
+
+- name: Attach the RabbitMQ node's inter-node mode
+  ansible.builtin.set_fact:
+    cloudfall_inspect_rabbitmq_inter_node: >-
+      {{
+        cloudfall_inspect_rabbitmq_inter_node | default([])
+        + [
+          {
+            'service': cloudfall_inspect_rabbitmq_cluster_node.id,
+            'available': cloudfall_inspect_rabbitmq_inter_node_read,
+          }
+          | combine(
+            {'mode': cloudfall_inspect_rabbitmq_inter_node_mode}
+            if cloudfall_inspect_rabbitmq_inter_node_read else {}
+          )
+        ]
+      }}
+  vars:
+    cloudfall_inspect_rabbitmq_inter_node_read: >-
+      {{ cloudfall_inspect_rabbitmq_cmdline.content is defined }}
+    # The arguments end each with a NUL, which turns into a space here as
+    # every character outside printable ASCII does
+    cloudfall_inspect_rabbitmq_inter_node_mode: >-
+      {{
+        'tls'
+        if ' -proto_dist inet_tls '
+          in (' ' ~ (cloudfall_inspect_rabbitmq_cmdline.content | default('')
+                     | b64decode | regex_replace('[^ -~]', ' ')))
+        else 'plain'
+      }}

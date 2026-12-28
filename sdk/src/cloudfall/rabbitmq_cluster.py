@@ -4,10 +4,12 @@ A service of one node keeps everything on loopback. A service of three runs
 node discovery (epmd, 4369) and the inter-node port (25672) on each node's
 IPv4, from its ``network`` or an IP ``address``: its firewall admits both
 from the other nodes' addresses only, every node resolves the others'
-hostnames to those addresses, and every connection between nodes runs TLS
-with the node's certificate from the project CA, verified in both directions;
-the connecting side also checks the peer's short hostname, the host part of
-its node name, which the certificate names.
+hostnames to those addresses. Under ``interNodeTraffic: tls``, the default,
+every connection between nodes runs TLS with the node's certificate from the
+project CA, verified in both directions; the connecting side also checks the
+peer's short hostname, the host part of its node name, which the certificate
+names. Under ``plain`` the nodes speak RabbitMQ's stock distribution, guarded
+by the same port rules and the Erlang cookie only.
 """
 
 from __future__ import annotations
@@ -131,14 +133,15 @@ def cluster_for_server(
 
     ``nodes`` holds each node's name, hostname and IPv4 in declared order, the
     service's server first among equals only by declaration: the role makes
-    every hostname resolve to that IPv4 on every node.
+    every hostname resolve to that IPv4 on every node. The paths of the
+    node's certificate are there only under ``interNodeTraffic: tls``.
     """
     found: dict[str, dict[str, object]] = {}
     for service in services:
         nodes = _nodes(service, servers)
         if server.resource_id not in {node.resource_id for node in nodes}:
             continue
-        found[service.resource_id.value] = {
+        entry: dict[str, object] = {
             "address": str(_address(service, server)),
             "nodes": [
                 {
@@ -149,8 +152,13 @@ def cluster_for_server(
                 }
                 for node in nodes
             ],
-            "certificatePath": CERTIFICATE_PATH.value,
-            "keyPath": KEY_PATH.value,
-            "caPath": CA_PATH.value,
         }
+        # Under interNodeTraffic: plain the nodes meet with no certificate
+        if service.rabbitmq is not None and service.rabbitmq.inter_node_tls:
+            entry |= {
+                "certificatePath": CERTIFICATE_PATH.value,
+                "keyPath": KEY_PATH.value,
+                "caPath": CA_PATH.value,
+            }
+        found[service.resource_id.value] = entry
     return found

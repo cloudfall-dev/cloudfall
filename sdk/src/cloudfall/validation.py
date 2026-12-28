@@ -94,11 +94,15 @@ from cloudfall.rabbitmq import DEFAULT_VHOST as RABBITMQ_DEFAULT_VHOST
 from cloudfall.rabbitmq import NODE_COUNTS as RABBITMQ_NODE_COUNTS
 from cloudfall.rabbitmq import PRODUCTION_ENVIRONMENT as RABBITMQ_PRODUCTION
 from cloudfall.rabbitmq import SUPPORTED_SERIES as RABBITMQ_SUPPORTED_SERIES
+from cloudfall.rabbitmq import (
+    WARNING_INTER_NODE_UNENCRYPTED as RABBITMQ_WARNING_INTER_NODE_UNENCRYPTED,
+)
 from cloudfall.rabbitmq import WARNING_SINGLE_NODE as RABBITMQ_WARNING_SINGLE_NODE
 from cloudfall.rabbitmq import (
     WARNING_VERSION_ENDING as RABBITMQ_WARNING_VERSION_ENDING,
 )
 from cloudfall.rabbitmq import (
+    RabbitmqInterNodeTraffic,
     RabbitmqProfile,
     RabbitmqSeries,
     RabbitmqUserName,
@@ -3508,6 +3512,7 @@ def mariadb_unencrypted_sources(config: ValidatedConfig) -> tuple[ResourceId, ..
 ERROR_RABBITMQ_VERSION = "service_rabbitmq_version"
 ERROR_RABBITMQ_NODES = "service_rabbitmq_nodes"
 ERROR_RABBITMQ_PROFILE = "service_rabbitmq_profile"
+ERROR_RABBITMQ_INTER_NODE_TRAFFIC = "service_rabbitmq_inter_node_traffic"
 ERROR_RABBITMQ_SERVER_SHARED = "service_rabbitmq_server_shared"
 ERROR_RABBITMQ_ENVIRONMENT = "service_rabbitmq_environment"
 ERROR_RABBITMQ_HOSTNAME = "service_rabbitmq_hostname"
@@ -3600,6 +3605,18 @@ def _validate_rabbitmq_service(
             "copies no classic queue to another node, so without it no queue "
             "declared with no type is copied. Add profile: cluster",
             "profile",
+        )
+    if (
+        "interNodeTraffic" in rabbitmq
+        and _rabbitmq_profile(document, rabbitmq) is not RabbitmqProfile.CLUSTER
+    ):
+        raise _rabbitmq_refusal(
+            document,
+            ERROR_RABBITMQ_INTER_NODE_TRAFFIC,
+            "interNodeTraffic is declared without profile: cluster; the simple "
+            "profile has one node and no link between nodes. Remove "
+            "interNodeTraffic, or declare profile: cluster",
+            "interNodeTraffic",
         )
     _validate_rabbitmq_node_servers(document, spec, nodes, index)
     _validate_rabbitmq_vhosts(document, rabbitmq)
@@ -4061,6 +4078,31 @@ def rabbitmq_single_nodes(config: ValidatedConfig) -> tuple[ResourceId, ...]:
     return tuple(found)
 
 
+def rabbitmq_unencrypted_clusters(config: ValidatedConfig) -> tuple[ResourceId, ...]:
+    """Return each RabbitMQ service declaring ``interNodeTraffic: plain``.
+
+    In every environment and with one node or three: one node of
+    ``profile: cluster`` meets its two later nodes in the declared mode.
+    """
+    found: list[ResourceId] = []
+    for document in config.resources(ResourceKind.SERVICE):
+        if not _is_rabbitmq_service(document):
+            continue
+        spec = _required_mapping(document.content, "spec", document.source)
+        rabbitmq = _required_mapping(spec, "rabbitmq", document.source)
+        try:
+            traffic = RabbitmqInterNodeTraffic.from_boundary(
+                rabbitmq.get("interNodeTraffic")
+            )
+        except (TypeError, ValueError) as error:
+            raise _rabbitmq_refusal(
+                document, "internal_state_shape_invalid", str(error), "interNodeTraffic"
+            ) from error
+        if traffic is RabbitmqInterNodeTraffic.PLAIN:
+            found.append(document.key.resource_id)
+    return tuple(found)
+
+
 @dataclass(frozen=True, slots=True)
 class ServiceWarning:
     """A warning ``config validate`` gives about one service, with its context."""
@@ -4079,7 +4121,9 @@ def rabbitmq_warnings(
 
     ``RABBITMQ_VERSION_ENDING`` per service whose series ends within the
     window, or has ended, naming the date; ``RABBITMQ_SINGLE_NODE`` per
-    production service of one node on ``profile: cluster``. ``today`` and
+    production service of one node on ``profile: cluster``;
+    ``RABBITMQ_INTER_NODE_UNENCRYPTED`` per service on
+    ``interNodeTraffic: plain``, in every environment. ``today`` and
     ``table`` are passed in,
     so the answer depends on the caller's clock only.
     """
@@ -4109,7 +4153,24 @@ def rabbitmq_warnings(
         )
         for service in rabbitmq_single_nodes(config)
     )
-    return endings + single_nodes
+    unencrypted = tuple(
+        ServiceWarning(
+            code=RABBITMQ_WARNING_INTER_NODE_UNENCRYPTED,
+            message=(
+                f"Service/{service} declares interNodeTraffic: plain, so the "
+                "traffic between its nodes is not encrypted: messages, "
+                "definitions and password hashes pass in plain text, and an "
+                "attacker on the network between the nodes can take full "
+                "control of a node, and through it the whole cluster, not only "
+                "read the traffic. What is left is the port rules on 4369 and "
+                "25672 and the Erlang cookie; between servers with no private "
+                "network the traffic crosses the internet in plain text"
+            ),
+            context={"service": service.value},
+        )
+        for service in rabbitmq_unencrypted_clusters(config)
+    )
+    return endings + single_nodes + unencrypted
 
 
 ERROR_CLICKHOUSE_VERSION = "service_clickhouse_version"

@@ -309,6 +309,13 @@ def audit_inventory(
                 and server.resource_id in service.elasticsearch.nodes
             ),
             rabbitmq_nodes=rabbitmq_nodes,
+            rabbitmq_clusters=tuple(
+                service
+                for service in inventory.services
+                if service.rabbitmq is not None
+                and is_rabbitmq_cluster(service)
+                and server.resource_id in service.rabbitmq.nodes
+            ),
             clickhouse_servers=tuple(
                 service
                 for service in inventory.services
@@ -366,6 +373,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     stack_alerting: LoggingAlerting | None = None,
     elasticsearch_nodes: tuple[ServiceInventory, ...] = (),
     rabbitmq_nodes: Mapping[ResourceId, tuple[str, ...]] | None = None,
+    rabbitmq_clusters: tuple[ServiceInventory, ...] = (),
     clickhouse_servers: tuple[ServiceInventory, ...] = (),
     clickhouse_pairs: tuple[ServiceInventory, ...] = (),
     kibana: tuple[_KibanaContext, ...] = (),
@@ -432,6 +440,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     )
     checks.extend(_audit_clickhouse_accounts(services, snapshot))
     checks.extend(_audit_rabbitmq_cluster(services, rabbitmq_nodes, snapshot))
+    checks.extend(_audit_rabbitmq_inter_node(server, rabbitmq_clusters, snapshot))
     checks.extend(_audit_clickhouse_cluster(clickhouse_pairs, snapshot))
     checks.extend(_audit_alert_rules(alert_rules, snapshot))
     if receivers_digest is not None:
@@ -2445,6 +2454,69 @@ def _audit_rabbitmq_cluster(
                     "majority": majority,
                 },
                 message="; ".join(problems) or "desired state matches",
+            )
+        )
+    return tuple(checks)
+
+
+def _audit_rabbitmq_inter_node(
+    server: ServerInventory,
+    clusters: tuple[ServiceInventory, ...],
+    snapshot: ObservedServerSnapshot,
+) -> tuple[AuditCheck, ...]:
+    """Compare the inter-node mode this node runs with the declared one.
+
+    Read on each node of a RabbitMQ cluster of three: ``tls`` when its
+    running Erlang distribution runs ``-proto_dist inet_tls``, ``plain``
+    otherwise. A node in the other mode than ``interNodeTraffic`` is drift,
+    naming the node, the declared mode and the running one (S-023-32).
+    """
+    evidence = {
+        _string(entry, "service"): entry
+        for entry in _mapping_sequence(snapshot.spec, "rabbitmqInterNode")
+    }
+    node = rabbitmq_node_name(server)
+    checks: list[AuditCheck] = []
+    for service in clusters:
+        rabbitmq = service.rabbitmq
+        if rabbitmq is None:
+            continue
+        declared = rabbitmq.inter_node_traffic.value
+        name = f"rabbitmq.interNode[{service.resource_id.value}]"
+        desired = {"node": node, "interNodeTraffic": declared}
+        entry = evidence.get(service.resource_id.value)
+        if entry is None or entry.get("available") is not True:
+            checks.append(
+                AuditCheck(
+                    check=name,
+                    status=AuditStatus.UNKNOWN,
+                    desired=desired,
+                    observed=None,
+                    message=(
+                        f"the inter-node mode of {node} was not read; inspect "
+                        "again once its node runs"
+                    ),
+                )
+            )
+            continue
+        running = _string(entry, "mode")
+        matches = running == declared
+        checks.append(
+            AuditCheck(
+                check=name,
+                status=AuditStatus.COMPLIANT if matches else AuditStatus.DRIFT,
+                desired=desired,
+                observed={"node": node, "interNodeTraffic": running},
+                message=(
+                    "desired state matches"
+                    if matches
+                    else (
+                        f"{node} runs interNodeTraffic {running}, and "
+                        f"{declared} is declared: a plain node and a TLS node "
+                        "do not connect; restart it with the managed "
+                        "rabbitmq-env.conf"
+                    )
+                ),
             )
         )
     return tuple(checks)
