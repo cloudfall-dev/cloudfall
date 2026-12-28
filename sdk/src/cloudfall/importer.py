@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, cast
 import yaml
 
 from cloudfall.domain import LinuxUser, ResourceId, ResourceKind
+from cloudfall.systemd_words import systemd_variable
 from cloudfall.validation import SchemaCatalog
 
 if TYPE_CHECKING:
@@ -556,7 +557,7 @@ def _systemd_word(word: _ShellWord) -> str:
         # an unquoted $NAME or ${NAME}; systemd's ${NAME} is never split, as
         # "$NAME" in the shell.
         whole_word = index == 0 and end == len(text) and index in word.splitting
-        parts.append(f"${name}" if whole_word else f"${{{name}}}")
+        parts.append(systemd_variable(name, whole_word=whole_word))
         index = end
     return "".join(parts)
 
