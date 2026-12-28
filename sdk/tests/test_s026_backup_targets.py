@@ -523,6 +523,29 @@ def test_s026_2_a_value_that_is_not_one_openssh_private_key_is_refused(
     assert not (project / KEY_FILE).exists()
 
 
+# proves: S-026-2
+def test_s026_2_a_passphrase_protected_key_is_refused(tmp_path: Path) -> None:
+    project, environment = _cli_project(tmp_path)
+    key_file = tmp_path / "id_ed25519"
+    key_file.write_bytes(
+        Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.OpenSSH,
+            serialization.BestAvailableEncryption(b"synthetic-passphrase"),
+        )
+    )
+
+    code, envelope = _input_key(project, environment, key_file)
+
+    assert code == 4, envelope
+    error = envelope["error"]
+    assert isinstance(error, dict)
+    assert error["context"]["code"] == "secrets_value_invalid"
+    assert "backup-target-ssh-key" in error["message"]
+    assert "without a passphrase" in error["message"]
+    assert not (project / KEY_FILE).exists()
+
+
 def test_s026_2_another_input_secret_is_stored_as_typed(tmp_path: Path) -> None:
     project, environment = _cli_project(tmp_path)
     typed = "c3NoLWtleS1sb29raW5nLXZhbHVl"
