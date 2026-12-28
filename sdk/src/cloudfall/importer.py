@@ -39,6 +39,7 @@ _SHELL_BRACED_VARIABLE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 _SHELL_SPECIAL_PARAMETERS = frozenset("0123456789@*#?-$!")
 _SHELL_OPERATORS = frozenset("|&;<>()")
 _SHELL_WHITESPACE = frozenset(" \t\n")
+_SHELL_GLOB_CHARACTERS = frozenset("*?[")
 
 
 class RenderImportError(RuntimeError):
@@ -440,6 +441,7 @@ class _ShellWord:
     characters: list[str] = field(default_factory=list)
     expanding: set[int] = field(default_factory=set)
     splitting: set[int] = field(default_factory=set)
+    unquoted: set[int] = field(default_factory=set)
     segments: list[int] = field(default_factory=list)
 
     def add(
@@ -449,11 +451,14 @@ class _ShellWord:
         *,
         expands: bool = False,
         splits: bool = False,
+        unquoted: bool = False,
     ) -> None:
         if expands:
             self.expanding.add(len(self.characters))
         if splits:
             self.splitting.add(len(self.characters))
+        if unquoted:
+            self.unquoted.add(len(self.characters))
         self.characters.append(character)
         self.segments.append(segment)
 
@@ -465,8 +470,44 @@ def _systemd_command(raw_start: str) -> list[str]:
     a word; systemd expands a braceless ``$NAME`` only as a whole word and
     ``${NAME}`` anywhere, so a ``$NAME`` inside a larger word is braced. A ``$``
     the shell kept literal is written ``$$``, systemd's literal dollar sign.
+
+    systemd runs the first word as the program and expands no ``~`` or glob, so a
+    leading assignment, a leading ``exec``, a word-start ``~`` and an unquoted
+    glob are refused.
     """
-    return [_systemd_word(word) for word in _ShellTokenizer(raw_start).words()]
+    words = _ShellTokenizer(raw_start).words()
+    command = [_systemd_word(word) for word in words]
+    if words:
+        _refuse_leading_shell_word(words[0])
+    for word in words:
+        _refuse_shell_expansion(word)
+    return command
+
+
+def _refuse_leading_shell_word(word: _ShellWord) -> None:
+    text = "".join(word.characters)
+    if text == "exec":
+        syntax = "the exec builtin"
+        raise _UncarriedShellSyntaxError(syntax)
+    equals = text.find("=")
+    if (
+        equals > 0
+        and _SHELL_NAME.fullmatch(text, 0, equals) is not None
+        and all(position in word.unquoted for position in range(equals + 1))
+    ):
+        syntax = f"a leading assignment {text}"
+        raise _UncarriedShellSyntaxError(syntax)
+
+
+def _refuse_shell_expansion(word: _ShellWord) -> None:
+    text = "".join(word.characters)
+    if text.startswith("~") and 0 in word.unquoted:
+        syntax = f"the ~ in {text!r}"
+        raise _UncarriedShellSyntaxError(syntax)
+    for position, character in enumerate(text):
+        if character in _SHELL_GLOB_CHARACTERS and position in word.unquoted:
+            syntax = f"the glob {character} in {text!r}"
+            raise _UncarriedShellSyntaxError(syntax)
 
 
 def _systemd_word(word: _ShellWord) -> str:
@@ -627,6 +668,7 @@ class _ShellTokenizer:
             self._segment,
             expands=expands,
             splits=expands and not double_quoted,
+            unquoted=not double_quoted,
         )
         self._index += 1
 
