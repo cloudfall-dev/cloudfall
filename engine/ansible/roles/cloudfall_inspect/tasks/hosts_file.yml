@@ -2,10 +2,12 @@
 # The hosts-file lines the DNS provider writes (S-011-2): each collector pins
 # the logging gateway name there, marked by the comment
 # cloudfall_logging_collector's gateway_name.yml ends the line with. Each name
-# a marked line pins is kept once, with the address the resolver takes for it:
-# that of the first uncommented line naming it, marked or not, so an earlier
-# stale line shows instead of the pin it shadows. The plan can then state the
-# gateway name without contacting the server. A
+# a marked line pins is kept once. The resolver matches names in any case, and
+# getaddrinfo returns every uncommented line naming one, so the entry holds the
+# pinned address only when every such line gives it; otherwise it holds the
+# first address that differs, above the pin or below it, and the pin reads as
+# not held. The plan can then state the gateway name without contacting the
+# server. A
 # missing hosts file records no evidence: the provider cannot pin a name in it,
 # so the plan leaves the name unchecked rather than promising a pin.
 - name: Check whether the hosts file exists
@@ -40,7 +42,8 @@
       {%- for line in lines -%}
       {%- set fields = line.split('#', 1)[0].split() -%}
       {%- if fields | length > 1 -%}
-      {%- set _ = active.append(fields) -%}
+      {%- set _ = active.append({'address': fields[0],
+                                 'names': fields[1:] | map('lower') | list}) -%}
       {%- endif -%}
       {%- endfor -%}
       {%- set entries = [] -%}
@@ -48,15 +51,16 @@
       {%- for line in lines -%}
       {%- set found = line | regex_search(cloudfall_inspect_hosts_pattern,
                                           '\\1', '\\2') -%}
-      {%- if found and found[1] not in names -%}
-      {%- set _ = names.append(found[1]) -%}
-      {%- set winner = namespace(address=none) -%}
-      {%- for fields in active -%}
-      {%- if winner.address is none and found[1] in fields[1:] -%}
-      {%- set winner.address = fields[0] -%}
+      {%- if found and found[1] | lower not in names -%}
+      {%- set _ = names.append(found[1] | lower) -%}
+      {%- set held = namespace(address=found[0]) -%}
+      {%- for item in active -%}
+      {%- if held.address == found[0] and found[1] | lower in item.names
+             and item.address | lower != found[0] | lower -%}
+      {%- set held.address = item.address -%}
       {%- endif -%}
       {%- endfor -%}
-      {%- set _ = entries.append({'address': winner.address, 'name': found[1]}) -%}
+      {%- set _ = entries.append({'address': held.address, 'name': found[1]}) -%}
       {%- endif -%}
       {%- endfor -%}
       {{ entries }}

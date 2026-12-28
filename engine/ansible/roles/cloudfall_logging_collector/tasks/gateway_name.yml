@@ -3,7 +3,8 @@
 # (S-011): the backend's IPv4, or loopback on the backend itself. The
 # certificate is for that name, so mTLS holds whatever the network's DNS says.
 # The resolver takes the first line naming a host, so every other line naming
-# the gateway goes; a commented-out line names nothing and stays.
+# the gateway goes, in any case, as the resolver matches names; a commented-out
+# line names nothing and stays.
 - name: Pin the gateway name once
   vars:
     cloudfall_logging_collector_gateway_line: >-
@@ -19,25 +20,25 @@
         after: >-
           (?m)^{{ cloudfall_logging_collector_gateway_line | regex_escape }}$
         regexp: >-
-          ^[ \t]*[^#\s]+([ \t]+[^#\s]+)*[ \t]+{{
+          ^[ \t]*[^#\s]+([ \t]+[^#\s]+)*[ \t]+(?i:{{
           cloudfall_logging_collector_stack.gateway.serverName
-          | regex_escape }}([ \t#].*)?$\n?
+          | regex_escape }})([ \t#].*)?$\n?
         replace: ""
 
     - name: Pin the gateway name to the backend's address
       ansible.builtin.lineinfile:
         path: "{{ cloudfall_logging_collector_hosts_file }}"
         regexp: >-
-          ^\s*[^#\s]+(\s+[^#\s]+)*\s+{{
+          ^\s*[^#\s]+(\s+[^#\s]+)*\s+(?i:{{
           cloudfall_logging_collector_stack.gateway.serverName
-          | regex_escape }}(\s|#|$)
+          | regex_escape }})(\s|#|$)
         line: "{{ cloudfall_logging_collector_gateway_line }}"
 
     - name: Remove every other line naming the gateway
       ansible.builtin.lineinfile:
         path: "{{ cloudfall_logging_collector_hosts_file }}"
         regexp: >-
-          ^(?!{{ cloudfall_logging_collector_gateway_line | regex_escape }}$)\s*[^#\s]+(\s+[^#\s]+)*\s+{{
+          ^(?!{{ cloudfall_logging_collector_gateway_line | regex_escape }}$)\s*[^#\s]+(\s+[^#\s]+)*\s+(?i:{{
           cloudfall_logging_collector_stack.gateway.serverName
-          | regex_escape }}(\s|#|$)
+          | regex_escape }})(\s|#|$)
         state: absent
