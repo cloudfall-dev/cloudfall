@@ -1,0 +1,9 @@
+# Managed by Cloudfall (S-026). Local changes will be overwritten.
+# Started by a unit's OnFailure=cloudfall-unit-failed@%n.service, with the
+# failed unit's name as the instance.
+[Unit]
+Description=Cloudfall alert that %i failed
+
+[Service]
+Type=oneshot
+ExecStart={{ cloudfall_alerting_unit_failed | quote }} %i
