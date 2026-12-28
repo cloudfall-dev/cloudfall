@@ -168,10 +168,11 @@ cloudfall_rabbitmq_client_tls: >-
 cloudfall_rabbitmq_tls: >-
   {{ (cloudfall_rabbitmq_client_access | default({}))
      .get(cloudfall_rabbitmq_service.id, {}) }}
-# A cluster of three (S-023): the nodes meet on their IPv4 over TLS, verified
-# against the project CA both ways. The inventory renders, by service id, this
-# node's address, every node's name, hostname and address, and the paths of
-# its certificate (cloudfall_rabbitmq_cluster); one node has none.
+# A cluster of three (S-023): the nodes meet on their IPv4, over TLS verified
+# against the project CA both ways on tls, in RabbitMQ's stock distribution on
+# plain. The inventory renders, by service id, this node's address, every
+# node's name, hostname and address, and on tls the paths of its certificate
+# (cloudfall_rabbitmq_cluster); one node has none.
 cloudfall_rabbitmq_clustered: >-
   {{ cloudfall_rabbitmq_service.rabbitmq.nodes | length > 1 }}
 cloudfall_rabbitmq_node: >-

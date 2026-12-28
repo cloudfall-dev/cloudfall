@@ -289,7 +289,7 @@
 
 # epmd, which the node starts, listens where ERL_EPMD_ADDRESS says: loopback,
 # and on a node of three its IPv4 too, where the node and the tools also
-# speak TLS between nodes
+# meet the other nodes: over TLS on tls, in the stock distribution on plain
 - name: Keep the node's name and epmd on loopback
   ansible.builtin.blockinfile:
     path: "{{ cloudfall_rabbitmq_config_directory }}/rabbitmq-env.conf"
