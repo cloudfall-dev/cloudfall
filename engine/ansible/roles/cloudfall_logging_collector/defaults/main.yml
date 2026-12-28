@@ -12,6 +12,10 @@ cloudfall_logging_collector_credentials_directory: /run/credentials/alloy.servic
 # credentials
 cloudfall_logging_collector_elasticsearch_password_path: /etc/elasticsearch/cloudfall-password
 cloudfall_logging_collector_elasticsearch_ca_path: /etc/elasticsearch/certs/ca.crt
+# The endpoint a ClickHouse replica, or the third voter's Keeper, serves its
+# metrics on, on loopback (S-022, What each server needs)
+cloudfall_logging_collector_clickhouse_metrics_port: 9363
+cloudfall_logging_collector_clickhouse_metrics_path: /metrics
 cloudfall_logging_collector_grafana_repository_key_url: >-
   https://apt.grafana.com/gpg-full.key
 cloudfall_logging_collector_grafana_repository_key_path: /etc/apt/keyrings/grafana.asc

@@ -17,6 +17,7 @@ from cloudfall.volumes import (
     actions_by_server,
     normalize_report,
     plan_volumes,
+    read_reports,
     volume_requests,
 )
 from examples_project import copy_examples
@@ -334,6 +335,38 @@ def test_s014_6_a_raid1_volume_reads_its_disks_through_hidden_images() -> None:
     assert garage["type"] == "raid1"
     assert garage["devices"] == [PRIMARY, SECONDARY]
     assert "vg_data/[lv_garage_rimage_0]" not in facts["logicalVolumes"]  # type: ignore[operator]
+
+
+@pytest.mark.parametrize(
+    "report",
+    [b"not json", b"\xff{}", b'{"vgs": ' + b"1" * 5000 + b"}", b"[" * 100_000],
+    ids=["not json", "not utf-8", "long integer", "deep nesting"],
+)
+def test_a_volume_report_that_cannot_be_parsed_is_refused(
+    tmp_path: Path, report: bytes
+) -> None:
+    source = tmp_path / "h1.json"
+    source.write_bytes(report)
+
+    with pytest.raises(VolumeRefusedError) as refused:
+        read_reports(tmp_path, _servers())  # type: ignore[arg-type]
+
+    assert refused.value.server == "h1"
+    assert refused.value.reason == f"{source} is not a volume report"
+    assert refused.value.__cause__ is not None
+
+
+@pytest.mark.parametrize("key", ["vgs", "pvs", "lvs"])
+@pytest.mark.parametrize(
+    "text",
+    ["not json", "1" * 5000, "[" * 100_000],
+    ids=["not json", "long integer", "deep nesting"],
+)
+def test_lvm_output_that_cannot_be_parsed_is_refused(key: str, text: str) -> None:
+    with pytest.raises(TypeError, match="is not JSON") as refused:
+        normalize_report({**_raw(), key: text})
+
+    assert refused.value.__cause__ is not None
 
 
 def test_s014_7_a_missing_volume_group_is_refused() -> None:
