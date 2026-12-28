@@ -16,9 +16,12 @@ import pytest
 from cloudfall.domain import ResourceId
 from cloudfall.inventory import PlatformInventory
 from cloudfall.logging_deploy import (
+    ERROR_REQUEST_MISSING,
     HeldCertificate,
+    LoggingDeployError,
     certificate_files,
     declared_stack,
+    read_requests,
     stack_requirements,
 )
 from cloudfall.pki import CertificateState, load_or_create_ca
@@ -606,6 +609,29 @@ def test_s011_10_a_hand_provided_certificate_is_kept(tmp_path: Path) -> None:
         CertificateState.FOREIGN,
         CertificateState.MET,
     }
+
+
+@pytest.mark.parametrize("report", ["[]", '"x"', "null", "not json"])
+def test_a_signing_request_report_that_is_not_an_object_is_refused(
+    tmp_path: Path, report: str
+) -> None:
+    project, _ = _project(tmp_path)
+    inventory = PlatformInventory.from_state(validate_config(project, SCHEMAS))
+    servers = stack_requirements(inventory, declared_stack(inventory))
+    directory = tmp_path / "requests"
+    for server in servers:
+        for item in server.requirements:
+            if isinstance(item.spec, CertificateRequirement):
+                name = f"{item.spec.name.value}.json"
+                source = directory / server.server_id.value / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text(report, encoding="utf-8")
+
+    with pytest.raises(LoggingDeployError) as refused:
+        read_requests(directory, servers)
+
+    assert refused.value.code == ERROR_REQUEST_MISSING
+    assert refused.value.message.endswith("is not a signing request report")
 
 
 def _store(root: Path) -> SecretStore:
