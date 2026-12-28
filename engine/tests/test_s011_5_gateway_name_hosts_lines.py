@@ -112,6 +112,23 @@ def test_a_stale_line_below_the_pin_is_removed(tmp_path: Path) -> None:
     assert "changed=0" in second
 
 
+def test_a_line_naming_the_gateway_in_another_case_is_removed(tmp_path: Path) -> None:
+    # The resolver matches names case-insensitively, so this line wins too
+    hosts = tmp_path / "hosts"
+    hosts.write_text(
+        "10.0.0.9 LOGS.gateway.internal\n"
+        f"{PINNED}\n"
+        "10.0.0.8\tother Logs.Gateway.Internal # old\n",
+        encoding="utf-8",
+    )
+
+    _pin(tmp_path, hosts)
+    second = _pin(tmp_path, hosts)
+
+    assert hosts.read_text(encoding="utf-8").splitlines() == [PINNED]
+    assert "changed=0" in second
+
+
 def test_a_stale_marked_line_is_replaced_by_the_pin(tmp_path: Path) -> None:
     hosts = tmp_path / "hosts"
     hosts.write_text(
