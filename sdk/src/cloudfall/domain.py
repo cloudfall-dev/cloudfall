@@ -28,6 +28,8 @@ _SYSTEMD_UNIT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9@_.:-]+\.(?:service|timer)$
 _BUILD_TOOL_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 _BUILD_TOOL_VERSION_PATTERN = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,7}")
 _CONTROL_CHARACTER_PATTERN = re.compile(r"[\x00-\x1f\x7f]")
+# Unicode category Cc: C0, DEL and C1 (#917)
+_CC_CHARACTER_PATTERN = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # ^[a-z_][a-z0-9_]*$ and at most 63 characters (S-007), read by fullmatch so
 # a trailing newline can't pass as it would with $.
 _POSTGRES_SCHEMA_NAME_PATTERN = re.compile(r"[a-z_][a-z0-9_]{0,62}")
@@ -441,6 +443,11 @@ class TcpPort:
         return cls(value)
 
 
+def has_control_character(value: str) -> bool:
+    """Tell whether ``value`` holds a Unicode ``Cc`` character, NUL included."""
+    return _CC_CHARACTER_PATTERN.search(value) is not None
+
+
 @dataclass(frozen=True, slots=True)
 class AbsolutePath:
     """Validated absolute POSIX path."""
@@ -448,11 +455,15 @@ class AbsolutePath:
     value: str
 
     def __post_init__(self) -> None:
-        """Reject relative, parent-traversing, and NUL-containing paths."""
+        """Reject relative, parent-traversing, and control-character paths."""
+        if has_control_character(self.value):
+            message = (
+                f"invalid absolute path: {self.value!r} contains a control character"
+            )
+            raise ValueError(message)
         path = PurePosixPath(self.value)
         if (
             not self.value.startswith("/")
-            or "\x00" in self.value
             or "//" in self.value
             or ".." in path.parts
         ):
