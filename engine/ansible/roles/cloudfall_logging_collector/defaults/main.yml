@@ -12,6 +12,10 @@ cloudfall_logging_collector_credentials_directory: /run/credentials/alloy.servic
 # credentials
 cloudfall_logging_collector_elasticsearch_password_path: /etc/elasticsearch/cloudfall-password
 cloudfall_logging_collector_elasticsearch_ca_path: /etc/elasticsearch/certs/ca.crt
+# Where a RabbitMQ node's Prometheus plugin serves every queue's series, on
+# loopback (cloudfall.rabbitmq_settings.METRICS_PORT and METRICS_PATH, S-023)
+cloudfall_logging_collector_rabbitmq_metrics_port: 15692
+cloudfall_logging_collector_rabbitmq_metrics_path: /metrics/per-object
 cloudfall_logging_collector_grafana_repository_key_url: >-
   https://apt.grafana.com/gpg-full.key
 cloudfall_logging_collector_grafana_repository_key_path: /etc/apt/keyrings/grafana.asc

@@ -208,6 +208,7 @@ def test_a_cluster_of_three_is_read_on_its_home_and_the_next_server_follows(
         "usersWithoutPassword": [],
         "vhosts": ["/"],
         "vhostTags": ["/|"],
+        "vhostQueueTypes": ["/|classic"],
     }
     assert fleet.accounts() == [
         {"service": "rabbitmq-alone", **read},

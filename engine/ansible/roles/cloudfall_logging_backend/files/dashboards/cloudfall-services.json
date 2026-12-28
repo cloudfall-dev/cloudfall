@@ -1,7 +1,7 @@
 {
   "uid": "cloudfall-services",
   "title": "Services",
-  "description": "PostgreSQL, Redis and MariaDB services with metrics declared (Cloudfall S-016, S-019); empty when there are none",
+  "description": "PostgreSQL, Redis, MariaDB and RabbitMQ services with metrics declared (Cloudfall S-016, S-019, S-023); empty when there are none",
   "tags": [
     "cloudfall"
   ],
@@ -47,10 +47,10 @@
           "uid": "cloudfall-prometheus"
         },
         "query": {
-          "query": "label_values({__name__=~\"pg_up|redis_up|mysql_up\", environment=\"$environment\"}, service)",
+          "query": "label_values({__name__=~\"pg_up|redis_up|mysql_up|rabbitmq_identity_info\", environment=\"$environment\"}, service)",
           "refId": "service-var"
         },
-        "definition": "label_values({__name__=~\"pg_up|redis_up|mysql_up\", environment=\"$environment\"}, service)",
+        "definition": "label_values({__name__=~\"pg_up|redis_up|mysql_up|rabbitmq_identity_info\", environment=\"$environment\"}, service)",
         "refresh": 2,
         "sort": 1,
         "includeAll": true,
@@ -629,6 +629,338 @@
         "x": 16,
         "y": 24,
         "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "RabbitMQ messages ready",
+      "description": "Messages ready for a consumer and delivered but not acknowledged, over every queue of the service",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "sum by (service) (rabbitmq_queue_messages_ready{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{service}} ready",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "sum by (service) (rabbitmq_queue_messages_unacked{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "B",
+          "legendFormat": "{{service}} unacknowledged",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 21,
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "RabbitMQ quorum queue members online",
+      "description": "Members online of each quorum queue: one per node whose member runs; audit reports a quorum queue with fewer than the service has nodes",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "count without (server, instance) (rabbitmq_raft_term_total{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{service}} {{vhost}}/{{queue}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 22,
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "RabbitMQ publish and deliver rates",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "sum by (service) (rate(rabbitmq_channel_messages_published_total{environment=\"$environment\", service=~\"$service\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "{{service}} published",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "sum by (service) (rate(rabbitmq_channel_messages_delivered_ack_total{environment=\"$environment\", service=~\"$service\"}[$__rate_interval])) + sum by (service) (rate(rabbitmq_channel_messages_delivered_total{environment=\"$environment\", service=~\"$service\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "{{service}} delivered",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 23,
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "RabbitMQ connections",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "sum by (service) (rabbitmq_connections{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{service}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 24,
+      "gridPos": {
+        "x": 8,
+        "y": 40,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "RabbitMQ memory",
+      "description": "Each node's memory against its watermark, above which it stops taking messages from publishers",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "max by (service, server) (rabbitmq_process_resident_memory_bytes{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{service}} {{server}}",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "max by (service, server) (rabbitmq_resident_memory_limit_bytes{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "B",
+          "legendFormat": "{{service}} {{server}} watermark",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 25,
+      "gridPos": {
+        "x": 16,
+        "y": 40,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "RabbitMQ free disk",
+      "description": "Each node's free disk against its limit, below which it stops taking messages from publishers",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "min by (service, server) (rabbitmq_disk_space_available_bytes{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{service}} {{server}}",
+          "range": true,
+          "instant": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "max by (service, server) (rabbitmq_disk_space_available_limit_bytes{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "B",
+          "legendFormat": "{{service}} {{server}} limit",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 26,
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 24,
         "h": 8
       }
     }

@@ -1216,6 +1216,10 @@
               "vhostTags": {
                 "description": "Each virtual host with its tags, as 'jobs|cloudfall-managed,cloudfall-owner:jobs'",
                 "$ref": "#/$defs/rabbitmqNameList"
+              },
+              "vhostQueueTypes": {
+                "description": "Each virtual host with its default queue type, as 'jobs|quorum', empty after the bar when it has none; absent from a record an older inspect wrote",
+                "$ref": "#/$defs/rabbitmqNameList"
               }
             },
             "required": [
@@ -1285,6 +1289,100 @@
               },
               "replicas": {
                 "$ref": "#/$defs/clickhouseServerList"
+              }
+            },
+            "required": [
+              "service",
+              "available"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "rabbitmqNodes": {
+          "description": "The managed files of each RabbitMQ service the server is a node of (S-023), by their path relative to /etc/rabbitmq, each as its text or null when it is missing",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "service": {
+                "$ref": "common.schema.json#/$defs/resourceId"
+              },
+              "files": {
+                "type": "object",
+                "maxProperties": 16,
+                "propertyNames": {
+                  "pattern": "^[a-z0-9_.-]+(/[a-z0-9_.-]+)?$"
+                },
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "maxLength": 65536
+                }
+              }
+            },
+            "required": [
+              "service",
+              "files"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "rabbitmqQueues": {
+          "description": "The queues of each RabbitMQ service whose home is the server (S-023), in every virtual host: name, type, whether durable and exclusive, and the members online by node name; the list is absent when the cluster could not be read",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "service": {
+                "$ref": "common.schema.json#/$defs/resourceId"
+              },
+              "available": {
+                "type": "boolean"
+              },
+              "queues": {
+                "type": "array",
+                "maxItems": 65536,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "vhost": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 1024
+                    },
+                    "type": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 64
+                    },
+                    "durable": {
+                      "type": "boolean"
+                    },
+                    "exclusive": {
+                      "type": "boolean"
+                    },
+                    "online": {
+                      "$ref": "#/$defs/rabbitmqNameList"
+                    }
+                  },
+                  "required": [
+                    "vhost",
+                    "name",
+                    "type",
+                    "durable",
+                    "exclusive",
+                    "online"
+                  ],
+                  "additionalProperties": false
+                }
               }
             },
             "required": [
