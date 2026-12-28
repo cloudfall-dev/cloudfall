@@ -564,16 +564,36 @@ def test_s011_9_secret_values_stay_in_the_store(tmp_path: Path) -> None:
             content = path.read_bytes()
             assert grafana.encode() not in content, path
             assert SMTP_VALUE.encode() not in content, path
+    # Answers name the reference, never a digest of the value (#778)
+    for value in (grafana, SMTP_VALUE):
+        assert hashlib.sha256(value.encode()).hexdigest() not in answers
     generated = _data(envelope)["generated"]
     assert isinstance(generated, list)
     assert generated[0]["reference"]["key"] == "GRAFANA_ADMIN_PASSWORD"
-    assert generated[0]["sha256"] == hashlib.sha256(grafana.encode()).hexdigest()
+    assert "sha256" not in generated[0]
     written = _data(typed)["written"]
     assert isinstance(written, list)
-    assert written[0]["sha256"] == hashlib.sha256(SMTP_VALUE.encode()).hexdigest()
+    assert "sha256" not in written[0]
+    inventory = PlatformInventory.from_state(validate_config(project, SCHEMAS))
+    certificates = {
+        (server.server_id.value, path)
+        for server in stack_requirements(inventory, declared_stack(inventory))
+        for item in server.requirements
+        if isinstance(item.spec, CertificateRequirement)
+        for path in (item.spec.certificate_path.value, item.spec.ca_path.value)
+    }
     delivered = _data(envelope)["delivered"]
     assert isinstance(delivered, list)
-    assert all(len(str(item["sha256"])) == 64 for item in delivered)
+    credentials = [
+        item for item in delivered if (item["server"], item["path"]) not in certificates
+    ]
+    assert credentials
+    assert len(credentials) < len(delivered)
+    for item in delivered:
+        if item in credentials:
+            assert "sha256" not in item
+        else:
+            assert len(str(item["sha256"])) == 64
 
 
 def test_s011_10_a_hand_provided_certificate_is_kept(tmp_path: Path) -> None:

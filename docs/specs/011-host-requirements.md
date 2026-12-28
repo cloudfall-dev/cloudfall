@@ -129,7 +129,7 @@ requirement type is a new provider, not new code in every role. v1 ships these b
 - S-011-8: A requirement no provider can meet (pool too small, port taken by another
   workload) fails `config validate` with `CONFIG_INVALID` and a code naming the requirement
 - S-011-9: A secret value, generated or input, appears in none of the rendered inventory,
-  playbook output, command answers or receipts; answers name the reference and its SHA-256
+  playbook output, command answers or receipts; answers name the reference, never a digest of the value
 - S-011-10: A `LoggingStack` whose files were provided by hand before this change converges
   with every such requirement `met` and no file rewritten
 
