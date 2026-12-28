@@ -910,10 +910,14 @@ silence of grace.
 
 The rule `cloudfall_heartbeat_missed` fires when a heartbeat's last check-in
 is older than its silence, or when Prometheus could not read the bridge for
-the whole silence, and waits one collection interval more: the alert comes
-one to two collection intervals after the silence ran out. Its labels are
-`heartbeat`, `environment`, `severity`, `kind: cause`, `measure: heartbeat`
-and `cloudfall_rule: heartbeat`, and it has no `application` and no
+the whole silence, and waits one collection interval more: the alert fires
+one to two collection intervals after the silence ran out. The stack's own
+receivers hear of the first missed heartbeat of an environment 30 seconds
+later (`group_wait`). A second one missed while the first alert is open joins
+its group and is told at the group's next look, up to 5 minutes after it
+fires (`group_interval`). The operator's wake is told at once. The alert's
+labels are `heartbeat`, `environment`, `severity`, `kind: cause`,
+`measure: heartbeat` and `cloudfall_rule: heartbeat`, and it has no `application` and no
 `server`, so it goes to the stack's own receivers and, with a bridge, to the
 operator's wake, and to no application's receivers. The operator acts on no
 heartbeat alert. A check-in resolves it.
@@ -926,9 +930,10 @@ To choose the numbers:
 - `missedPeriods` is how many check-ins in a row may be lost before anyone
   is told. 3 rides out a slow round or a gateway restart; 2 alerts sooner and
   more often for nothing
-- the alert then comes `periodSeconds` × `missedPeriods` plus one to two
-  collection intervals after the last check-in. With 300, 3 and an interval
-  of 60, that is 16 to 17 minutes
+- the stack's own receivers are then told `periodSeconds` × `missedPeriods`
+  plus one to two collection intervals plus 30 seconds after the last
+  check-in. With 300, 3 and an interval of 60, that is 16.5 to 17.5 minutes;
+  for a second heartbeat missed meanwhile, up to 22
 
 ### The outside watch
 
