@@ -309,27 +309,35 @@ class ReplicationOutcome:
         }
 
 
+class ReplicationReportError(ValueError):
+    """A report the role wrote that can't be read; names the file, not its content."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        """Name the report file and what is wrong with it."""
+        super().__init__(f"replication report {path.name} {reason}")
+        self.path = path
+
+
 def read_outcomes(directory: Path) -> tuple[ReplicationOutcome, ...]:
     """Read every outcome the role reported, by service id; strictly."""
     found: list[ReplicationOutcome] = []
     for path in sorted(directory.glob("*.json")):
-        message = f"replication report {path.name} is not a mapping of strings"
+        reason = "is not a mapping of strings"
         try:
             content = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, RecursionError) as error:
             # ValueError: not UTF-8, not JSON, or an integer past the digit limit
             # RecursionError: nesting too deep to decode
-            raise ValueError(message) from error
+            raise ReplicationReportError(path, reason) from error
         if not isinstance(content, dict) or not all(
             isinstance(key, str) and isinstance(value, str)
             for key, value in content.items()
         ):
-            raise ValueError(message)
+            raise ReplicationReportError(path, reason)
         unknown = set(content) - _REPORT_FIELDS
         outcome = content.get("outcome", "")
         if unknown or outcome not in _OUTCOMES or not content.get("service"):
-            message = f"replication report {path.name} is malformed"
-            raise ValueError(message)
+            raise ReplicationReportError(path, "is malformed")
         found.append(
             ReplicationOutcome(
                 service=content["service"],

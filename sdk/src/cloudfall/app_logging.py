@@ -102,9 +102,8 @@ from cloudfall.volumes import (
     PlannedVolume,
     VolumeRefusedError,
     actions_by_server,
-    normalize_report,
     plan_volumes,
-    read_reports,
+    read_facts,
     volume_requests,
 )
 
@@ -235,10 +234,7 @@ def logging_deploy_command(
                         VOLUME_REPORT_DIRECTORY_VARIABLE: reports,
                     },
                 )
-                facts = {
-                    server: normalize_report(report)
-                    for server, report in read_reports(Path(reports), servers).items()
-                }
+                facts = read_facts(Path(reports), servers)
             volume_plan = plan_volumes(servers, facts)
         files = (
             secret_files(servers, store)

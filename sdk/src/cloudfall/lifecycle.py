@@ -45,6 +45,7 @@ from cloudfall.lifecycle_error import (
 )
 from cloudfall.mariadb_replication import (
     REPORT_DIRECTORY_VARIABLE,
+    ReplicationReportError,
     read_outcomes,
     refusal,
 )
@@ -1349,7 +1350,7 @@ def run_services_playbook(
         try:
             run_engine_playbook(context, "services.yml", extra_vars, limit)
         except LifecycleError as error:
-            refused = refusal(read_outcomes(Path(reports)))
+            refused = refusal(_replication_outcomes(Path(reports)))
             if refused is None:
                 raise
             raise LifecycleError(
@@ -1362,7 +1363,22 @@ def run_services_playbook(
                     "replicaPosition": refused.get("replicaPosition"),
                 },
             ) from error
-        return read_outcomes(Path(reports))
+        return _replication_outcomes(Path(reports))
+
+
+def _replication_outcomes(reports: Path) -> tuple[ReplicationOutcome, ...]:
+    """Read what the roles reported; a report that can't be read is the run's error.
+
+    The error names the file, by service id, never what it holds.
+    """
+    try:
+        return read_outcomes(reports)
+    except ReplicationReportError as error:
+        raise LifecycleError(
+            ERROR_EXECUTION_FAILED,
+            str(error),
+            {"file": error.path.name, "service": error.path.stem},
+        ) from error
 
 
 def converge_services(
