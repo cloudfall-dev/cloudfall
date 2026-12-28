@@ -29,7 +29,7 @@ import pytest
 import yaml
 from cloudfall.rabbitmq import password_hash
 from cloudfall.validation import SchemaCatalog
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from role_templates import role_environment
 
 ROOT = Path(__file__).parents[2]
 ROLE = ROOT / "engine" / "ansible" / "roles" / "cloudfall_rabbitmq"
@@ -382,13 +382,7 @@ def _defaults() -> dict[str, Any]:
 
 
 def _render(template: str, **variables: object) -> str:
-    environment = Environment(
-        loader=FileSystemLoader(ROLE / "templates"),
-        undefined=StrictUndefined,
-        autoescape=False,  # noqa: S701 - shell scripts are not HTML.
-        keep_trailing_newline=True,
-        trim_blocks=True,
-    )
+    environment = role_environment(ROLE / "templates")
     return environment.get_template(template).render(
         {**_defaults(), "cloudfall_rabbitmq_service": _service(), **variables}
     )
