@@ -563,6 +563,226 @@ def test_s023_15_the_rejoin_comes_before_the_node_starts_and_never_resets() -> N
     )
 
 
+# A node's first start, as the stand-in sees it: the node joins the cluster
+# its node list names and runs there
+_START = """
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+node = sys.argv[2]
+state = json.loads(path.read_text(encoding="utf-8"))
+for key in ("disk_nodes", "running_nodes"):
+    if node not in state["cluster"][key]:
+        state["cluster"][key].append(node)
+path.write_text(json.dumps(state), encoding="utf-8")
+"""
+
+
+def _absolute(task: dict[str, Any]) -> dict[str, Any]:
+    """Return ``task`` with its imported file named by its path in the role."""
+    imported = task.get("ansible.builtin.import_tasks")
+    if imported is None:
+        return task
+    return {**task, "ansible.builtin.import_tasks": str(ROLE / "tasks" / imported)}
+
+
+def _turns(
+    tmp_path: Path,
+    servers: list[str],
+    tasks: list[dict[str, Any]],
+    variables: dict[str, object],
+    handlers: list[dict[str, Any]] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run ``tasks`` on ``servers`` one at a time, as services.yml converges them."""
+    inventory = tmp_path / "turns-inventory.yml"
+    inventory.write_text(
+        yaml.safe_dump(
+            {
+                "all": {
+                    "hosts": {
+                        server: {
+                            "cloudfall_server_id": server,
+                            "cloudfall_hostname": hostname,
+                            "ansible_connection": "local",
+                            "ansible_python_interpreter": sys.executable,
+                        }
+                        for server, hostname in HOSTVARS.items()
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    play = [
+        {
+            "name": "Replay the turns of cloudfall_rabbitmq",
+            "hosts": ",".join(servers),
+            "connection": "local",
+            "gather_facts": False,
+            "any_errors_fatal": True,
+            "serial": 1,
+            "order": "inventory",
+            "vars": {
+                **_defaults(),
+                "cloudfall_rabbitmq_service": _service(JOBS, nodes=["h1", "h2", "h3"]),
+                "cloudfall_rabbitmq_healthy_timeout": 0,
+                "cloudfall_rabbitmq_healthy_interval": 1,
+                **variables,
+            },
+            "tasks": tasks,
+            "handlers": handlers or [],
+        }
+    ]
+    playbook = tmp_path / "turns-play.yml"
+    playbook.write_text(yaml.safe_dump(play), encoding="utf-8")
+    binary = shutil.which("ansible-playbook")
+    assert binary is not None
+    return subprocess.run(  # noqa: S603 - fixed binary and arguments.
+        [binary, "--inventory", str(inventory), str(playbook)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={
+            **os.environ,
+            "ANSIBLE_FILTER_PLUGINS": str(ROLE / "filter_plugins"),
+            "ANSIBLE_LIBRARY": str(ROLE / "library"),
+        },
+    )
+
+
+# proves: S-023-11
+# proves: S-023-15
+@requires_ansible
+def test_s023_15_an_empty_node_joins_again_in_one_converge_from_the_home(
+    tmp_path: Path,
+) -> None:
+    state = fresh_state()
+    # h2 came back empty: the cluster still holds its membership
+    state["cluster"] = _status(["h1", "h2", "h3"], ["h1", "h3"])
+    ctl, state_path, log = write_ctl(tmp_path / "node", state)
+    data = tmp_path / "data"
+    home_data = data / "mnesia" / "rabbit@h1" / "coordination"
+    home_data.mkdir(parents=True)
+    (home_data / "00000001.wal").write_text("log", "utf-8")
+    start = tmp_path / "start.py"
+    start.write_text(_START, encoding="utf-8")
+    main = _raw(ROLE / "tasks" / "main.yml")
+    tasks = [
+        _absolute(_task("Let a node that came back empty join again", main)),
+        {
+            "name": "Start the node in the stand-in",
+            "ansible.builtin.command": {
+                "argv": [
+                    sys.executable,
+                    str(start),
+                    str(state_path),
+                    "{{ cloudfall_rabbitmq_node_name }}",
+                ]
+            },
+            "changed_when": False,
+        },
+        _task("Wait until the node runs in the home's cluster", main),
+        _absolute(
+            _task("Remove the membership of a lost server on the service's home", main)
+        ),
+        _task("Wait until the service is healthy", main),
+    ]
+
+    done = _turns(
+        tmp_path,
+        ["h1", "h2"],
+        tasks,
+        {
+            "cloudfall_rabbitmq_ctl": str(ctl),
+            "cloudfall_rabbitmq_diagnostics": str(ctl),
+            "cloudfall_rabbitmq_data_path": str(data),
+        },
+    )
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    # The home's turn skipped the wait while rabbit@h2 did not run; h2's turn
+    # removed its old membership, it joined, and the wait ran there
+    health = done.stdout.split("TASK [Wait until the service is healthy]")
+    assert len(health) == 3
+    assert "skipping: [h1]" in health[1]
+    assert "ok: [h2]" in health[2]
+    assert ["forget_cluster_node", "rabbit@h2"] in _log(log)
+    cluster = json.loads(state_path.read_text("utf-8"))["cluster"]
+    assert sorted(cluster["running_nodes"]) == ["rabbit@h1", "rabbit@h2", "rabbit@h3"]
+
+
+def _pending_restart(
+    tmp_path: Path, running: list[str]
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run h3's turn with a changed setting; return the run and the restart marker."""
+    state = fresh_state()
+    state["cluster"] = _status(["h1", "h2", "h3"], running)
+    ctl, _, _ = write_ctl(tmp_path / "node", state)
+    marker = tmp_path / "restarted"
+    handlers = [
+        handler
+        if handler["name"] != "Restart RabbitMQ"
+        else {
+            "name": "Restart RabbitMQ",
+            "ansible.builtin.copy": {
+                "content": "restarted",
+                "dest": str(marker),
+                "mode": "0600",
+            },
+        }
+        for handler in _raw(ROLE / "handlers" / "main.yml")
+    ]
+    tasks = [
+        *_raw(ROLE / "tasks" / "majority.yml"),
+        {
+            "name": "Change a managed setting",
+            "ansible.builtin.debug": {"msg": "changed"},
+            "changed_when": True,
+            "notify": "Restart RabbitMQ",
+        },
+        _task("Start the node with its settings", _raw(ROLE / "tasks" / "main.yml")),
+        {"name": "Go on after the restart", "ansible.builtin.debug": {"msg": "on"}},
+    ]
+    done = _turns(
+        tmp_path,
+        ["h3"],
+        tasks,
+        {"cloudfall_rabbitmq_diagnostics": str(ctl)},
+        handlers,
+    )
+    return done, marker
+
+
+# proves: S-023-11
+@requires_ansible
+def test_s023_11_a_pending_restart_waits_for_a_missing_member(
+    tmp_path: Path,
+) -> None:
+    # h2 came back empty and has not started: h1 and h3 hold the majority, and
+    # restarting h3 would leave h1 alone
+    done, marker = _pending_restart(tmp_path, ["h1", "h3"])
+
+    assert done.returncode != 0
+    assert not marker.exists()
+    assert "Go on after the restart" not in done.stdout
+    assert "rabbit@h2" in done.stdout
+    assert "Nothing was restarted" in done.stdout
+
+
+# proves: S-023-11
+@requires_ansible
+def test_s023_11_a_pending_restart_goes_on_with_every_member_running(
+    tmp_path: Path,
+) -> None:
+    done, marker = _pending_restart(tmp_path, ["h1", "h2", "h3"])
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert marker.exists()
+
+
 def _template_peers(server: str) -> object:
     return _template(
         "{{ cloudfall_rabbitmq_peers }}",
