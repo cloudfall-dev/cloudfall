@@ -557,3 +557,45 @@ def test_s022_20_a_port_set_renders_as_one_rule_per_source() -> None:
         "elements": "int",
         "description": rule["ports"]["description"],
     }
+
+
+def _firewall_refuses(rule: dict[str, object]) -> bool:
+    """Whether one of the firewall role's asserts refuses a ruleset with ``rule``."""
+    tasks = DataLoader().load_from_file(str(FIREWALL / "tasks" / "main.yml"))
+    assert isinstance(tasks, list)
+    ruleset = {
+        "policy": "default-deny",
+        "allowedInbound": [{"port": 22, "protocol": "tcp"}, rule],
+    }
+    variables: dict[str, object] = {
+        "ansible_facts": {"distribution": "Debian", "service_mgr": "systemd"},
+        "cloudfall_firewall_ruleset": ruleset,
+    }
+    for task in tasks:
+        if "ansible.builtin.assert" not in task:
+            continue
+        items = (
+            cast("list[object]", _template(task["loop"], variables))
+            if "loop" in task
+            else [None]
+        )
+        for item in items:
+            if not _holds(task, {**variables, "item": item}):
+                return True
+    return False
+
+
+# proves: S-022-20
+def test_s022_20_the_firewall_role_refuses_a_malformed_port_set() -> None:
+    sources = {"protocol": "tcp", "sources": ["10.0.0.0/24"]}
+    assert not _firewall_refuses({"port": 8443, "ports": [8443, 9440], **sources})
+    assert not _firewall_refuses({"port": 5432, **sources})
+    for malformed in (
+        {"port": 9440, "ports": [9440], **sources},
+        {"port": 8443, "ports": [], **sources},
+        {"port": 9440, "ports": [9440, 8443], **sources},
+        {"port": 8443, "ports": [8443, 8443], **sources},
+        {"port": 8443, "ports": [9440, 9441], **sources},
+        {"port": 8443, "ports": [8443, 9440], "protocol": "tcp"},
+    ):
+        assert _firewall_refuses(malformed), malformed

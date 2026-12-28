@@ -32,6 +32,23 @@
       A firewall rule restricted to sources needs at least one, and none may
       be 0.0.0.0/0 or ::/0
 
+# A port set renders as one nftables set and audits as itself only in the
+# shape Cloudfall renders it (S-022-20)
+- name: Refuse a port set that would not render as itself
+  ansible.builtin.assert:
+    that:
+      - item.sources is defined
+      - item.ports | length >= 2
+      - item.ports == (item.ports | unique | sort)
+      - item.ports | first == item.port
+    fail_msg: >-
+      A firewall rule's port set needs sources and two or more ascending
+      ports, the first of them its port {{ item.port }}: {{ item.ports }}
+  loop: >-
+    {{ cloudfall_firewall_ruleset.allowedInbound | selectattr('ports', 'defined') | list }}
+  loop_control:
+    label: "{{ item.port }}"
+
 - name: Refuse a ruleset that would block the control connection
   ansible.builtin.assert:
     that:
