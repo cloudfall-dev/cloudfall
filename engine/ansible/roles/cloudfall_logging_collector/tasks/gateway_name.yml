@@ -15,8 +15,9 @@
       ansible.builtin.lineinfile:
         path: "{{ cloudfall_logging_collector_hosts_file }}"
         regexp: >-
-          \s{{ cloudfall_logging_collector_stack.gateway.serverName
-          | regex_escape }}(\s|$)
+          ^\s*[^#\s]+(\s+[^#\s]+)*\s+{{
+          cloudfall_logging_collector_stack.gateway.serverName
+          | regex_escape }}(\s|#|$)
         line: "{{ cloudfall_logging_collector_gateway_line }}"
 
     - name: Remove every other line naming the gateway
