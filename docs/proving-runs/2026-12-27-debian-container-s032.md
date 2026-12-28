@@ -160,7 +160,9 @@ bridge's own, in whole seconds.
   criterion's 240; no trial on a sound clock measured the longer end, which follows from the
   rule and the route. The operator's wake
   (`/v1/notify/operator`), whose route does not wait, was told 30 seconds earlier in
-  trial 3 (05:38:02.916Z)
+  trial 3 (05:38:02.916Z). After the run #846 added those 30 seconds to the criterion, which
+  now allows 270 here: trials 1 and 3 are inside it and trial 2 is not. The times and the
+  240 above are as the run was judged
 - **The recovery is told up to 5 minutes later**, at the stack's `group_interval`:
   Prometheus resolved trial 3's alert at 05:40:02.898Z and the receiver heard at
   05:43:32.935Z
