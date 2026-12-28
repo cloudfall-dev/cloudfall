@@ -288,6 +288,54 @@ def test_start_command_with_shell_syntax_is_reported_not_imported(
     assert "acme-worker" in result.report.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(
+    ("start_command", "construct"),
+    [
+        ("FOO=bar gunicorn app:app", "a leading assignment FOO=bar"),
+        ("exec gunicorn app:app", "the exec builtin"),
+        ("~/bin/serve --port $PORT", "the ~ in '~/bin/serve'"),
+        ("gunicorn --config ~/gunicorn.py", "the ~ in '~/gunicorn.py'"),
+        ("python -m pytest tests/*.py", "the glob * in 'tests/*.py'"),
+        ("run app?.py", "the glob ? in 'app?.py'"),
+        ("run app[12].py", "the glob [ in 'app[12].py'"),
+    ],
+)
+def test_start_command_systemd_would_not_run_as_the_shell_is_refused(
+    tmp_path: Path, start_command: str, construct: str
+) -> None:
+    targets, result = _import_worker_start(tmp_path, start_command)
+
+    assert result.components == ("acme-api",)
+    assert not (targets.project_directory / "components" / "acme-worker.yaml").exists()
+    gaps = [gap for gap in result.gaps if gap.subject == "acme-worker"]
+    assert [gap.category for gap in gaps] == ["action"]
+    assert f"({construct})" in gaps[0].detail
+
+
+@pytest.mark.parametrize(
+    ("start_command", "argv"),
+    [
+        ("run '*.py' \"a?b\" \\[x]", ["run", "*.py", "a?b", "[x]"]),
+        ("run '~/bin' \\~ a~b", ["run", "~/bin", "~", "a~b"]),
+        ("run --bind=0.0.0.0:8000 app", ["run", "--bind=0.0.0.0:8000", "app"]),
+        ("run FOO=bar", ["run", "FOO=bar"]),
+        ("'FOO=bar' run", ["FOO=bar", "run"]),
+        ("run exec", ["run", "exec"]),
+    ],
+)
+def test_start_command_quoted_globs_tilde_and_assignments_import_literally(
+    tmp_path: Path, start_command: str, argv: list[str]
+) -> None:
+    targets, _result = _import_worker_start(tmp_path, start_command)
+
+    component = yaml.safe_load(
+        (targets.project_directory / "components" / "acme-worker.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert component["spec"]["service"]["command"] == argv
+
+
 def test_start_command_with_an_unterminated_quote_is_rejected(
     tmp_path: Path,
 ) -> None:

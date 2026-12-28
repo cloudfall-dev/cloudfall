@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 from jsonschema.exceptions import ValidationError
 
 from cloudfall import record_files
-from cloudfall.audit import AuditStatus, audit_inventory
+from cloudfall.audit import WATCHDOG_SILENCED, AuditStatus, audit_inventory
 from cloudfall.decision import ApprovalChannel, Interruption
 from cloudfall.domain import AlertSeverity, ResourceId
 from cloudfall.lifecycle import (
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
     from pathlib import Path
 
-    from cloudfall.audit import AuditReport
+    from cloudfall.audit import AuditCheck, AuditReport
     from cloudfall.inventory import (
         Heartbeat,
         LoggingStackInventory,
@@ -93,7 +93,13 @@ _ERROR_OPERATION_UNSUPPORTED = "operator_operation_unsupported"
 ERROR_GATEWAY_UNDECLARED = "operator_gateway_undeclared"
 ERROR_AGENT_PROPOSAL_UNSUPPORTED = "operator_agent_proposal_unsupported"
 """Code of the refusal to run an agent proposal through an operator executor."""
-_SERVICE_CHECK_PREFIXES = ("services.bind[", "alerting.rules[")
+_SERVICE_CHECK_PREFIXES = ("services.bind[",)
+_LOGGING_DEPLOY_CHECKS = frozenset(
+    {"alerting.bridge", "alerting.heartbeats", "alerting.outsideWatch"}
+)
+"""Checks of the logging backend's role, which no converge playbook runs (#855)."""
+_LOGGING_DEPLOY_CHECK_PREFIXES = ("alerting.rules[",)
+_OUTSIDE_WATCH_CHECK = "alerting.outsideWatch"
 _OUTCOME_DETAIL_MAX = 1000
 """``spec.outcome.detail`` ``maxLength`` in the proposal schema."""
 
@@ -1061,6 +1067,40 @@ def _proposal_from_document(document: Mapping[str, object]) -> OperatorProposal:
     )
 
 
+class ManualRepair(StrEnum):
+    """How drift the operator has no operation for is repaired."""
+
+    LOGGING_DEPLOY = "logging-deploy"
+    """``cloudfall logging deploy`` reinstalls the logging backend's role."""
+    PERSON = "person"
+    """A person acts, such as removing an Alertmanager silence a deploy keeps."""
+
+    @property
+    def command(self) -> str | None:
+        """The command that repairs the drift, when one does."""
+        if self is ManualRepair.LOGGING_DEPLOY:
+            return "cloudfall logging deploy"
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class ManualDrift:
+    """Drifted checks of one server the operator proposes nothing for (#855)."""
+
+    server: ResourceId
+    checks: tuple[str, ...]
+    repair: ManualRepair
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize for structured run output."""
+        return {
+            "server": self.server.value,
+            "checks": list(self.checks),
+            "repair": self.repair.value,
+            "command": self.repair.command,
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class RunReport:
     """Structured result of one operator pass."""
@@ -1070,6 +1110,8 @@ class RunReport:
     open_proposals: int
     unreadable: tuple[record_files.UnreadableRecord, ...] = ()
     """Receipts the pass could not read, so it neither counted nor matched them."""
+    manual: tuple[ManualDrift, ...] = ()
+    """Drift the pass proposed nothing for, and how each is repaired instead."""
 
     def as_dict(self) -> dict[str, object]:
         """Serialize for structured CLI output."""
@@ -1078,6 +1120,8 @@ class RunReport:
             "skipped": [skipped.as_dict() for skipped in self.skipped],
             "openProposals": self.open_proposals,
         }
+        if self.manual:
+            result["manual"] = [drift.as_dict() for drift in self.manual]
         return _with_unreadable(result, self.unreadable)
 
 
@@ -1120,20 +1164,32 @@ def drift_pass(
     store: ProposalStore,
     now: str | None = None,
 ) -> RunReport:
-    """One drift pass: refresh observations, audit, propose for drift."""
+    """One drift pass: refresh observations, audit, propose for drift.
+
+    Drift of the logging stack's alerting gets no proposal: no operation
+    the operator runs repairs it. The report lists it under ``manual``.
+    """
     timestamp = now if now is not None else _utc_now()
     report = auditor()
     blocking = store.blocking_fingerprints()
     proposed: list[str] = []
+    manual: list[ManualDrift] = []
     for server_audit in report.servers:
-        drifted = tuple(
-            check.check
+        repairs = tuple(
+            (check.check, _manual_repair(check))
             for check in server_audit.checks
             if check.status is AuditStatus.DRIFT
         )
-        if not drifted:
+        if not repairs:
             continue
         server = ResourceId.from_boundary(server_audit.server_id)
+        for repair in ManualRepair:
+            repaired = tuple(check for check, by in repairs if by is repair)
+            if repaired:
+                manual.append(ManualDrift(server, repaired, repair))
+        drifted = tuple(check for check, by in repairs if by is None)
+        if not drifted:
+            continue
         service_checks = tuple(
             check
             for check in drifted
@@ -1157,13 +1213,33 @@ def drift_pass(
             store.save(proposal)
             proposed.append(proposal.resource_id.value)
             blocking = blocking | {proposal.fingerprint}
-    return _run_report(store, tuple(proposed), ())
+    return _run_report(store, tuple(proposed), (), tuple(manual))
+
+
+def _manual_repair(check: AuditCheck) -> ManualRepair | None:
+    """How a drifted check is repaired when no operator operation does; else None.
+
+    A silenced watchdog needs a person: a deploy keeps Alertmanager's silences.
+    """
+    name = check.check
+    if name not in _LOGGING_DEPLOY_CHECKS and not name.startswith(
+        _LOGGING_DEPLOY_CHECK_PREFIXES
+    ):
+        return None
+    if (
+        name == _OUTSIDE_WATCH_CHECK
+        and isinstance(check.observed, dict)
+        and check.observed.get("watchdog") == WATCHDOG_SILENCED
+    ):
+        return ManualRepair.PERSON
+    return ManualRepair.LOGGING_DEPLOY
 
 
 def _run_report(
     store: ProposalStore,
     proposed: tuple[str, ...],
     skipped: tuple[SkippedAlert, ...],
+    manual: tuple[ManualDrift, ...] = (),
 ) -> RunReport:
     """Count the open proposals and name the receipts that could not be read."""
     listing = store.list()
@@ -1176,6 +1252,7 @@ def _run_report(
             if proposal.status is ProposalStatus.PROPOSED
         ),
         unreadable=listing.unreadable,
+        manual=manual,
     )
 
 
