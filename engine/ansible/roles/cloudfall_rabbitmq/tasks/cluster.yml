@@ -4,8 +4,9 @@
 # them by name.
 
 # inet_tls_dist lives in the ssl application of the Erlang the Debian release
-# installed; the node and the tools load it from there. Read under plain too,
-# where nothing names it: the read changes nothing.
+# installed; the node and the tools load it from there. Skipped under plain,
+# where nothing names it: cloudfall_rabbitmq_tls_erl_args, its one reader, is
+# used on tls alone.
 - name: Read where Erlang keeps its TLS distribution
   ansible.builtin.command:
     argv:
@@ -22,6 +23,7 @@
   check_mode: false
   failed_when: >-
     cloudfall_rabbitmq_erl_ssl.rc | default(1) != 0 and not ansible_check_mode
+  when: cloudfall_rabbitmq_inter_node_tls | bool
 
 - name: Install the inter-node TLS options
   ansible.builtin.template:

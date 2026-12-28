@@ -18,8 +18,13 @@ listeners.tcp.default = {{ cloudfall_rabbitmq_service.bind.address }}:{{ cloudfa
 listeners.ssl = none
 {% endif %}
 {% if cloudfall_rabbitmq_clustered | bool %}
+{% if cloudfall_rabbitmq_inter_node_tls | bool %}
 # A node of three: the inter-node port on the node's IPv4, over TLS, open to
 # the other nodes only
+{% else %}
+# A node of three: the inter-node port on the node's IPv4, in RabbitMQ's stock
+# distribution, open to the other nodes only
+{% endif %}
 distribution.listener.interface = {{ cloudfall_rabbitmq_node.address }}
 {% else %}
 # One node: the inter-node port stays on loopback too
