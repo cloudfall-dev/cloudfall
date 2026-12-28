@@ -1,0 +1,43 @@
+---
+# The files the RabbitMQ role manages on one node (S-023), as text: audit
+# compares the conf.d files with what the role renders for the node, so a
+# hand edit is drift before the node restarts with it, and reports a plugin
+# besides the Prometheus one. A missing file is recorded as null.
+- name: Look for the RabbitMQ node's managed files
+  ansible.builtin.stat:
+    path: "{{ cloudfall_inspect_rabbitmq_config_directory }}/{{ cloudfall_inspect_rabbitmq_file }}"
+    get_checksum: false
+  loop: "{{ cloudfall_inspect_rabbitmq_managed_files }}"
+  loop_control:
+    loop_var: cloudfall_inspect_rabbitmq_file
+  register: cloudfall_inspect_rabbitmq_file_stats
+
+- name: Read the RabbitMQ node's managed files
+  ansible.builtin.slurp:
+    src: "{{ cloudfall_inspect_rabbitmq_file_stat.stat.path }}"
+  loop: "{{ cloudfall_inspect_rabbitmq_file_stats.results }}"
+  loop_control:
+    loop_var: cloudfall_inspect_rabbitmq_file_stat
+    label: "{{ cloudfall_inspect_rabbitmq_file_stat.cloudfall_inspect_rabbitmq_file }}"
+  when: cloudfall_inspect_rabbitmq_file_stat.stat.isreg | default(false)
+  register: cloudfall_inspect_rabbitmq_file_contents
+
+- name: Attach the RabbitMQ node's managed files
+  ansible.builtin.set_fact:
+    cloudfall_inspect_rabbitmq_node_evidence: >-
+      {{
+        cloudfall_inspect_rabbitmq_node_evidence | default([])
+        + [{
+          'service': cloudfall_inspect_rabbitmq_node.id,
+          'files': cloudfall_inspect_rabbitmq_node_files,
+        }]
+      }}
+  vars:
+    cloudfall_inspect_rabbitmq_node_files: >-
+      {%- set files = {} -%}
+      {%- for read in cloudfall_inspect_rabbitmq_file_contents.results -%}
+      {%- set _ = files.update({
+            read.cloudfall_inspect_rabbitmq_file_stat.cloudfall_inspect_rabbitmq_file:
+              (read.content | b64decode) if read.content is defined else none}) -%}
+      {%- endfor -%}
+      {{ files }}

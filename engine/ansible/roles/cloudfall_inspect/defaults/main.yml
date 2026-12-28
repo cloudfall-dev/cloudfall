@@ -36,6 +36,26 @@ cloudfall_inspect_mariadb_services: []
 cloudfall_inspect_rabbitmq_services: []
 cloudfall_inspect_rabbitmq_ctl: /usr/sbin/rabbitmqctl
 cloudfall_inspect_rabbitmq_diagnostics: /usr/sbin/rabbitmq-diagnostics
+# The RabbitMQ services this server is a node of (S-023), from the services
+# the inventory lands on it: each node's managed files are read for audit
+cloudfall_inspect_rabbitmq_nodes: >-
+  {{
+    cloudfall_services | default([])
+    | selectattr('serviceKind', 'equalto', 'rabbitmq')
+    | selectattr('rabbitmq.nodes', 'defined')
+    | selectattr('rabbitmq.nodes', 'contains', cloudfall_inspect_server_id)
+    | list
+  }}
+cloudfall_inspect_rabbitmq_config_directory: /etc/rabbitmq
+# The files the RabbitMQ role manages, relative to the directory above
+# (cloudfall.rabbitmq_settings.MANAGED_FILES and ENABLED_PLUGINS; a test
+# compares them)
+cloudfall_inspect_rabbitmq_managed_files:
+  - conf.d/90-cloudfall-listeners.conf
+  - conf.d/91-cloudfall-limits.conf
+  - conf.d/92-cloudfall-cluster.conf
+  - conf.d/93-cloudfall-metrics.conf
+  - enabled_plugins
 # The ClickHouse services whose home is this server (S-022): their databases
 # and users are read as cloudfall, through the client configuration the role
 # installs (requirements.CLICKHOUSE_CLIENT_CONFIG_PATH), names only. The

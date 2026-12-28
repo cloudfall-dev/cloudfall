@@ -1,8 +1,8 @@
 ---
 # The virtual hosts and users of one RabbitMQ service (S-023), read on its
 # home through the command-line tools, which the Erlang cookie authorises:
-# their names, each virtual host's tags (Cloudfall's name the owner), and
-# which users have no password. The export holds password hashes, so it is
+# their names, each virtual host's tags (Cloudfall's name the owner) and
+# default queue type, and which users have no password. The export holds password hashes, so it is
 # never shown; no hash leaves the host.
 - name: Read the cluster's definitions
   ansible.builtin.command:
@@ -62,6 +62,14 @@
                   | map(attribute='metadata', default={})
                   | map(attribute='tags', default=[])
                   | map('join', ',')
+                )
+              | map('join', '|') | list,
+            'vhostQueueTypes': cloudfall_inspect_rabbitmq_vhosts
+              | map(attribute='name')
+              | zip(
+                  cloudfall_inspect_rabbitmq_vhosts
+                  | map(attribute='metadata', default={})
+                  | map(attribute='default_queue_type', default='')
                 )
               | map('join', '|') | list,
           }

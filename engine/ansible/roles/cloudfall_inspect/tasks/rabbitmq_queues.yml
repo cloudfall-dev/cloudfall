@@ -1,0 +1,86 @@
+---
+# The queues of one RabbitMQ service (S-023), read on its home in every
+# virtual host its definitions name: each queue's type, whether it is durable
+# and exclusive, and its members online. Audit reports a stream queue, a
+# quorum queue with fewer members online than the service has nodes, and,
+# under profile: cluster, each durable classic queue, which no node copies.
+# Names and states only: never a message.
+- name: Read the RabbitMQ service's queues in each virtual host
+  ansible.builtin.command:
+    argv:
+      - "{{ cloudfall_inspect_rabbitmq_ctl }}"
+      - --quiet
+      - --formatter
+      - json
+      - list_queues
+      - --vhost
+      - "{{ cloudfall_inspect_rabbitmq_vhost }}"
+      - name
+      - type
+      - durable
+      - exclusive
+      - online
+  loop: "{{ cloudfall_inspect_rabbitmq_queue_vhosts or [] }}"
+  loop_control:
+    loop_var: cloudfall_inspect_rabbitmq_vhost
+  vars:
+    cloudfall_inspect_rabbitmq_queue_vhosts: >-
+      {{
+        (
+          cloudfall_inspect_rabbitmq_accounts
+          | selectattr('service', 'equalto', cloudfall_inspect_rabbitmq_service.id)
+          | first
+        ).vhosts | default(none)
+      }}
+  register: cloudfall_inspect_rabbitmq_queue_reads
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: Attach the RabbitMQ service's queues
+  ansible.builtin.set_fact:
+    cloudfall_inspect_rabbitmq_queues: >-
+      {{
+        cloudfall_inspect_rabbitmq_queues | default([])
+        + [
+          {
+            'service': cloudfall_inspect_rabbitmq_service.id,
+            'available': cloudfall_inspect_rabbitmq_queues_read,
+          }
+          | combine(
+            {'queues': cloudfall_inspect_rabbitmq_queue_list}
+            if cloudfall_inspect_rabbitmq_queues_read else {}
+          )
+        ]
+      }}
+  vars:
+    # Read when the definitions were, and every virtual host answered a list
+    cloudfall_inspect_rabbitmq_queues_read: >-
+      {{
+        (
+          cloudfall_inspect_rabbitmq_accounts
+          | selectattr('service', 'equalto', cloudfall_inspect_rabbitmq_service.id)
+          | first
+        ).available
+        and cloudfall_inspect_rabbitmq_queue_reads.results | default([])
+          | rejectattr('rc', 'equalto', 0) | list | length == 0
+        and cloudfall_inspect_rabbitmq_queue_reads.results | default([])
+          | map(attribute='stdout') | reject('match', '^\s*\[') | list | length == 0
+      }}
+    # A classic queue lists no members online: an empty list, as for none
+    cloudfall_inspect_rabbitmq_queue_list: >-
+      {%- set queues = [] -%}
+      {%- for read in cloudfall_inspect_rabbitmq_queue_reads.results | default([]) -%}
+      {%- for queue in read.stdout | from_json -%}
+      {%- set _ = queues.append({
+            'vhost': read.cloudfall_inspect_rabbitmq_vhost,
+            'name': queue.name | string,
+            'type': queue.type | string,
+            'durable': queue.durable is sameas true,
+            'exclusive': queue.exclusive is sameas true,
+            'online': queue.online | map('string') | list
+              if queue.online is sequence and queue.online is not string
+              else []}) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ queues }}

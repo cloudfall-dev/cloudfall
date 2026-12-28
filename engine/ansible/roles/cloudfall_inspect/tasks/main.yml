@@ -825,6 +825,45 @@
       }}
   when: cloudfall_inspect_rabbitmq_services | length > 0
 
+# The queues are the cluster's, read on the home in the virtual hosts its
+# definitions named above
+- name: Collect RabbitMQ queue evidence
+  ansible.builtin.include_tasks: rabbitmq_queues.yml
+  loop: "{{ cloudfall_inspect_rabbitmq_services }}"
+  loop_control:
+    loop_var: cloudfall_inspect_rabbitmq_service
+    label: "{{ cloudfall_inspect_rabbitmq_service.id }}"
+
+- name: Attach RabbitMQ queue evidence
+  ansible.builtin.set_fact:
+    cloudfall_inspect_snapshot: >-
+      {{
+        cloudfall_inspect_snapshot | combine(
+          {'spec': {'rabbitmqQueues': cloudfall_inspect_rabbitmq_queues}},
+          recursive=true
+        )
+      }}
+  when: cloudfall_inspect_rabbitmq_services | length > 0
+
+# The managed files are each node's own, read on every node
+- name: Collect RabbitMQ node evidence
+  ansible.builtin.include_tasks: rabbitmq_node.yml
+  loop: "{{ cloudfall_inspect_rabbitmq_nodes }}"
+  loop_control:
+    loop_var: cloudfall_inspect_rabbitmq_node
+    label: "{{ cloudfall_inspect_rabbitmq_node.id }}"
+
+- name: Attach RabbitMQ node evidence
+  ansible.builtin.set_fact:
+    cloudfall_inspect_snapshot: >-
+      {{
+        cloudfall_inspect_snapshot | combine(
+          {'spec': {'rabbitmqNodes': cloudfall_inspect_rabbitmq_node_evidence}},
+          recursive=true
+        )
+      }}
+  when: cloudfall_inspect_rabbitmq_nodes | length > 0
+
 - name: Collect ClickHouse account evidence
   ansible.builtin.include_tasks: clickhouse_accounts.yml
   loop: "{{ cloudfall_inspect_clickhouse_services }}"

@@ -339,8 +339,12 @@ and their current status:
   ([spec 019](docs/specs/019-mariadb-service.md)), and so is Kibana over an
   Elasticsearch service, on loopback at its cluster's version with its saved
   objects in the cluster's snapshots
-  ([spec 024](docs/specs/024-kibana-service.md)); MySQL and Percona Server
-  as a kind of their own are not
+  ([spec 024](docs/specs/024-kibana-service.md)). RabbitMQ runs on one node
+  or three ([spec 023](docs/specs/023-rabbitmq-service.md)): audit compares
+  each node's package, unit, managed files and plugins, and reads on the
+  home the cluster, its queues and each virtual host's default queue type;
+  each node's collector scrapes its Prometheus plugin. MySQL and Percona
+  Server as a kind of their own are not
 - **Multi-server assignment at scale** — components spread across many
   servers and moved by editing the config; the model exists, fleet-scale
   operation is the unproven part

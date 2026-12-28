@@ -44,8 +44,17 @@ from cloudfall.pki import RENEW_BEFORE, certificate_names
 from cloudfall.rabbitmq import GUEST_USER as RABBITMQ_GUEST_USER
 from cloudfall.rabbitmq import MANAGED_TAG as RABBITMQ_MANAGED_TAG
 from cloudfall.rabbitmq import OWNER_TAG_PREFIX as RABBITMQ_OWNER_TAG_PREFIX
+from cloudfall.rabbitmq import RabbitmqProfile
+from cloudfall.rabbitmq import supported_series as rabbitmq_supported_series
 from cloudfall.rabbitmq_cluster import is_cluster as is_rabbitmq_cluster
 from cloudfall.rabbitmq_cluster import node_name as rabbitmq_node_name
+from cloudfall.rabbitmq_settings import ENABLED_PLUGINS as RABBITMQ_ENABLED_PLUGINS
+from cloudfall.rabbitmq_settings import MANAGED_FILES as RABBITMQ_MANAGED_FILES
+from cloudfall.rabbitmq_settings import PROMETHEUS_PLUGIN as RABBITMQ_PLUGIN
+from cloudfall.rabbitmq_settings import SERVER_UNIT as RABBITMQ_UNIT
+from cloudfall.rabbitmq_settings import node_settings as rabbitmq_node_settings
+from cloudfall.rabbitmq_settings import parse_plugins as parse_rabbitmq_plugins
+from cloudfall.rabbitmq_settings import parse_settings as parse_rabbitmq_settings
 from cloudfall.requirements import (
     ELASTICSEARCH_PACKAGE,
     KIBANA_PACKAGE,
@@ -54,6 +63,7 @@ from cloudfall.requirements import (
     MARIADB_KEY_PATH,
     MARIADB_PACKAGE,
     MARIADB_VOLUME_PATH,
+    RABBITMQ_PACKAGE,
     CertificateRequirement,
     PackageRequirement,
     VolumeRequirement,
@@ -82,12 +92,14 @@ if TYPE_CHECKING:
         LoggingStackInventory,
         MariadbService,
         PlatformInventory,
+        RabbitmqService,
         RaidRequirement,
         ServerInventory,
         ServiceInventory,
         SourceRestrictedFirewallRule,
     )
     from cloudfall.observation import ObservationSet, ObservedServerSnapshot
+    from cloudfall.rabbitmq_settings import RabbitmqNodeSettings
 
 _RAID_HEALTH_PATTERN = re.compile(r"\[(\d+)/(\d+)\]\s+\[([U_]+)\]")
 _MANAGED_FIREWALL_TABLE = "cloudfall"
@@ -108,6 +120,8 @@ MARIADB_LAG_LIMIT_SECONDS = 300
 """A replica further behind its primary than this is a finding (S-019)."""
 _MARIADB_UPSTREAM_VERSION = re.compile(r"^(?:\d+:)?(\d+\.\d+\.\d+)")
 _MARIADB_SETTINGS_SECTION = "mariadbd"
+_RABBITMQ_UPSTREAM_VERSION = re.compile(r"^(\d+\.\d+\.\d+)")
+"""``rabbitmq-server`` is ``X.Y.Z-1``: the release before its Debian revision."""
 _MARIADB_THREAD_RUNNING = "Yes"
 KIBANA_UNIT = "kibana.service"
 RECEIVERS_UNIT = "cloudfall-receivers.service"
@@ -266,6 +280,12 @@ def audit_inventory(
         for service in inventory.services
         if service.rabbitmq is not None and is_rabbitmq_cluster(service)
     }
+    rabbitmq_settings = tuple(
+        rabbitmq_node_settings(service, servers_by_id[node], inventory.servers)
+        for service in inventory.services
+        if service.rabbitmq is not None
+        for node in service.rabbitmq.nodes
+    )
     kibana = _kibana_contexts(inventory)
     audits = tuple(
         _audit_server(
@@ -300,6 +320,11 @@ def audit_inventory(
                 and server.resource_id in service.elasticsearch.nodes
             ),
             rabbitmq_nodes=rabbitmq_nodes,
+            rabbitmq_settings=tuple(
+                item
+                for item in rabbitmq_settings
+                if item.server.resource_id == server.resource_id
+            ),
             clickhouse_pairs=tuple(
                 service
                 for service in inventory.services
@@ -348,6 +373,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     stack_alerting: LoggingAlerting | None = None,
     elasticsearch_nodes: tuple[ServiceInventory, ...] = (),
     rabbitmq_nodes: Mapping[ResourceId, tuple[str, ...]] | None = None,
+    rabbitmq_settings: tuple[RabbitmqNodeSettings, ...] = (),
     clickhouse_pairs: tuple[ServiceInventory, ...] = (),
     kibana: tuple[_KibanaContext, ...] = (),
 ) -> ServerAudit:
@@ -406,6 +432,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     for context in kibana:
         checks.extend(_audit_kibana(context, snapshot))
     checks.extend(_audit_rabbitmq_accounts(services, snapshot))
+    checks.extend(_audit_rabbitmq_nodes(rabbitmq_settings, snapshot))
     checks.extend(_audit_clickhouse_accounts(services, snapshot))
     checks.extend(_audit_rabbitmq_cluster(services, rabbitmq_nodes, snapshot))
     checks.extend(_audit_clickhouse_cluster(clickhouse_pairs, snapshot))
@@ -2473,6 +2500,380 @@ def _rabbitmq_accounts_check(
         observed=observed,
         message=message,
     )
+
+
+def _audit_rabbitmq_nodes(
+    nodes: tuple[RabbitmqNodeSettings, ...], snapshot: ObservedServerSnapshot
+) -> tuple[AuditCheck, ...]:
+    """Check each RabbitMQ node the server is (S-023): one per service at most."""
+    return tuple(
+        check
+        for settings in nodes
+        for check in _audit_rabbitmq_node(settings, snapshot)
+    )
+
+
+def _audit_rabbitmq_node(
+    settings: RabbitmqNodeSettings, snapshot: ObservedServerSnapshot
+) -> tuple[AuditCheck, ...]:
+    """Check one node of a RabbitMQ service; every check only reads (S-023).
+
+    On every node: the installed package against ``version``, the unit, the
+    managed files as they hold their settings, and the plugin list. On the
+    service's home, once for the cluster: the series against its end of
+    community support, each declared virtual host's default queue type
+    against the profile, and the queues.
+    """
+    service = settings.service
+    rabbitmq = cast("RabbitmqService", service.rabbitmq)
+    service_id = service.resource_id.value
+    installed = [
+        _string(entry, "version")
+        for entry in _mapping_sequence(snapshot.spec, "packages")
+        if _string(entry, "name") == RABBITMQ_PACKAGE.value
+    ]
+    upstream = [
+        match[1] if (match := _RABBITMQ_UPSTREAM_VERSION.match(version)) else version
+        for version in installed
+    ]
+    unit = _optional_mapping(
+        _mapping(snapshot.spec, "services").get(RABBITMQ_UNIT.value)
+    )
+    unit_observed = (
+        None
+        if unit is None
+        else {"state": _string(unit, "state"), "status": _string(unit, "status")}
+    )
+    unit_desired = {"state": "running", "status": "enabled"}
+    evidence = next(
+        (
+            entry
+            for entry in _mapping_sequence(snapshot.spec, "rabbitmqNodes")
+            if _string(entry, "service") == service_id
+        ),
+        None,
+    )
+    checks = [
+        _comparison(
+            f"rabbitmq.version[{service_id}]",
+            {"version": rabbitmq.version.value},
+            {"versions": installed} if installed else None,
+            matches=upstream == [rabbitmq.version.value],
+        ),
+        _comparison(
+            f"rabbitmq.unit[{service_id}]",
+            {"unit": RABBITMQ_UNIT.value, **unit_desired},
+            unit_observed,
+            matches=unit_observed == unit_desired,
+        ),
+        _audit_rabbitmq_files(settings, evidence),
+        _audit_rabbitmq_plugins(service_id, evidence),
+    ]
+    if service.server_id == settings.server.resource_id:
+        checks.extend(
+            (
+                _audit_rabbitmq_series(service, snapshot),
+                _audit_rabbitmq_queue_types(service, snapshot),
+                _audit_rabbitmq_queues(settings, snapshot),
+            )
+        )
+    return tuple(checks)
+
+
+def _rabbitmq_node_unknown(check: str, desired: object) -> AuditCheck:
+    return AuditCheck(
+        check=check,
+        status=AuditStatus.UNKNOWN,
+        desired=desired,
+        observed=None,
+        message=(
+            "the observation carries no RabbitMQ node evidence; inspect again "
+            "with this release"
+        ),
+    )
+
+
+def _audit_rabbitmq_files(
+    settings: RabbitmqNodeSettings, evidence: Mapping[str, object] | None
+) -> AuditCheck:
+    """Compare the node's managed ``conf.d`` files with what the role renders."""
+    check = f"rabbitmq.configuration[{settings.service.resource_id.value}]"
+    desired = settings.files
+    if evidence is None:
+        return _rabbitmq_node_unknown(check, desired)
+    files = _optional_mapping(evidence.get("files")) or {}
+    observed: dict[str, object] = {}
+    for name in RABBITMQ_MANAGED_FILES:
+        content = files.get(name)
+        if not isinstance(content, str):
+            observed[name] = None
+            continue
+        parsed = parse_rabbitmq_settings(content)
+        observed[name] = {"readable": False} if parsed is None else parsed
+    differing = [
+        name for name in RABBITMQ_MANAGED_FILES if observed[name] != desired[name]
+    ]
+    return AuditCheck(
+        check=check,
+        status=AuditStatus.DRIFT if differing else AuditStatus.COMPLIANT,
+        desired=desired,
+        observed=observed,
+        message=(
+            "managed files that differ from the rendered ones, changed by hand "
+            f"or missing: {', '.join(differing)}; the next converge writes them "
+            "back and restarts the node"
+            if differing
+            else "desired state matches"
+        ),
+    )
+
+
+def _audit_rabbitmq_plugins(
+    service_id: str, evidence: Mapping[str, object] | None
+) -> AuditCheck:
+    """Report a plugin besides the Prometheus one, or a plugin list not the role's."""
+    check = f"rabbitmq.plugins[{service_id}]"
+    desired = {"plugins": [RABBITMQ_PLUGIN]}
+    if evidence is None:
+        return _rabbitmq_node_unknown(check, desired)
+    content = (_optional_mapping(evidence.get("files")) or {}).get(
+        RABBITMQ_ENABLED_PLUGINS
+    )
+    if not isinstance(content, str):
+        return AuditCheck(
+            check=check,
+            status=AuditStatus.DRIFT,
+            desired=desired,
+            observed=None,
+            message=f"{RABBITMQ_ENABLED_PLUGINS} is missing",
+        )
+    plugins = parse_rabbitmq_plugins(content)
+    if plugins is None:
+        return AuditCheck(
+            check=check,
+            status=AuditStatus.DRIFT,
+            desired=desired,
+            observed={"readable": False},
+            message=f"{RABBITMQ_ENABLED_PLUGINS} is not a list of plugins",
+        )
+    others = [name for name in plugins if name != RABBITMQ_PLUGIN]
+    problems = []
+    if others:
+        problems.append(f"another plugin is enabled: {', '.join(others)}")
+    if RABBITMQ_PLUGIN not in plugins:
+        problems.append(f"{RABBITMQ_PLUGIN} is not enabled")
+    return AuditCheck(
+        check=check,
+        status=AuditStatus.DRIFT if problems else AuditStatus.COMPLIANT,
+        desired=desired,
+        observed={"plugins": list(plugins)},
+        message="; ".join(problems) or "desired state matches",
+    )
+
+
+def _audit_rabbitmq_series(
+    service: ServiceInventory, snapshot: ObservedServerSnapshot
+) -> AuditCheck:
+    """Report a service whose series is past its end of community support (S-023)."""
+    rabbitmq = cast("RabbitmqService", service.rabbitmq)
+    check = f"rabbitmq.series[{service.resource_id.value}]"
+    series = rabbitmq_supported_series(rabbitmq.version)
+    observed_on = datetime.fromisoformat(_string(snapshot.spec, "observedAt")).date()
+    if series is None:
+        return AuditCheck(
+            check=check,
+            status=AuditStatus.DRIFT,
+            desired={"supported": True},
+            observed={"version": rabbitmq.version.value, "series": None},
+            message=(
+                f"RabbitMQ {rabbitmq.version.value} is of no supported series; "
+                "Cloudfall installs only series Team RabbitMQ still supports"
+            ),
+        )
+    ended = observed_on >= series.end_of_support
+    return AuditCheck(
+        check=check,
+        status=AuditStatus.DRIFT if ended else AuditStatus.COMPLIANT,
+        desired={
+            "series": series.label,
+            "endOfSupport": series.end_of_support.isoformat(),
+        },
+        observed={"version": rabbitmq.version.value, "on": observed_on.isoformat()},
+        message=(
+            f"the service runs an unsupported version: series {series.label} "
+            f"reached its end of community support on "
+            f"{series.end_of_support.isoformat()}"
+            if ended
+            else f"series {series.label} is supported until "
+            f"{series.end_of_support.isoformat()}"
+        ),
+    )
+
+
+def _audit_rabbitmq_queue_types(
+    service: ServiceInventory, snapshot: ObservedServerSnapshot
+) -> AuditCheck:
+    """Compare each declared virtual host's default queue type with the profile.
+
+    A declared virtual host that is missing is the accounts check's finding.
+    """
+    rabbitmq = cast("RabbitmqService", service.rabbitmq)
+    service_id = service.resource_id.value
+    check = f"rabbitmq.defaultQueueTypes[{service_id}]"
+    default = rabbitmq.profile.default_queue_type
+    declared = sorted(vhost.name.value for vhost in rabbitmq.vhosts)
+    desired = dict.fromkeys(declared, default)
+    entry = next(
+        (
+            item
+            for item in _mapping_sequence(snapshot.spec, "rabbitmqAccounts")
+            if _string(item, "service") == service_id
+        ),
+        None,
+    )
+    if (
+        entry is None
+        or entry.get("available") is not True
+        or "vhostQueueTypes" not in entry
+    ):
+        return AuditCheck(
+            check=check,
+            status=AuditStatus.UNKNOWN,
+            desired=desired,
+            observed=None,
+            message=(
+                "the virtual hosts' default queue types were not read; inspect "
+                "again with this release once rabbitmqctl answers on the home "
+                "server"
+            ),
+        )
+    found = {
+        vhost: queue_type
+        for vhost, _, queue_type in (
+            item.rpartition("|") for item in _strings(entry, "vhostQueueTypes")
+        )
+    }
+    observed = {vhost: found[vhost] for vhost in declared if vhost in found}
+    changed = [
+        f"{vhost} defaults to {queue_type or 'no type'}"
+        for vhost, queue_type in observed.items()
+        if queue_type != default
+    ]
+    return AuditCheck(
+        check=check,
+        status=AuditStatus.DRIFT if changed else AuditStatus.COMPLIANT,
+        desired=desired,
+        observed=observed,
+        message=(
+            f"default queue type changed by hand, where profile "
+            f"{rabbitmq.profile.value} sets {default}: {'; '.join(changed)}; the "
+            "next converge sets it back"
+            if changed
+            else "desired state matches"
+        ),
+    )
+
+
+def _audit_rabbitmq_queues(
+    settings: RabbitmqNodeSettings, snapshot: ObservedServerSnapshot
+) -> AuditCheck:
+    """Report the queues the service can't keep as declared (S-023).
+
+    A stream queue is unsupported. A quorum queue with fewer members online
+    than the service has nodes has lost copies. Under ``profile: cluster`` a
+    durable classic queue is not copied to the other nodes, and each is
+    listed by virtual host and name; under ``profile: simple`` it is what
+    the owner chose and no finding.
+    """
+    service = settings.service
+    rabbitmq = cast("RabbitmqService", service.rabbitmq)
+    service_id = service.resource_id.value
+    check = f"rabbitmq.queues[{service_id}]"
+    nodes = len(settings.node_names)
+    cluster = rabbitmq.profile is RabbitmqProfile.CLUSTER
+    desired: dict[str, object] = {
+        "streamQueues": [],
+        "quorumMembersOnline": nodes,
+        "profile": rabbitmq.profile.value,
+    }
+    if cluster:
+        desired["notCopied"] = []
+    entry = next(
+        (
+            item
+            for item in _mapping_sequence(snapshot.spec, "rabbitmqQueues")
+            if _string(item, "service") == service_id
+        ),
+        None,
+    )
+    if entry is None or entry.get("available") is not True:
+        return AuditCheck(
+            check=check,
+            status=AuditStatus.UNKNOWN,
+            desired=desired,
+            observed=None,
+            message=(
+                "the cluster's queues were not read; inspect again once "
+                "rabbitmqctl answers on the home server"
+            ),
+        )
+    streams, short, classic = _rabbitmq_queue_findings(
+        _mapping_sequence(entry, "queues"), settings.node_names
+    )
+    observed: dict[str, object] = {"streamQueues": streams, "quorumQueuesShort": short}
+    problems: list[str] = []
+    if streams:
+        problems.append(
+            "stream queues, which this kind does not support: " + ", ".join(streams)
+        )
+    if short:
+        problems.append(
+            f"quorum queues with fewer than {nodes} members online: "
+            + ", ".join(short)
+        )
+    if cluster:
+        observed["notCopied"] = classic
+        if classic:
+            problems.append(
+                "durable classic queues, not copied to another node: "
+                + ", ".join(classic)
+            )
+    return AuditCheck(
+        check=check,
+        status=AuditStatus.DRIFT if problems else AuditStatus.COMPLIANT,
+        desired=desired,
+        observed=observed,
+        message="; ".join(problems) or "desired state matches",
+    )
+
+
+def _rabbitmq_queue_findings(
+    queues: tuple[Mapping[str, object], ...], node_names: tuple[str, ...]
+) -> tuple[list[str], list[str], list[str]]:
+    """Return the stream, short quorum and durable classic queues, sorted.
+
+    Each as ``vhost/name``; a short quorum queue with its members online.
+    """
+    nodes = len(node_names)
+    streams: list[str] = []
+    short: list[str] = []
+    classic: list[str] = []
+    for queue in queues:
+        name = f"{_string(queue, 'vhost')}/{_string(queue, 'name')}"
+        queue_type = _string(queue, "type")
+        if queue_type == "stream":
+            streams.append(name)
+        elif queue_type == "quorum":
+            online = len(set(_strings(queue, "online")) & set(node_names))
+            if online < nodes:
+                short.append(f"{name} ({online} of {nodes})")
+        elif (
+            queue_type == "classic"
+            and queue.get("durable") is True
+            and queue.get("exclusive") is not True
+        ):
+            classic.append(name)
+    return sorted(streams), sorted(short), sorted(classic)
 
 
 def _mariadb_accounts_check(
