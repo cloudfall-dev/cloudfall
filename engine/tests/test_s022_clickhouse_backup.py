@@ -23,6 +23,7 @@ import stat
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, cast
 
@@ -412,10 +413,12 @@ def _render(name: str, **variables: object) -> str:
 class Home:
     """A backup directory, the stand-in server and the two rendered scripts."""
 
-    def __init__(self, tmp_path: Path, *databases: str) -> None:
+    def __init__(
+        self, tmp_path: Path, *databases: str, directory: str = "backups"
+    ) -> None:
         """Write the stand-ins and render the scripts for ``databases``."""
         self.tmp_path = tmp_path
-        self.backups = tmp_path / "backups"
+        self.backups = tmp_path / directory
         self.backups.mkdir(parents=True)
         self.backups.chmod(0o700)
         self.tools = tmp_path / "bin"
@@ -1021,6 +1024,74 @@ def test_s022_17_the_backup_disk_is_the_backup_directory() -> None:
     assert f"<allowed_path>{directory}</allowed_path>" in text
     managed = _defaults()["cloudfall_clickhouse_managed_config_files"]
     assert "94-cloudfall-backups.xml" in cast("list[str]", managed)
+
+
+# A backup.directory an absolutePath allows, holding what a shell double quote
+# or an XML element would read as its own syntax (#891).
+AWKWARD = 'a"b$c`d<e&f'
+
+
+def _assigned(script: str) -> str:
+    """Return what the script's backup_directory assignment evaluates to."""
+    (line,) = [
+        line for line in script.splitlines() if line.startswith("backup_directory=")
+    ]
+    done = subprocess.run(  # noqa: S603 - the rendered line under test.
+        ["/bin/bash", "-c", f'{line}\nprintf "%s" "${{backup_directory}}"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout
+
+
+def test_the_scripts_quote_any_backup_directory(tmp_path: Path) -> None:
+    directory = f"/var/backups/{AWKWARD}"
+    service = _service(Path(directory), "events")
+
+    for template in ("backup.sh.j2", "restore-check.sh.j2"):
+        text = _render(template, cloudfall_clickhouse_service=service)
+        script = tmp_path / template.removesuffix(".j2")
+        script.write_text(text, encoding="utf-8")
+        checked = subprocess.run(  # noqa: S603 - the rendered script under test.
+            ["/bin/bash", "-n", str(script)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert checked.returncode == 0, (template, checked.stderr)
+        assert _assigned(text) == directory, template
+        # An ordinary path renders as one bare word, as the other kinds' do
+        ordinary = _render(template)
+        assert "\nbackup_directory=/var/backups/cloudfall/clickhouse-main\n" in ordinary
+
+
+def test_the_backup_disk_escapes_any_backup_directory() -> None:
+    directory = f"/var/backups/{AWKWARD}"
+    service = _service(Path(directory), "events")
+
+    root = ET.fromstring(  # noqa: S314 - the role's own file
+        _render("94-cloudfall-backups.xml.j2", cloudfall_clickhouse_service=service)
+    )
+
+    assert root.findtext("storage_configuration/disks/cloudfall_backups/path") == (
+        f"{directory}/"
+    )
+    assert root.findtext("backups/allowed_path") == f"{directory}/"
+
+
+def test_a_backup_and_its_drill_run_in_any_backup_directory(tmp_path: Path) -> None:
+    home = Home(tmp_path, directory=AWKWARD)
+    home.backup()
+    (backup,) = home.backups_made()
+
+    done = home.drill()
+
+    assert done.returncode == 0, done.stderr
+    assert backup.parent.name == AWKWARD
+    assert backup.with_name(backup.name + ".counts").read_text("utf-8") == (
+        EXPECTED_COUNTS
+    )
 
 
 # proves: S-022-17
