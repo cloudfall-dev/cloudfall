@@ -102,6 +102,14 @@ requirement type is a new provider, not new code in every role. v1 ships these b
 - `migration.mode` gains `none` for hosts with no legacy agents; `parallel` keeps its guard
 - A project that still provides the files by hand keeps working: a requirement whose file
   already exists and passes the role's checks is `met`, and nothing overwrites it
+- A gateway certificate provided by hand keeps its client CA file (`gateway.tls.clientCaPath`)
+  too: the deploy never writes it. When the deploy would sign a collector certificate and that
+  file holds no certificate with the project CA's subject and public key (a bundle may hold
+  several CAs; any match counts), or is absent, the deploy stops before any file is staged or
+  copied, with `error.context.code` `logging_gateway_client_ca_untrusted`, naming the server,
+  the file, the project CA's subject and SHA-256 fingerprint, and the command that prints it.
+  The operator appends the project CA to that file and deploys again. Collector certificates
+  all provided by hand need nothing signed, so nothing is checked (cloudfall-dev/cloudfall#797)
 - After this, deploying a stack onto a server that `cloudfall add server` plus `baseline`
   prepared needs: the `LoggingStack` resource, a storage pool in the baseline, and the
   inputs Cloudfall cannot generate
@@ -223,7 +231,13 @@ S-011-2 and S-011-10 hold only in part, as their lines below say; each has its o
   still needs a value in the store before `logging deploy --yes` runs, which the role then does
   not copy over the file. Holds in part: no file is rewritten, but a certificate from the
   operator's own CA reads `foreign`, not `met`, and such an `input` secret stops the deploy with
-  `INPUT_REQUIRED`
+  `INPUT_REQUIRED`. A hand-provided gateway's client CA file is never written: a deploy that
+  would sign a collector certificate it does not trust stops before anything is staged
+  (`test_an_untrusting_hand_provided_client_ca_refuses_before_any_change`), while a bundle
+  holding the project CA (`test_a_client_ca_bundle_that_holds_the_project_ca_is_kept`) and
+  collectors all provided by hand (`test_hand_provided_collectors_need_no_trust_from_the_client_ca`)
+  deploy; the hosts hand over the CA file beside each certificate
+  (`test_the_hosts_hand_over_the_ca_file_when_it_exists`, cloudfall-dev/cloudfall#797)
 
 Landed, slice by slice:
 

@@ -1,9 +1,10 @@
 ---
 # S-011 certificate provider, host side: each logging host makes the private
 # key a certificate requirement names, unless it has one, and a signing
-# request from it; the key never leaves the host. The request and the
-# certificate already at the requirement's path, if any, are written to the
-# controller for the project CA to judge and sign. The services converge has
+# request from it; the key never leaves the host. The request, the
+# certificate already at the requirement's path and the CA file beside it, if
+# any, are written to the controller for the project CA to judge and sign;
+# the CA file of a hand-provided gateway must trust the collectors it signs. The services converge has
 # its Elasticsearch nodes request their transport certificates the same way,
 # naming them in cloudfall_provider_hosts (S-012).
 - name: Make certificate keys and signing requests on logging hosts
@@ -85,6 +86,24 @@
       when: item.stat.exists
       register: cloudfall_logging_held_contents
 
+    - name: Inspect the CA files already in place
+      ansible.builtin.stat:
+        path: "{{ item.caPath }}"
+      loop: "{{ cloudfall_logging_requests }}"
+      loop_control:
+        label: "{{ item.caPath | default(item.name) }}"
+      when: item.caPath is defined
+      register: cloudfall_logging_held_cas
+
+    - name: Read the CA files already in place
+      ansible.builtin.slurp:
+        src: "{{ item.item.caPath }}"
+      loop: "{{ cloudfall_logging_held_cas.results }}"
+      loop_control:
+        label: "{{ item.item.caPath | default(item.item.name) }}"
+      when: item.stat is defined and item.stat.exists
+      register: cloudfall_logging_held_ca_contents
+
     - name: Create the controller directory for this host's requests
       ansible.builtin.file:
         path: "{{ cloudfall_logging_request_directory }}/{{ cloudfall_server_id }}"
@@ -94,12 +113,15 @@
       become: false
       when: cloudfall_logging_requests | length > 0
 
-    - name: Hand each request and held certificate to the controller
+    - name: Hand each request, held certificate and CA file to the controller
       ansible.builtin.copy:
         content: >-
           {{ {'request': item.0.stdout ~ '\n',
               'certificate': (item.1.content | b64decode)
-                if item.1.content is defined else none} | to_json }}
+                if item.1.content is defined else none}
+             | combine({'ca': item.2.content | b64decode}
+                       if item.2.content is defined else {})
+             | to_json }}
         dest: >-
           {{ cloudfall_logging_request_directory }}/{{ cloudfall_server_id
           }}/{{ item.0.item.name }}.json
@@ -108,6 +130,8 @@
       become: false
       loop: >-
         {{ cloudfall_logging_signing_requests.results
-           | zip(cloudfall_logging_held_contents.results | default([])) | list }}
+           | zip(cloudfall_logging_held_contents.results | default([]),
+                 cloudfall_logging_held_ca_contents.results | default([]))
+           | list }}
       loop_control:
         label: "{{ item.0.item.name }}"

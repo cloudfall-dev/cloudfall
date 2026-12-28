@@ -110,6 +110,24 @@ Files provided by hand keep working: a secret already on the host is kept,
 and a certificate another CA signed is left as it is with its CA file. Do not
 commit certificates, keys, or passwords to the repository yourself.
 
+A gateway certificate provided by hand keeps its `client-ca.crt` as well, yet
+the collector certificates the deploy signs come from the project CA. So when
+the deploy would sign one and that file does not hold the project CA (or is
+absent), `logging deploy --yes` stops before copying anything, with
+`error.context.code` `logging_gateway_client_ca_untrusted`. Its message names
+the server, the file, the project CA's subject and SHA-256 fingerprint, and the
+command that prints the CA:
+
+```console
+sops --decrypt --extract '["CA_CERTIFICATE"]' \
+  secrets/<environment>/pki/ca.env | base64 --decode
+```
+
+Append that certificate to the named file on the backend, keeping the CAs
+already in it, reload nginx there (`systemctl reload nginx`) so the gateway
+reads it, and deploy again. Collector certificates that are all provided
+by hand need nothing signed, so the deploy does not check the file then.
+
 Private keys and the password must not be world-readable. The roles verify all
 files before installing packages, then apply the minimum service-readable
 ownership and modes.

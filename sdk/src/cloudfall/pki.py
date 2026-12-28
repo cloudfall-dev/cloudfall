@@ -91,6 +91,32 @@ class ProjectCa:
         """Return the CA certificate, the file every host trusts."""
         return self.certificate.public_bytes(serialization.Encoding.PEM).decode()
 
+    @property
+    def subject(self) -> str:
+        """Return the CA's subject, as ``openssl x509 -subject`` names it."""
+        return self.certificate.subject.rfc4514_string()
+
+    @property
+    def fingerprint(self) -> str:
+        """Return the CA certificate's SHA-256 fingerprint, colon-separated hex."""
+        return self.certificate.fingerprint(hashes.SHA256()).hex(":").upper()
+
+    def trusted_by(self, bundle_pem: str) -> bool:
+        """Return whether a PEM bundle holds this CA: its subject and public key.
+
+        A bundle may hold several CAs; any match counts. Content that is not
+        PEM certificates holds no CA.
+        """
+        try:
+            held = x509.load_pem_x509_certificates(bundle_pem.encode())
+        except ValueError:
+            return False
+        return any(
+            item.subject == self.certificate.subject
+            and item.public_key() == self.certificate.public_key()
+            for item in held
+        )
+
     def sign(
         self,
         csr_pem: str,
@@ -217,6 +243,18 @@ def ca_name(environment: ResourceId) -> x509.Name:
 def ca_reference(environment: ResourceId) -> SecretValueReference:
     """Return where the store keeps the environment CA's key."""
     return SecretValueReference(environment, _CA_PATH, _CA_KEY)
+
+
+def ca_certificate_command(environment: ResourceId) -> str:
+    """Return a shell command that prints the environment CA's certificate as PEM.
+
+    It reads ``CA_CERTIFICATE`` alone from the store's default path, never the
+    key. No Cloudfall command prints the CA, so this is ``sops``.
+    """
+    return (
+        f"sops --decrypt --extract '[\"{_CA_CERTIFICATE.value}\"]' "
+        f"secrets/{environment.value}{_CA_PATH.value}.env | base64 --decode"
+    )
 
 
 def load_ca(store: SecretStore, environment: ResourceId) -> ProjectCa:

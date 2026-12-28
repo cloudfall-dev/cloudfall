@@ -11,7 +11,9 @@ Finally each secret, each new certificate and its CA are staged in files in
 a private temp dir and ``logging.yml`` copies them to the host paths the
 stack declares. A secret file already on a host is kept; a certificate is
 replaced only when it was just signed. The staged files are removed when the
-run ends, whether it passed or failed.
+run ends, whether it passed or failed. A gateway certificate provided by hand
+keeps its client CA file too, so a run that would sign a collector
+certificate that file does not trust stops before anything is staged (#797).
 
 A stack that declares ``alerting.bridge`` is also given each secret its
 applications' receivers name (S-030), staged the same way for the bridge's
@@ -40,7 +42,7 @@ from cloudfall.application_receivers import (
 )
 from cloudfall.domain import OutsideWatchUrl, ResourceKind, Sha256Digest
 from cloudfall.observation import ObservationSet
-from cloudfall.pki import CertificateState
+from cloudfall.pki import CertificateState, ca_certificate_command
 from cloudfall.requirement_plan import planned_states
 from cloudfall.requirements import (
     OUTSIDE_WATCH_URL_NAME,
@@ -82,6 +84,12 @@ ERROR_STACK_UNDECLARED = "logging_stack_undeclared"
 ERROR_REQUEST_MISSING = "logging_certificate_request_missing"
 ERROR_TOKEN_NOT_FINE_GRAINED = "github_token_not_fine_grained"  # noqa: S105 - a code
 ERROR_OUTSIDE_WATCH_URL_INVALID = "outside_watch_url_invalid"
+ERROR_GATEWAY_CLIENT_CA_UNTRUSTED = "logging_gateway_client_ca_untrusted"
+GATEWAY_CERTIFICATE = RequirementName("logging-gateway")
+"""The gateway's server certificate; its CA file is the gateway's client CA."""
+COLLECTOR_CERTIFICATE = RequirementName("logging-collector")
+"""Each collector's client certificate, which the gateway checks."""
+_SIGNED_NOW = frozenset({CertificateState.WILL_CREATE, CertificateState.WILL_RENEW})
 _STAGED_MODE = 0o600
 _PRIVATE_MODE = "0600"
 _PUBLIC_MODE = "0644"
@@ -202,6 +210,8 @@ class HeldCertificate:
 
     request: str
     certificate: str | None
+    ca: str | None = None
+    """The CA file beside it, when the host has one; ``None`` is no evidence."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -608,6 +618,7 @@ def certificate_requests(
                 "name": spec.name.value,
                 "keyPath": spec.key_path.value,
                 "certificatePath": spec.certificate_path.value,
+                "caPath": spec.ca_path.value,
                 "commonName": spec.subject_names[0].value.removesuffix("."),
             }
         )
@@ -617,7 +628,11 @@ def certificate_requests(
 def read_requests(
     directory: Path, servers: tuple[ServerRequirements, ...]
 ) -> dict[tuple[str, str], HeldCertificate]:
-    """Read what ``logging-requests.yml`` wrote: one JSON file per certificate."""
+    """Read what ``logging-requests.yml`` wrote: one JSON file per certificate.
+
+    ``ca`` is the CA file's content, absent when the host has no such file;
+    a value that is not a string is refused.
+    """
     held: dict[tuple[str, str], HeldCertificate] = {}
     for server, spec in _certificates(servers):
         source = directory / server.value / f"{spec.name.value}.json"
@@ -638,11 +653,16 @@ def read_requests(
             raise LoggingDeployError(ERROR_REQUEST_MISSING, message)
         request = content.get("request")
         certificate = content.get("certificate")
-        if not isinstance(request, str) or not (
-            certificate is None or isinstance(certificate, str)
+        ca = content.get("ca")
+        if (
+            not isinstance(request, str)
+            or not (certificate is None or isinstance(certificate, str))
+            or ("ca" in content and not isinstance(ca, str))
         ):
             raise LoggingDeployError(ERROR_REQUEST_MISSING, message)
-        held[(server.value, spec.name.value)] = HeldCertificate(request, certificate)
+        held[(server.value, spec.name.value)] = HeldCertificate(
+            request, certificate, ca
+        )
     return held
 
 
@@ -655,15 +675,25 @@ def certificate_files(
     """Sign the missing and due certificates; stage each with the CA beside it.
 
     A ``met`` certificate and a ``foreign`` one (another CA's, provided by
-    hand) are left as they are, and so is the CA file next to them.
+    hand) are left as they are, and so is the CA file next to them. Raises
+    ``LoggingDeployError`` before signing anything when a kept gateway's
+    client CA file would refuse a collector certificate signed now.
     """
+    judged = [
+        (
+            server,
+            spec,
+            ca.state(held[(server.value, spec.name.value)].certificate, spec, now),
+        )
+        for server, spec in _certificates(servers)
+    ]
+    require_gateway_trust(judged, held, ca)
     files: list[StagedFile] = []
     outcomes: list[CertificateOutcome] = []
-    for server, spec in _certificates(servers):
+    for server, spec, state in judged:
         report = held[(server.value, spec.name.value)]
-        state = ca.state(report.certificate, spec, now)
         outcomes.append(CertificateOutcome(server, spec.name.value, state))
-        if state not in {CertificateState.WILL_CREATE, CertificateState.WILL_RENEW}:
+        if state not in _SIGNED_NOW:
             continue
         role = (
             DeliveryRole.BACKEND
@@ -693,6 +723,47 @@ def certificate_files(
             )
         )
     return files, outcomes
+
+
+def require_gateway_trust(
+    judged: list[tuple[ResourceId, CertificateRequirement, CertificateState]],
+    held: dict[tuple[str, str], HeldCertificate],
+    ca: ProjectCa,
+) -> None:
+    """Refuse a kept gateway whose client CA file does not trust the project CA.
+
+    Only when a collector certificate is signed now: the gateway would refuse
+    it after a deploy that reported success (#797). A gateway certificate
+    signed now brings the project CA as its client CA file, and a gateway
+    with no collector to sign has nothing new to trust. The client CA file is
+    the operator's, so it is never written; an absent one trusts nothing.
+    """
+    collectors = sorted(
+        server.value
+        for server, spec, state in judged
+        if spec.name == COLLECTOR_CERTIFICATE and state in _SIGNED_NOW
+    )
+    if not collectors:
+        return
+    for server, spec, state in judged:
+        if spec.name != GATEWAY_CERTIFICATE or state in _SIGNED_NOW:
+            continue
+        bundle = held[(server.value, spec.name.value)].ca
+        if bundle is not None and ca.trusted_by(bundle):
+            continue
+        found = "is absent" if bundle is None else "does not hold it"
+        message = (
+            f"{server.value} keeps its hand-provided logging gateway certificate, "
+            f"and its client CA file {spec.ca_path.value} {found}, so the gateway "
+            f"would refuse the collector certificates the project CA signs now "
+            f"for {', '.join(collectors)}. No file was copied to any host. Add "
+            "the project CA "
+            f"(subject {ca.subject}, SHA-256 fingerprint {ca.fingerprint}) to "
+            f"{spec.ca_path.value} on {server.value}, keeping the CAs already "
+            f"there, then deploy again; `{ca_certificate_command(ca.environment)}` "
+            "prints it"
+        )
+        raise LoggingDeployError(ERROR_GATEWAY_CLIENT_CA_UNTRUSTED, message)
 
 
 @contextmanager
