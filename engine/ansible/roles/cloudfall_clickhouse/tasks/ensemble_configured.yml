@@ -1,0 +1,29 @@
+---
+# Which voters of cloudfall_clickhouse_ensemble_checked have their
+# configuration directory. A voter the ensemble holds that was reinstalled
+# from scratch under its id has none yet, and no server to read one: it gets
+# neither the ensemble file nor a reload until its own converge writes its
+# whole configuration (S-022-16). Included by ensemble_join.yml and
+# ensemble_retire.yml
+- name: Read which voters have their configuration directory
+  ansible.builtin.stat:
+    path: >-
+      {{
+        cloudfall_clickhouse_config_directory ~ '/config.d'
+        if item.replica else cloudfall_clickhouse_keeper_config_directory
+      }}
+  delegate_to: "{{ item.server }}"
+  loop: "{{ cloudfall_clickhouse_ensemble_checked }}"
+  loop_control:
+    label: "{{ item.server }}"
+  register: cloudfall_clickhouse_ensemble_installed
+
+- name: Name the voters that have their configuration directory
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_ensemble_configured: >-
+      {{
+        cloudfall_clickhouse_ensemble_installed.results
+        | selectattr('stat.exists')
+        | map(attribute='item.server')
+        | list
+      }}
