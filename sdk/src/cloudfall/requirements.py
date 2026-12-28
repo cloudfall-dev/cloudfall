@@ -500,6 +500,7 @@ def requirements_of(inventory: PlatformInventory) -> tuple[ServerRequirements, .
     for server_id, requirement in (
         *_alert_channel_requirements(inventory),
         *_application_receiver_requirements(inventory),
+        *backup_target_key_requirements(inventory),
     ):
         held = by_server.setdefault(server_id.value, [])
         if requirement not in held:
@@ -1277,6 +1278,57 @@ def _alert_channel_requirements(
         for receiver in stack.alerting.receivers:
             if receiver.channel is not None:
                 place(stack.backend.server_id, receiver.channel)
+    return placed
+
+
+BACKUP_TARGET_KEY_NAME = RequirementName("backup-target-ssh-key")
+BACKUP_TARGET_KEY_KEY = SecretKeyName("SSH_PRIVATE_KEY")
+
+
+def backup_target_key_path(target: ResourceId) -> AbsolutePath:
+    """Return where a host keeps a backup target's login key (S-026)."""
+    return AbsolutePath(f"/etc/cloudfall/backup-targets/{target.value}/ssh-key")
+
+
+def backup_target_key_requirements(
+    inventory: PlatformInventory,
+) -> list[tuple[ResourceId, Requirement]]:
+    """Every server that copies to a target needs its login key (S-026).
+
+    A server copies when one of its services' ``backup.offHost`` names the
+    target; two such services on one server need the key once. The key is
+    kept in the server's environment, as an alert channel's token is.
+    """
+    targets = {target.resource_id for target in inventory.backup_targets}
+    environments = {
+        server.resource_id: server.environment for server in inventory.servers
+    }
+    placed: list[tuple[ResourceId, Requirement]] = []
+    for service in inventory.services:
+        off_host = service.backup.off_host if service.backup is not None else None
+        if off_host is None:
+            continue
+        if off_host.target not in targets:
+            message = f"no BackupTarget {off_host.target.value} is declared"
+            raise ValueError(message)
+        requirement = (
+            service.server_id,
+            Requirement(
+                RequirementOwner(ResourceKind.BACKUP_TARGET, off_host.target),
+                SecretRequirement(
+                    BACKUP_TARGET_KEY_NAME,
+                    SecretSource.INPUT,
+                    backup_target_key_path(off_host.target),
+                    SecretValueReference(
+                        environment=environments[service.server_id],
+                        path=AbsolutePath(f"/backup-targets/{off_host.target.value}"),
+                        key=BACKUP_TARGET_KEY_KEY,
+                    ),
+                ),
+            ),
+        )
+        if requirement not in placed:
+            placed.append(requirement)
     return placed
 
 

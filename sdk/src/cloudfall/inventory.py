@@ -14,6 +14,7 @@ from cloudfall.clickhouse import (
 from cloudfall.domain import (
     ARTIFACT_CLONE_TIMEOUT_SECONDS,
     AbsolutePath,
+    AgeRecipient,
     AlertDuration,
     AlertExpression,
     AlertKind,
@@ -103,6 +104,7 @@ from cloudfall.domain import (
     Sha256Digest,
     SmtpSmarthost,
     SmtpUsername,
+    SshHostKey,
     SshPublicKeyLifecycle,
     SystemdCalendar,
     SystemdUnitName,
@@ -370,6 +372,47 @@ class AlertChannelInventory:
             "id": self.resource_id.value,
             "telegram": {"chatId": self.telegram_chat_id.value},
         }
+
+
+SFTP_DEFAULT_PORT = TcpPort(22)
+
+
+@dataclass(frozen=True, slots=True)
+class BackupTargetInventory:
+    """One place an off-host copy may go (S-026): an SFTP login and directory.
+
+    The login's private key is a secret requirement of each server that
+    copies here, never a field of the target.
+    """
+
+    resource_id: ResourceId
+    host: ConnectionAddress
+    port: TcpPort
+    user: LinuxUser
+    path: AbsolutePath
+    host_key: SshHostKey
+    quota_gb: PositiveCount | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OffHostEncryption:
+    """How a copy is encrypted: to the age ``recipients``, or not at all."""
+
+    recipients: tuple[AgeRecipient, ...]
+    """Empty for ``encryption: none``, a plaintext copy someone wrote down."""
+
+
+@dataclass(frozen=True, slots=True)
+class ServiceOffHost:
+    """A service's copy of its backups to a ``BackupTarget`` (S-026).
+
+    ``ServiceBackup.as_dict`` leaves it out: no role takes it yet, and each
+    role's argument spec refuses a field it doesn't know.
+    """
+
+    target: ResourceId
+    retention_days: PositiveCount
+    encryption: OffHostEncryption
 
 
 @dataclass(frozen=True, slots=True)
@@ -1685,6 +1728,7 @@ class ServiceBackup:
     on_calendar: SystemdCalendar
     retention_days: PositiveCount
     restore_check_on_calendar: SystemdCalendar | None = None
+    off_host: ServiceOffHost | None = None
 
     def as_dict(self) -> dict[str, object]:
         """Serialize the backup schedule and retention."""
@@ -2414,6 +2458,7 @@ class PlatformInventory:
     alert_rules: tuple[AlertRuleInventory, ...]
     operator_policies: tuple[OperatorPolicyInventory, ...]
     alert_channels: tuple[AlertChannelInventory, ...] = ()
+    backup_targets: tuple[BackupTargetInventory, ...] = ()
 
     @classmethod
     def from_state(cls, state: ValidatedConfig) -> PlatformInventory:
@@ -2484,6 +2529,10 @@ class PlatformInventory:
             alert_rules=alert_rules,
             operator_policies=operator_policies,
             alert_channels=alert_channels,
+            backup_targets=tuple(
+                _backup_target_inventory(document)
+                for document in state.resources(ResourceKind.BACKUP_TARGET)
+            ),
         )
 
     def baseline(self, baseline_id: ResourceId) -> BaselineInventory:
@@ -3273,6 +3322,44 @@ def _service_backup(backup: Mapping[str, object]) -> ServiceBackup:
             SystemdCalendar.from_boundary(backup["restoreCheckOnCalendar"])
             if "restoreCheckOnCalendar" in backup
             else None
+        ),
+        off_host=(
+            _service_off_host(_mapping(backup, "offHost"))
+            if "offHost" in backup
+            else None
+        ),
+    )
+
+
+def _service_off_host(content: Mapping[str, object]) -> ServiceOffHost:
+    encryption = content.get("encryption")
+    recipients: tuple[AgeRecipient, ...] = ()
+    if encryption != "none":
+        raw = _mapping(_mapping(content, "encryption"), "age").get("recipients")
+        if not isinstance(raw, list) or not raw:
+            message = "validated age recipients are not a non-empty list"
+            raise TypeError(message)
+        recipients = tuple(AgeRecipient.from_boundary(item) for item in raw)
+    return ServiceOffHost(
+        target=ResourceId.from_boundary(content.get("target")),
+        retention_days=PositiveCount.from_boundary(content.get("retentionDays")),
+        encryption=OffHostEncryption(recipients),
+    )
+
+
+def _backup_target_inventory(document: ResourceDocument) -> BackupTargetInventory:
+    sftp = _mapping(_mapping(document.content, "spec"), "sftp")
+    return BackupTargetInventory(
+        resource_id=document.key.resource_id,
+        host=ConnectionAddress.from_boundary(sftp.get("host")),
+        port=(
+            TcpPort.from_boundary(sftp["port"]) if "port" in sftp else SFTP_DEFAULT_PORT
+        ),
+        user=LinuxUser.from_boundary(sftp.get("user")),
+        path=AbsolutePath.from_boundary(sftp.get("path")),
+        host_key=SshHostKey.from_boundary(sftp.get("hostKey")),
+        quota_gb=(
+            PositiveCount.from_boundary(sftp["quotaGb"]) if "quotaGb" in sftp else None
         ),
     )
 

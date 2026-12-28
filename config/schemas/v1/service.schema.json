@@ -768,6 +768,59 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 3650
+            },
+            "offHost": {
+              "type": "object",
+              "properties": {
+                "target": {
+                  "$ref": "common.schema.json#/$defs/resourceId"
+                },
+                "retentionDays": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3650
+                },
+                "encryption": {
+                  "oneOf": [
+                    {
+                      "const": "none"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "age": {
+                          "type": "object",
+                          "properties": {
+                            "recipients": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}$"
+                              },
+                              "minItems": 1,
+                              "uniqueItems": true
+                            }
+                          },
+                          "required": [
+                            "recipients"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "age"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "target",
+                "retentionDays",
+                "encryption"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [

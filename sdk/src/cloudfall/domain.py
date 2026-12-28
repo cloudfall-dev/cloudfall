@@ -87,6 +87,7 @@ class ResourceKind(StrEnum):
     SERVICE = "Service"
     ALERT_RULE = "AlertRule"
     ALERT_CHANNEL = "AlertChannel"
+    BACKUP_TARGET = "BackupTarget"
     OPERATOR_POLICY = "OperatorPolicy"
 
     @classmethod
@@ -114,6 +115,7 @@ _RESOURCE_DIRECTORIES: Mapping[ResourceKind, str] = {
     ResourceKind.LOGGING_STACK: "logging-stacks",
     ResourceKind.ALERT_RULE: "alert-rules",
     ResourceKind.ALERT_CHANNEL: "alert-channels",
+    ResourceKind.BACKUP_TARGET: "backup-targets",
     ResourceKind.OPERATOR_POLICY: "operator-policies",
 }
 
@@ -149,29 +151,7 @@ class OpenSshPublicKey:
         if algorithm not in _SSH_PUBLIC_KEY_ALGORITHMS:
             message = f"unsupported OpenSSH public-key algorithm: {algorithm!r}"
             raise ValueError(message)
-        padded = encoded + "=" * (-len(encoded) % 4)
-        try:
-            decoded = base64.b64decode(padded, validate=True)
-        except binascii.Error as error:
-            message = "OpenSSH public-key data is not valid base64"
-            raise ValueError(message) from error
-        if len(decoded) < _SSH_WIRE_PREFIX_BYTES:
-            message = "OpenSSH public-key payload is truncated"
-            raise ValueError(message)
-        algorithm_length = int.from_bytes(
-            decoded[:_SSH_WIRE_PREFIX_BYTES], byteorder="big"
-        )
-        algorithm_end = _SSH_WIRE_PREFIX_BYTES + algorithm_length
-        try:
-            embedded_algorithm = decoded[_SSH_WIRE_PREFIX_BYTES:algorithm_end].decode(
-                "ascii"
-            )
-        except UnicodeDecodeError as error:
-            message = "OpenSSH public-key payload has an invalid algorithm"
-            raise ValueError(message) from error
-        if algorithm_end > len(decoded) or embedded_algorithm != algorithm:
-            message = "OpenSSH public-key algorithm does not match its payload"
-            raise ValueError(message)
+        _check_ssh_key_data(algorithm, encoded, "OpenSSH public-key")
 
     @classmethod
     def from_boundary(cls, value: object) -> OpenSshPublicKey:
@@ -182,6 +162,75 @@ class OpenSshPublicKey:
     def algorithm(self) -> str:
         """Return the validated OpenSSH algorithm name."""
         return self.value.split(maxsplit=1)[0]
+
+
+def _check_ssh_key_data(algorithm: str, encoded: str, label: str) -> None:
+    """Refuse key data that is not base64 of an SSH key of ``algorithm``."""
+    padded = encoded + "=" * (-len(encoded) % 4)
+    try:
+        decoded = base64.b64decode(padded, validate=True)
+    except binascii.Error as error:
+        message = f"{label} data is not valid base64"
+        raise ValueError(message) from error
+    if len(decoded) < _SSH_WIRE_PREFIX_BYTES:
+        message = f"{label} payload is truncated"
+        raise ValueError(message)
+    algorithm_length = int.from_bytes(decoded[:_SSH_WIRE_PREFIX_BYTES], byteorder="big")
+    algorithm_end = _SSH_WIRE_PREFIX_BYTES + algorithm_length
+    try:
+        embedded_algorithm = decoded[_SSH_WIRE_PREFIX_BYTES:algorithm_end].decode(
+            "ascii"
+        )
+    except UnicodeDecodeError as error:
+        message = f"{label} payload has an invalid algorithm"
+        raise ValueError(message) from error
+    if algorithm_end > len(decoded) or embedded_algorithm != algorithm:
+        message = f"{label} algorithm does not match its payload"
+        raise ValueError(message)
+
+
+_SSH_HOST_KEY_ALGORITHMS = frozenset(
+    {
+        "ssh-ed25519",
+        "ssh-rsa",
+        "ecdsa-sha2-nistp256",
+        "ecdsa-sha2-nistp384",
+        "ecdsa-sha2-nistp521",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SshHostKey:
+    """One ``known_hosts`` key line: ``<algorithm> <base64 key>`` (S-026).
+
+    The host name is the target's own field, so the line carries none, and
+    no comment either: a connection trusts this key and nothing else.
+    """
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept exactly an algorithm and its key data, on one line."""
+        parts = self.value.split(" ")
+        if len(parts) != _SSH_PUBLIC_KEY_MIN_PARTS or any(
+            _CONTROL_CHARACTER_PATTERN.search(part) or not part for part in parts
+        ):
+            message = (
+                "a host key is one known_hosts key line, '<algorithm> <base64 key>', "
+                "with no host name, comment or line break"
+            )
+            raise ValueError(message)
+        algorithm, encoded = parts
+        if algorithm not in _SSH_HOST_KEY_ALGORITHMS:
+            message = f"unsupported SSH host-key algorithm: {algorithm!r}"
+            raise ValueError(message)
+        _check_ssh_key_data(algorithm, encoded, "SSH host-key")
+
+    @classmethod
+    def from_boundary(cls, value: object) -> SshHostKey:
+        """Coerce a boundary value into a host key line."""
+        return cls(_required_string(value, "SSH host key"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -2162,6 +2211,51 @@ class TelegramChatId:
     def from_boundary(cls, value: object) -> TelegramChatId:
         """Coerce a boundary value into a chat id."""
         return cls(_required_string(value, "Telegram chat id"))
+
+
+_BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_BECH32_GENERATORS = (0x3B6A57B2, 0x26508E6D, 0x1EA119FA, 0x3D4233DD, 0x2A1462B3)
+_AGE_RECIPIENT_PATTERN = re.compile(rf"age1[{_BECH32_CHARSET}]{{58}}")
+_AGE_HRP = "age"
+
+
+def _bech32_checksum_valid(hrp: str, data: str) -> bool:
+    """Return whether ``data`` (the part after ``1``) carries a valid checksum."""
+    values = [ord(char) >> 5 for char in hrp]
+    values += [0]
+    values += [ord(char) & 31 for char in hrp]
+    values += [_BECH32_CHARSET.index(char) for char in data]
+    checksum = 1
+    for value in values:
+        top = checksum >> 25
+        checksum = (checksum & 0x1FFFFFF) << 5 ^ value
+        for position, generator in enumerate(_BECH32_GENERATORS):
+            if (top >> position) & 1:
+                checksum ^= generator
+    return checksum == 1
+
+
+@dataclass(frozen=True, slots=True)
+class AgeRecipient:
+    """An age X25519 public key, ``age1`` and its bech32 data (S-026).
+
+    It can encrypt a copy and never decrypt one, so it may sit on a server.
+    """
+
+    value: str
+
+    def __post_init__(self) -> None:
+        """Accept a lower-case ``age1`` key whose bech32 checksum holds."""
+        if not _AGE_RECIPIENT_PATTERN.fullmatch(
+            self.value
+        ) or not _bech32_checksum_valid(_AGE_HRP, self.value[len(_AGE_HRP) + 1 :]):
+            message = f"not an age1 public key: {self.value!r}"
+            raise ValueError(message)
+
+    @classmethod
+    def from_boundary(cls, value: object) -> AgeRecipient:
+        """Coerce a boundary value into an age recipient."""
+        return cls(_required_string(value, "age recipient"))
 
 
 @dataclass(frozen=True, slots=True)

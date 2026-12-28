@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from jsonschema.exceptions import ValidationError
 
+from cloudfall.backup_targets import require_target_keys
 from cloudfall.clickhouse_cluster import is_pair as is_clickhouse_pair
 from cloudfall.component_lock import component_lock
 from cloudfall.domain import (
@@ -1229,21 +1230,25 @@ def services_passwords(
     keys of each Kibana service, and each ClickHouse service's
     ``cloudfall`` and owners' passwords. A missing file
     or key fails here, naming the expected path and key, so the converge
-    stops before any playbook starts.
+    stops before any playbook starts. Before them, the login key of each
+    backup target a service copies to must be stored (S-026): one that is
+    not stops the converge with ``INPUT_REQUIRED``.
     """
     state = validate_config(context.project_directory, context.schema_directory)
     inventory = PlatformInventory.from_state(state)
+    store = SecretStore(
+        provider.secrets_directory,
+        decrypt=provider.decrypt or sops_decrypt,
+        encrypt=sops_encrypt,
+    )
     try:
+        require_target_keys(inventory, store)
         return ServicesSecrets(
             owned_role_passwords(owned_databases(inventory), provider),
             elasticsearch_account_passwords(
                 elasticsearch_services(inventory), provider
             ),
-            SecretStore(
-                provider.secrets_directory,
-                decrypt=provider.decrypt or sops_decrypt,
-                encrypt=sops_encrypt,
-            ),
+            store,
             elasticsearch_s3_credentials(
                 elasticsearch_snapshot_credentials(inventory), provider
             ),
