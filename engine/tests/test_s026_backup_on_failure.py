@@ -228,9 +228,24 @@ def _install(tmp_path: Path) -> dict[str, str]:
     return paths
 
 
+UNIT_READ = ["--unit", "cloudfall-postgresql-backup.service", "--lines", "20"]
+INVOCATION = "6f1c0b2a9d8e4f7a8b3c2d1e0f9a8b7c"
+INVOCATION_READ = [f"_SYSTEMD_INVOCATION_ID={INVOCATION}", "--lines", "20"]
+# systemd 250+ sets MONITOR_INVOCATION_ID in an OnFailure= unit's environment:
+# with it, the journal read is the failed run's alone, not earlier runs' (#916)
+JOURNAL_READS = {
+    "no-invocation-id": ({}, UNIT_READ),
+    "empty-invocation-id": ({"MONITOR_INVOCATION_ID": ""}, UNIT_READ),
+    "invocation-id": ({"MONITOR_INVOCATION_ID": INVOCATION}, INVOCATION_READ),
+}
+
+
 # proves: S-026-7
+@pytest.mark.parametrize(
+    ("monitor", "journal_read"), list(JOURNAL_READS.values()), ids=list(JOURNAL_READS)
+)
 def test_s026_7_a_failed_unit_sends_one_message_naming_the_host_and_unit(
-    tmp_path: Path,
+    tmp_path: Path, monitor: dict[str, str], journal_read: list[str]
 ) -> None:
     paths = _install(tmp_path)
     unit_file = Path(paths["cloudfall_alerting_unit_directory"]) / (
@@ -258,7 +273,11 @@ def test_s026_7_a_failed_unit_sends_one_message_naming_the_host_and_unit(
         [reporter, "cloudfall-postgresql-backup.service"],
         check=True,
         timeout=60,
-        env={"PATH": f"{tools}{os.pathsep}/usr/bin:/bin", "RECORD": str(record)},
+        env={
+            "PATH": f"{tools}{os.pathsep}/usr/bin:/bin",
+            "RECORD": str(record),
+            **monitor,
+        },
     )
 
     sent = (record / "curl").read_text(encoding="utf-8")
@@ -268,13 +287,8 @@ def test_s026_7_a_failed_unit_sends_one_message_naming_the_host_and_unit(
         "[db1.example.internal] unit cloudfall-postgresql-backup.service failed\n"
     )
     assert "pg_dump: error: connection to server failed" in text
-    journal = (record / "journalctl").read_text(encoding="utf-8").split()
-    assert journal[:4] == [
-        "--unit",
-        "cloudfall-postgresql-backup.service",
-        "--lines",
-        "20",
-    ]
+    journal = (record / "journalctl").read_text(encoding="utf-8").splitlines()
+    assert journal == [*journal_read, "--no-pager", "--output", "cat"]
 
 
 def test_s026_7_a_long_journal_keeps_its_newest_lines_within_one_message(
