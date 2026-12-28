@@ -95,10 +95,28 @@ Render runs a `startCommand` in a shell; Cloudfall runs the component's
 command through systemd, without one. The importer splits the start command
 into words and writes a variable inside a word in braces
 (`127.0.0.1:$PORT` becomes `127.0.0.1:${PORT}`), so systemd still expands
-it. A `$` the shell kept literal (single-quoted or escaped) is written `$$`,
-so systemd keeps it literal too. A start command that needs a shell (a pipe, `&&`, `;` or a newline between commands, a redirect, a
-subshell, or a command substitution) gets no component: the report lists it,
-and you start a script from your repository instead.
+it. A double-quoted whole word such as `"$X"` is written `${X}`, so it stays
+one argument, as in the shell. A `$` the shell kept literal (single-quoted or
+escaped) is written `$$`, so systemd keeps it literal too. A start command
+that needs a shell (a pipe, `&&`, `;` or a newline between commands, a
+redirect, a subshell, or a command substitution) gets no component: the
+report lists it, and you start a script from your repository instead.
+
+systemd runs the first word as the program and expands no `~` or glob, so
+these forms get no component either; the report names the one it found, and
+you rewrite the start command:
+
+- a leading assignment (`FOO=bar gunicorn app:app`): move `FOO=bar` into
+  the component's environment and start with `gunicorn app:app`
+- the `exec` builtin (`exec gunicorn app:app`): drop `exec`, since systemd
+  already runs the program as the service's main process
+- an unquoted `~` at the start of a word (`--config ~/app.toml`):
+  write the path out in full
+- an unquoted glob `*`, `?` or `[` (`python manage.py loaddata *.json`):
+  list the files
+
+A quoted `~` or glob, and an `=` inside an argument such as
+`--bind=0.0.0.0`, import as written.
 
 ## Step 2: read the import report
 
