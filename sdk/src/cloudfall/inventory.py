@@ -141,6 +141,7 @@ from cloudfall.rabbitmq import (
     RabbitmqVersion,
     RabbitmqVhostName,
 )
+from cloudfall.systemd_words import brace_in_word_variables
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -794,11 +795,19 @@ class ComponentService:
     """``stop.timeoutSeconds``; ``None`` leaves systemd's own default."""
 
     def as_dict(self) -> dict[str, object]:
-        """Serialize the service contract, ``stop`` only when declared."""
+        """Serialize the service contract, ``stop`` only when declared.
+
+        An argument's in-word ``$NAME`` is braced, so ``ExecStart=`` expands it
+        as the declaration means (#869).
+        """
+        executable, *arguments = self.command.value
         result: dict[str, object] = {
             "manager": self.manager.value,
             "name": self.name.value,
-            "command": list(self.command.value),
+            "command": [
+                executable,
+                *(brace_in_word_variables(argument) for argument in arguments),
+            ],
         }
         if self.stop_timeout is not None:
             result["stop"] = {"timeoutSeconds": self.stop_timeout.value}
