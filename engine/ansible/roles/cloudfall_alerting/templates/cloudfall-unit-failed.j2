@@ -17,9 +17,15 @@ fi
 unit=$1
 
 # The failed run's lines alone when systemd (250+) names its invocation, so
-# lines of earlier successful runs never read as part of the failure
+# lines of earlier successful runs never read as part of the failure: the
+# unit's own lines (_SYSTEMD_INVOCATION_ID=) or systemd's lines about that run,
+# such as "Failed with result 'oom-kill'" (INVOCATION_ID=)
 if [[ -n "${MONITOR_INVOCATION_ID:-}" ]]; then
-  journal_filter=("_SYSTEMD_INVOCATION_ID=${MONITOR_INVOCATION_ID}")
+  journal_filter=(
+    "_SYSTEMD_INVOCATION_ID=${MONITOR_INVOCATION_ID}"
+    +
+    "INVOCATION_ID=${MONITOR_INVOCATION_ID}"
+  )
 else
   journal_filter=(--unit "$unit")
 fi
