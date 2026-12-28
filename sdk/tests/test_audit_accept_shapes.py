@@ -1,9 +1,10 @@
 """Accept rules the nftables reader can't map to a declared endpoint (#872).
 
 An accept rule in the managed input chain whose port match is a range or a
-named set, one that matches a source but no port, or one with no match at
-all opens ports a declaration never names: each must read as drift. The
-rules the firewall role renders by itself must not.
+named set, one that matches a source but no port, one with no match at
+all, or one matching anything else but a port (#890) opens ports a
+declaration never names: each must read as drift. The rules the firewall
+role renders by itself must not.
 """
 
 from __future__ import annotations
@@ -79,6 +80,15 @@ def test_the_rules_the_role_renders_by_itself_stay_compliant(tmp_path: Path) -> 
     assert allowed.status is AuditStatus.COMPLIANT
 
 
+def test_the_compliant_fixture_holds_the_rules_the_role_renders_by_itself() -> None:
+    content = json.loads((COMPLIANT / "h1.json").read_text(encoding="utf-8"))
+    table = json.loads(content["spec"]["firewall"]["managedTableJson"])
+    held = [entry["rule"]["expr"] for entry in table["nftables"] if "rule" in entry]
+
+    for rule in BASELINE:
+        assert cast("dict[str, dict[str, object]]", rule)["rule"]["expr"] in held
+
+
 @pytest.mark.parametrize(
     "rule",
     [
@@ -92,6 +102,24 @@ def test_the_rules_the_role_renders_by_itself_stay_compliant(tmp_path: Path) -> 
             id="a source set and no port",
         ),
         pytest.param(_rule(30), id="no match at all"),
+        pytest.param(
+            _rule(30, _match({"meta": {"key": "l4proto"}}, "tcp")),
+            id="meta l4proto tcp",
+        ),
+        pytest.param(
+            _rule(
+                30, _match({"payload": {"protocol": "ip", "field": "protocol"}}, "tcp")
+            ),
+            id="ip protocol tcp",
+        ),
+        pytest.param(
+            _rule(30, _match({"ct": {"key": "state"}}, "new", "in")),
+            id="ct state new",
+        ),
+        pytest.param(
+            _rule(30, _match({"meta": {"key": "iifname"}}, "eth0")),
+            id="iifname eth0",
+        ),
     ],
 )
 def test_an_accept_rule_the_reader_cannot_map_is_drift(
