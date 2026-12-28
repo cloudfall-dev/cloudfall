@@ -35,6 +35,7 @@ from cloudfall.lifecycle import (
 )
 from cloudfall.validation import SchemaCatalog, validate_config
 from examples_project import copy_examples
+from jsonschema.exceptions import ValidationError
 
 ROOT = Path(__file__).parents[2]
 SCHEMAS = ROOT / "config" / "schemas" / "v1"
@@ -710,3 +711,42 @@ def test_a_backup_receipt_that_cannot_be_decoded_is_refused(
     assert str(receipt) in error.value.detail
     assert content.decode(errors="replace")[:20] not in error.value.detail
     assert isinstance(error.value.__cause__, ValueError | RecursionError)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"[]",
+        b'"leaked-value"',
+        b'{"kind": "BackupReceipt", "spec": {"service": "leaked-value"}}',
+    ],
+    ids=["a list", "a string", "schema-invalid"],
+)
+def test_a_backup_receipt_that_is_not_a_receipt_is_refused(
+    tmp_path: Path, content: bytes
+) -> None:
+    """#902: JSON that isn't a receipt is refused naming the file, not a crash."""
+    receipts = tmp_path / "receipts"
+    receipt = receipts / "postgresql-main-backup.json"
+
+    def run(step: ExecutionStep) -> StepRun:
+        if step.argv[-1].endswith("backup.yml"):
+            receipts.mkdir(parents=True, exist_ok=True)
+            receipt.write_bytes(content)
+        return subprocess.CompletedProcess(step.argv, 0, "", "")
+
+    context = EngineContext(
+        project_directory=EXAMPLES,
+        schema_directory=SCHEMAS,
+        engine_directory=ENGINE,
+        inventory_file=tmp_path / "inventory.json",
+        run=run,
+    )
+
+    with pytest.raises(LifecycleError) as error:
+        backup_service(context, ResourceId("postgresql-main"), receipts)
+
+    assert error.value.code == "lifecycle_execution_failed"
+    assert str(receipt) in error.value.detail
+    assert "leaked-value" not in f"{error.value.detail} {error.value.context}"
+    assert isinstance(error.value.__cause__, ValidationError)
