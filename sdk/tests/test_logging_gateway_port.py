@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+from cloudfall.cli import main
 from cloudfall.inventory import (
     PlatformInventory,
     firewall_rules_for_server,
@@ -56,6 +58,7 @@ def _gateway_rules(project: Path) -> list[dict[str, object]]:
     ]
 
 
+# proves: S-011-6
 def test_the_gateway_opens_to_the_remote_collector_networks(tmp_path: Path) -> None:
     assert _gateway_rules(_project(tmp_path)) == [
         {
@@ -89,6 +92,7 @@ def test_a_single_host_stack_opens_no_port(tmp_path: Path) -> None:
     assert _gateway_rules(project) == []
 
 
+# proves: S-011-8
 def test_a_collector_with_no_ip_is_refused_behind_a_firewall(tmp_path: Path) -> None:
     project = _project(tmp_path)
     _replace(project / "servers" / "h2.yaml", H2_NETWORK, "")
@@ -97,6 +101,24 @@ def test_a_collector_with_no_ip_is_refused_behind_a_firewall(tmp_path: Path) -> 
         validate_config(project, SCHEMAS)
 
     assert error.value.issue.code == "logging_gateway_collector_unaddressed"
+
+
+def test_s011_8_a_gateway_port_another_service_takes_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = _project(tmp_path)
+    redis = project / "services" / "redis-cache.yaml"
+    _replace(redis, "    port: 6379\n", "    port: 3101\n")
+
+    exit_code = main(
+        ["config", "validate", "--project", str(project), "--schemas", str(SCHEMAS)]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 80, payload
+    assert payload["error"]["code"] == "CONFIG_INVALID"
+    assert payload["error"]["context"]["code"] == "logging_gateway_port_taken"
+    assert "redis-cache" in payload["error"]["message"]
 
 
 def test_a_port_the_baseline_opens_to_everyone_needs_no_rule(tmp_path: Path) -> None:
