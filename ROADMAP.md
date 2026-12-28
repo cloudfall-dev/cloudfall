@@ -188,7 +188,10 @@ routine and widen what it can carry, in rough priority order:
   ✔ over an Elasticsearch service, at its cluster's version, with view and
   edit access for declared users, publishing through a Domain, its
   dashboards in the cluster's snapshots, and audit
-  ([spec 024](docs/specs/024-kibana-service.md)); MySQL and Percona Server
+  ([spec 024](docs/specs/024-kibana-service.md)); ClickHouse with one replica
+  or two and a Keeper quorum, rolling version changes, replica replacement,
+  backups and restore drills, its audit and metrics in part
+  ([spec 022](docs/specs/022-clickhouse-service.md)); MySQL and Percona Server
   as a kind of their own, and the rest, pending)
 - **Render API import** ✔ — `cloudfall import render-api` maps a live
   workspace with real environment values and database-URL rewriting; cron
