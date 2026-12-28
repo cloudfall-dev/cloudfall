@@ -44,6 +44,7 @@ from cloudfall.secret_store import (
     input_requirement,
     needs_input,
     secret_requirements,
+    stored_value,
 )
 from cloudfall.secrets import (
     SecretsError,
@@ -120,9 +121,7 @@ class RequirementsPayload(Payload):
         "CONFIG_INVALID",
         "PRECONDITION",
     ],
-    examples=[
-        ("Show the project's host requirements", "cloudfall requirements show")
-    ],
+    examples=[("Show the project's host requirements", "cloudfall requirements show")],
 )
 def requirements_show(
     args: RequirementsShowArgs, ctx: Ctx, fleet: Fleet
@@ -349,14 +348,13 @@ def secrets_input(
         # Off a terminal this ends with INPUT_REQUIRED, suggesting the file flag
         value = ctx.prompt(prompt, flag="value-from-file")
     store = _secret_store(args, ctx, fleet)
-    effect = (
-        "updated" if store.source_path(secret.reference).is_file() else "created"
-    )
+    effect = "updated" if store.source_path(secret.reference).is_file() else "created"
     try:
+        kept = stored_value(secret, value)
         stored = (
-            store.replace(secret.reference, value)
+            store.replace(secret.reference, kept)
             if args.replace
-            else store.write(secret.reference, value)
+            else store.write(secret.reference, kept)
         )
     except SecretsError as error:
         if error.code == ERROR_KEY_EXISTS:
@@ -373,9 +371,7 @@ def secrets_input(
     )
 
 
-def _input_secret(
-    fleet: Fleet, name: str, owner: OwnerSelector
-) -> SecretRequirement:
+def _input_secret(fleet: Fleet, name: str, owner: OwnerSelector) -> SecretRequirement:
     try:
         return input_requirement(requirements_of(fleet.inventory), name, owner)
     except SecretsError as error:
