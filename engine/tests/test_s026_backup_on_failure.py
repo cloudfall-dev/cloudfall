@@ -314,6 +314,45 @@ def test_s026_7_a_long_journal_keeps_its_newest_lines_within_one_message(
     assert len(text) < 4096
 
 
+def test_s026_7_a_long_multibyte_journal_is_cut_on_a_character(
+    tmp_path: Path,
+) -> None:
+    """Under the C locale too, the cut never splits a UTF-8 character."""
+    paths = _install(tmp_path)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    journal = tmp_path / "journal"
+    # 8001 bytes: a byte-wise cut to the last 3500 lands inside an "é"
+    journal.write_text("é" * 4000 + "a\n", encoding="utf-8")
+    for name, script in (
+        ("journalctl", '#!/bin/sh\ncat "$JOURNAL"\n'),
+        ("curl", FAKE_CURL),
+        ("logger", FAKE_LOGGER),
+        ("hostname", FAKE_HOSTNAME),
+    ):
+        (tools / name).write_text(script, encoding="utf-8")
+        (tools / name).chmod(0o755)
+    record = tmp_path / "record"
+    record.mkdir()
+
+    subprocess.run(  # noqa: S603 - the reporter the role installed
+        [paths["cloudfall_alerting_unit_failed"], "cloudfall-redis-backup.service"],
+        check=True,
+        timeout=60,
+        env={
+            "PATH": f"{tools}{os.pathsep}/usr/bin:/bin",
+            "RECORD": str(record),
+            "JOURNAL": str(journal),
+            "LC_ALL": "C",
+        },
+    )
+
+    sent = (record / "curl").read_bytes().decode("utf-8")
+    text = sent[sent.index("text=") + len("text=") : sent.index("\n--output")]
+    assert text.endswith("\n" + "é" * 3499 + "a")
+    assert len(text) < 4096
+
+
 def test_s026_7_the_reporter_needs_one_unit(tmp_path: Path) -> None:
     paths = _install(tmp_path)
 
