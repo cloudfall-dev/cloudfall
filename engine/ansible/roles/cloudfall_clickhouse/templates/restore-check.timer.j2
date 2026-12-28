@@ -1,0 +1,10 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+[Unit]
+Description=Cloudfall ClickHouse restore-drill schedule for {{ cloudfall_clickhouse_service.id }}
+
+[Timer]
+OnCalendar={{ cloudfall_clickhouse_service.backup.restoreCheckOnCalendar }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

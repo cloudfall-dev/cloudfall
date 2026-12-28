@@ -1,0 +1,14 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+[Unit]
+Description=Cloudfall ClickHouse restore drill for {{ cloudfall_clickhouse_service.id }}
+After=clickhouse-server.service
+Requires=clickhouse-server.service
+
+[Service]
+Type=oneshot
+# clickhouse: the owner of the backup directory and of the cloudfall client
+# configuration it logs in with (S-022)
+User=clickhouse
+Group=clickhouse
+UMask=0077
+ExecStart=/usr/local/sbin/cloudfall-clickhouse-restore-check

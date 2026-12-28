@@ -1,0 +1,10 @@
+# Managed by Cloudfall. Local changes will be overwritten.
+[Unit]
+Description=Cloudfall ClickHouse backup schedule for {{ cloudfall_clickhouse_service.id }}
+
+[Timer]
+OnCalendar={{ cloudfall_clickhouse_service.backup.onCalendar }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
