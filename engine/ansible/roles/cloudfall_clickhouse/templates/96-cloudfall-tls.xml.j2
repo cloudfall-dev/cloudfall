@@ -1,15 +1,26 @@
 <?xml version="1.0"?>
 <!-- Managed by Cloudfall: service {{ cloudfall_clickhouse_service.id }} (S-022).
+{% if cloudfall_clickhouse_pair | bool %}
+{% if cloudfall_clickhouse_reachable | bool %}
+     The server's certificate from the project CA, which the clients of
+     clientAccess verify on 9440 and 8443 too. Every connection that
+{% else %}
      The server's certificate from the project CA. Every connection that
+{% endif %}
      leaves the server (to the other replica, to Keeper, between voters) is
      TLS, and the side that connects verifies the other's certificate
      against the project CA alone. -->
+{% else %}
+     The replica's certificate from the project CA, which the clients of
+     clientAccess verify on 9440 and 8443; a connection the replica makes
+     verifies the other side against the project CA alone. -->
+{% endif %}
 <clickhouse>
     <openSSL>
         <server>
-            <certificateFile>{{ cloudfall_clickhouse_node.certificatePath }}</certificateFile>
-            <privateKeyFile>{{ cloudfall_clickhouse_node.keyPath }}</privateKeyFile>
-            <caConfig>{{ cloudfall_clickhouse_node.caPath }}</caConfig>
+            <certificateFile>{{ cloudfall_clickhouse_certificate.certificatePath }}</certificateFile>
+            <privateKeyFile>{{ cloudfall_clickhouse_certificate.keyPath }}</privateKeyFile>
+            <caConfig>{{ cloudfall_clickhouse_certificate.caPath }}</caConfig>
             <loadDefaultCAFile>false</loadDefaultCAFile>
             <verificationMode>relaxed</verificationMode>
             <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
@@ -17,9 +28,9 @@
             <cacheSessions>true</cacheSessions>
         </server>
         <client>
-            <certificateFile>{{ cloudfall_clickhouse_node.certificatePath }}</certificateFile>
-            <privateKeyFile>{{ cloudfall_clickhouse_node.keyPath }}</privateKeyFile>
-            <caConfig>{{ cloudfall_clickhouse_node.caPath }}</caConfig>
+            <certificateFile>{{ cloudfall_clickhouse_certificate.certificatePath }}</certificateFile>
+            <privateKeyFile>{{ cloudfall_clickhouse_certificate.keyPath }}</privateKeyFile>
+            <caConfig>{{ cloudfall_clickhouse_certificate.caPath }}</caConfig>
             <loadDefaultCAFile>false</loadDefaultCAFile>
             <verificationMode>strict</verificationMode>
             <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>

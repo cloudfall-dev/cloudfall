@@ -398,8 +398,11 @@ def test_s022_4_one_replica_renders_only_loopback_listeners(tmp_path: Path) -> N
         == _defaults()["cloudfall_clickhouse_managed_config_files"]
     )
     main = _tasks("main.yml")
+    # One replica without clientAccess needs no certificate either
+    certificate = _task("Install the server's certificate", main)
+    assert certificate["when"] == "cloudfall_clickhouse_needs_certificate | bool"
+    assert not _template("{{ cloudfall_clickhouse_needs_certificate }}", variables)
     for name in (
-        "Install the server's certificate",
         "Install the replication credentials",
         "Install the Keeper ensemble",
         "Read the running Keeper ensemble",

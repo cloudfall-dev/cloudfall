@@ -10,6 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from cloudfall.clickhouse_access import (
+    client_access_rules_for_server as clickhouse_client_access_rules_for_server,
+)
 from cloudfall.clickhouse_cluster import (
     cluster_rules_for_server as clickhouse_cluster_rules_for_server,
 )
@@ -48,6 +51,9 @@ class HostFirewallRules:
     """A RabbitMQ node's TLS client port, to its ``clientAccess`` (S-023)."""
     rabbitmq_cluster: tuple[SourceRestrictedFirewallRule, ...]
     """A RabbitMQ cluster's ports, to the other nodes (S-023)."""
+    clickhouse_clients: tuple[SourceRestrictedFirewallRule, ...]
+    """A ClickHouse replica's two TLS client ports, one rule over both, to
+    its ``clientAccess`` (S-022-20)."""
     clickhouse_cluster: tuple[SourceRestrictedFirewallRule, ...]
     """A ClickHouse pair's replication, Keeper client and Raft ports, each
     to the servers that use it (S-022)."""
@@ -62,6 +68,7 @@ class HostFirewallRules:
             *self.replication,
             *self.rabbitmq_clients,
             *self.rabbitmq_cluster,
+            *self.clickhouse_clients,
             *self.clickhouse_cluster,
         )
 
@@ -99,6 +106,9 @@ def host_firewall_rules(
         rabbitmq_clients=client_access_rules_for_server(server, inventory.services),
         rabbitmq_cluster=cluster_rules_for_server(
             server, inventory.servers, inventory.services
+        ),
+        clickhouse_clients=clickhouse_client_access_rules_for_server(
+            server, inventory.services
         ),
         clickhouse_cluster=clickhouse_cluster_rules_for_server(
             server, inventory.servers, inventory.services
