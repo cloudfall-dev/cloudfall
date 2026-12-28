@@ -28,6 +28,15 @@
         cloudfall_clickhouse_ensemble_voters: >-
           {{ cloudfall_clickhouse_retire_plan.voters | rejectattr('leaving', 'defined') | list }}
 
+    # A declared voter the ensemble holds that was reinstalled from scratch
+    # under its id gets neither the file nor the reload: its own converge
+    # writes its whole configuration, without the voter that leaves (S-022-16)
+    - name: Read which declared voters have their configuration directory
+      ansible.builtin.include_tasks: ensemble_configured.yml
+      vars:
+        cloudfall_clickhouse_ensemble_checked: >-
+          {{ cloudfall_clickhouse_retire_plan.voters | rejectattr('leaving', 'defined') | list }}
+
     - name: Give every declared voter the configuration without the voter that leaves
       ansible.builtin.template:
         src: "{{ cloudfall_clickhouse_ensemble_file }}.j2"
@@ -47,6 +56,7 @@
       loop: "{{ cloudfall_clickhouse_retire_plan.voters | rejectattr('leaving', 'defined') | list }}"
       loop_control:
         label: "{{ item.server }}"
+      when: item.server in cloudfall_clickhouse_ensemble_configured
 
     # Asked on every converge while the ensemble holds the voter that leaves,
     # also when an earlier converge stopped after the files changed: Keeper
@@ -70,6 +80,8 @@
       loop_control:
         label: "{{ item.server }}"
       changed_when: true
+      when:
+        - item.server in cloudfall_clickhouse_ensemble_configured
 
     - name: Wait until the home's Keeper no longer holds the voter that leaves
       ansible.builtin.command:

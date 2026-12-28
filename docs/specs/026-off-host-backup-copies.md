@@ -193,8 +193,10 @@ service declares `offHost`.
 
 ## Issues
 
-The build issues, filled in once they are filed: one `- owner/repo#N: S-026-1, S-026-2` per
-line, naming the criteria that issue delivers. Each criterion belongs to exactly one.
+- cloudfall-dev/cloudfall#893: S-026-1, S-026-2
+- cloudfall-dev/cloudfall#894: S-026-3, S-026-4, S-026-5, S-026-6, S-026-8
+- cloudfall-dev/cloudfall#895: S-026-7
+- cloudfall-dev/cloudfall#896: S-026-9
 
 ## Verification
 

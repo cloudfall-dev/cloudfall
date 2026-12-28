@@ -101,6 +101,8 @@ _LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1"})
 _ANY_SOURCE = ""
 _ONE_PORT = ""
 """The port set of a rule that admits one port, as ``_Inbound`` holds it."""
+_ANY_PROTOCOL = "any"
+"""The protocol of an accept rule that matches no protocol's port."""
 _MAX_PORT = 65535
 _MINIMUM_SOCKET_FIELDS = 5
 ELASTICSEARCH_UNIT = "elasticsearch.service"
@@ -1126,10 +1128,20 @@ def parse_managed_firewall_table(raw: str) -> ObservedFirewallTable | None:
 def _accepted_inbound_endpoint(
     rule: Mapping[str, object],
 ) -> _Inbound | None:
+    """Return the endpoint an accept rule opens; ``None`` for one opening no port.
+
+    An accept rule whose port or source the reader can't map to a declared
+    endpoint (a port range, a named set, a source with no port, no match at
+    all) is kept with port 0 and its raw JSON, so it can never match a
+    declared rule and shows up as drift. An accept rule matching neither a
+    port nor a source, such as the loopback, conntrack and ICMP rules the
+    firewall role renders by itself, opens no port the audit compares.
+    """
     expressions = _mapping_values_sequence(rule.get("expr"))
     endpoint: tuple[str, int, str] | None = None
-    source = _ANY_SOURCE
+    source: str | None = None
     accepts = False
+    matched = False
     for expression in expressions:
         if "accept" in expression:
             accepts = True
@@ -1137,37 +1149,51 @@ def _accepted_inbound_endpoint(
         match = _optional_mapping(expression.get("match"))
         if match is None:
             continue
+        matched = True
         left = _optional_mapping(match.get("left"))
         payload = None if left is None else _optional_mapping(left.get("payload"))
         if payload is None:
             continue
-        port = match.get("right")
-        if (
-            payload.get("field") == "dport"
-            and payload.get("protocol") in ("tcp", "udp")
-            and isinstance(port, int)
-            and not isinstance(port, bool)
-        ):
-            endpoint = (cast("str", payload.get("protocol")), *_observed_port(match))
-        elif (
-            payload.get("field") == "dport"
-            and payload.get("protocol") in ("tcp", "udp")
-            and _optional_mapping(port) is not None
-            and "set" in cast("Mapping[str, object]", port)
-        ):
-            endpoint = (
-                cast("str", payload.get("protocol")),
-                *_observed_port_set(match),
-            )
+        if payload.get("field") == "dport":
+            endpoint = _observed_dport(payload, match)
         elif payload.get("field") == "saddr" and payload.get("protocol") in (
             "ip",
             "ip6",
         ):
             source = _observed_source(match)
-    if not accepts or endpoint is None:
+    if not accepts:
         return None
+    if endpoint is None:
+        if matched and source is None:
+            return None
+        endpoint = (_ANY_PROTOCOL, 0, json.dumps(rule.get("expr"), sort_keys=True))
     protocol, port, ports = endpoint
-    return (protocol, port, source, ports)
+    return (protocol, port, _ANY_SOURCE if source is None else source, ports)
+
+
+def _observed_dport(
+    payload: Mapping[str, object], match: Mapping[str, object]
+) -> tuple[str, int, str]:
+    """Return a dport match as its protocol, port and port set.
+
+    A tcp or udp match on one integer port or on a port set reads as
+    ``_observed_port`` and ``_observed_port_set`` read it; any other shape
+    (a range, a named set such as ``@web``, another protocol) is kept as its
+    raw JSON with port 0, so it can never match a declared rule.
+    """
+    protocol = payload.get("protocol")
+    port = match.get("right")
+    if protocol in ("tcp", "udp"):
+        if isinstance(port, int) and not isinstance(port, bool):
+            return (protocol, *_observed_port(match))
+        right = _optional_mapping(port)
+        if right is not None and "set" in right:
+            return (protocol, *_observed_port_set(match))
+    return (
+        protocol if isinstance(protocol, str) else _ANY_PROTOCOL,
+        0,
+        json.dumps(dict(match), sort_keys=True),
+    )
 
 
 def _observed_port(match: Mapping[str, object]) -> tuple[int, str]:
