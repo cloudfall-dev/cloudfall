@@ -250,6 +250,9 @@ records:
 - **Application receivers**: an application's alerts open issues in its own
   repository and call its webhook, pushed and not polled; see
   [Application receivers](#application-receivers)
+- **Heartbeats and the outside watch**: a watcher that stops checking in
+  raises an alert, and so does the stack itself going silent; see
+  [Heartbeats and the outside watch](#heartbeats-and-the-outside-watch)
 
 ## Application receivers
 
@@ -852,6 +855,142 @@ changes nothing. The `cloudfall-receivers` user and group stay.
 
 Revoke the tokens on GitHub as well: removing a file from the backend does
 not end the token.
+
+## Heartbeats and the outside watch
+
+An alert fires only when something is there to fire it. When the operator,
+or an agent that acts on alerts, stops, no round runs and no alert says so;
+when Prometheus, Alertmanager or the backend host stops, the alerting path
+is the thing that is down. Two optional blocks of the stack's `alerting`
+cover both:
+
+```yaml
+spec:
+  alerting:
+    bridge:
+      listenAddress: 127.0.0.1
+      port: 9095
+    heartbeats:
+      - id: operator
+        periodSeconds: 300
+    outsideWatch:
+      everySeconds: 300
+```
+
+### Heartbeats
+
+Each entry of `heartbeats` names a watcher that must check in:
+
+- `id` names the watcher, unique within the stack
+- `periodSeconds` (30 to 86400) is how often it checks in
+- `missedPeriods` (2 to 10, default 3) is how many periods may pass without
+  a check-in. The watcher's silence is `periodSeconds` × `missedPeriods`
+- `severity` is `warning` or `critical` (default `critical`)
+- `heartbeats` needs `bridge`: the bridge takes the check-ins
+
+A watcher checks in with one `POST` to the gateway, with a client
+certificate the gateway trusts, such as the one
+`cloudfall logging operator-certificate` issues:
+
+```shell
+curl --cacert ca.crt --cert operator.crt --key operator.key -X POST \
+  https://logs.example.com:8443/api/v1/heartbeats/operator
+```
+
+The answer is `204`; an id the stack does not declare is `404`, another
+method `405`. Any client the gateway trusts may check in for any heartbeat,
+as any may read every alert. The operator checks in by itself with
+`--heartbeat` (see the [operator guide](operator-guide.md#checking-in)).
+
+The bridge reports each heartbeat's last check-in to Prometheus as
+`cloudfall_heartbeat_last_seconds{heartbeat="<id>"}`, keeps it across
+restarts, and lists it in its `GET /v1/status`. A heartbeat it has never
+heard from counts from the deploy that added it, so a new heartbeat gets one
+silence of grace.
+
+The rule `cloudfall_heartbeat_missed` fires when a heartbeat's last check-in
+is older than its silence, or when Prometheus could not read the bridge for
+the whole silence, and waits one collection interval more: the alert comes
+one to two collection intervals after the silence ran out. Its labels are
+`heartbeat`, `environment`, `severity`, `kind: cause`, `measure: heartbeat`
+and `cloudfall_rule: heartbeat`, and it has no `application` and no
+`server`, so it goes to the stack's own receivers and, with a bridge, to the
+operator's wake, and to no application's receivers. The operator acts on no
+heartbeat alert. A check-in resolves it.
+
+To choose the numbers:
+
+- `periodSeconds` is how often the watcher really checks in, at least its
+  loop's interval plus the longest round it runs. The operator refuses an
+  `--interval` above `periodSeconds`
+- `missedPeriods` is how many check-ins in a row may be lost before anyone
+  is told. 3 rides out a slow round or a gateway restart; 2 alerts sooner and
+  more often for nothing
+- the alert then comes `periodSeconds` × `missedPeriods` plus one to two
+  collection intervals after the last check-in. With 300, 3 and an interval
+  of 60, that is 16 to 17 minutes
+
+### The outside watch
+
+Nothing inside the stack can report the stack itself down. `outsideWatch`
+declares one URL outside it that expects a call every `everySeconds` (60 to
+3600, default 300) and tells its owner when the calls stop: a hosted
+dead-man's-switch check, such as one of Healthchecks.io, or one the owner
+runs on a host outside the fleet.
+
+The stack then fires one alert, `cloudfall_watchdog`, always, while
+Prometheus evaluates rules, and Alertmanager sends it to the URL every
+`everySeconds` and to nothing else: not to the stack's own receivers, an
+application's receivers or the operator's wake. When Prometheus stops
+evaluating, Alertmanager stops, the backend host stops or loses its outbound
+network, the calls stop and the check, which runs elsewhere, notifies its
+owner. A stopped bridge or gateway is caught inside the stack by the
+heartbeat rules.
+
+Set up the check where it lives:
+
+1. Create the check with a period of `everySeconds` and a grace of at least
+   one more `everySeconds`, so one late call does not page anyone. With 300,
+   the owner hears within 10 minutes of the last call
+2. Have it notify an address outside the stack, such as an inbox or a pager
+   that does not depend on the fleet
+3. Store its URL, which is a secret: whoever knows it can call it and hide an
+   outage. It must be an `https` URL of at most 500 characters
+
+```console
+uv run cloudfall secrets input outside-watch-url --owner operations
+uv run cloudfall logging deploy --yes
+```
+
+`secrets input` keeps it in `secrets/<environment>/logging-stacks/<id>.env`
+as `OUTSIDE_WATCH_URL`. With it missing, `logging deploy --yes` stops before
+any change with `PRECONDITION` (exit 4) and `INPUT_REQUIRED`; with a value
+that is not such a URL, with `outside_watch_url_invalid`, naming the secret
+and not its value. The deploy writes it to
+`/etc/cloudfall/logging/outside-watch-url` (`0640`, `root:prometheus`) and
+replaces the file when the stored value changed, so a URL replaced with
+`secrets input --replace` takes effect on the next deploy.
+
+The backend needs Alertmanager 0.26 or later, and outbound HTTPS to the URL's
+host. The check learns the environment's name and Alertmanager's external
+URL from each call, and nothing about any application.
+
+### Inspect and audit heartbeats
+
+`cloudfall audit` adds two checks to a stack that declares the blocks:
+
+- `alerting.heartbeats`: compliant when Prometheus has one healthy
+  `cloudfall_heartbeat_missed` rule per declared heartbeat and the bridge
+  lists exactly the declared heartbeats. A late heartbeat is no drift: its
+  alert says so
+- `alerting.outsideWatch`: compliant when Alertmanager lists
+  `cloudfall_watchdog` active and not silenced and the URL file exists. It
+  says the watchdog is being sent, not that the check received it: the
+  check's own page shows that
+
+`config validate` refuses two heartbeats with the same `id`
+(`logging_heartbeat_duplicated`) and an `AlertRule` named `heartbeat` or
+`watchdog` beside the block that uses the name (`alert_rule_id_reserved`).
 
 ## Application telemetry and log rules
 

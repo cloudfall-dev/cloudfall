@@ -845,6 +845,44 @@
             "additionalProperties": false
           }
         },
+        "hostsFile": {
+          "description": "The hosts-file lines the DNS provider wrote, each pinning a name to an address (S-011-2)",
+          "type": "object",
+          "properties": {
+            "path": {
+              "$ref": "common.schema.json#/$defs/absolutePath"
+            },
+            "managedEntries": {
+              "type": "array",
+              "maxItems": 256,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "address": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253
+                  }
+                },
+                "required": [
+                  "address",
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "path",
+            "managedEntries"
+          ],
+          "additionalProperties": false
+        },
         "elasticsearchUsers": {
           "type": "array",
           "maxItems": 64,

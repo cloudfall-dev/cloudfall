@@ -5,7 +5,8 @@ observation (``cloudfall observe``), never the host itself, and writes
 nothing. A secret's state comes from the store's key names. A volume, a
 port, a certificate or a package pin needs the host's state, so it comes
 from the observation: the state the deploy would act on if the host is
-still as observed. A server with no observation, or an observation without
+still as observed. The gateway DNS name comes from the hosts-file pins each
+collector's observation records. A server with no observation, or an observation without
 that evidence, leaves the requirement ``unchecked``. Each server says when
 its observation was taken and whether it is stale, so a person approving the
 plan sees which states rest on old evidence.
@@ -25,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from cloudfall.audit import parse_managed_firewall_table, source_restricted_rules
 from cloudfall.domain import ResourceKind
+from cloudfall.inventory import logging_gateway_address
 from cloudfall.observation import ObservationSet, load_observations
 from cloudfall.operations import STALE_OBSERVATION_AFTER
 from cloudfall.pki import ca_name, ca_reference, certificate_state
@@ -74,6 +76,7 @@ class _Sources:
     inventory: PlatformInventory
     store: SecretStore
     environments: Mapping[RequirementOwner, ResourceId]
+    observations: ObservationSet
     now: datetime
 
 
@@ -91,7 +94,9 @@ def planned_states(
     ``None`` when there is none.
     """
     by_id = {server.resource_id: server for server in inventory.servers}
-    sources = _Sources(inventory, store, _owner_environments(inventory), now)
+    sources = _Sources(
+        inventory, store, _owner_environments(inventory), observations, now
+    )
     answered: list[dict[str, object]] = []
     for server in servers:
         snapshot = observations.for_server(server.server_id)
@@ -158,16 +163,28 @@ def _state(
         return sources.store.state(spec), StateBasis.PROJECT
     if isinstance(spec, PortRequirement):
         return _port_state(spec, server, sources.inventory, snapshot)
-    # No observation reads the hosts file the DNS provider writes
-    if snapshot is None or isinstance(spec, DnsNameRequirement):
+    if isinstance(spec, DnsNameRequirement):
+        return _dns_name_state(spec, requirement.owner, sources)
+    if snapshot is None:
         return _UNOBSERVED
+    return _host_state(requirement, snapshot, sources)
+
+
+def _host_state(
+    requirement: Requirement, snapshot: ObservedServerSnapshot, sources: _Sources
+) -> _Stated:
+    """State a requirement from its own server's observation alone."""
+    spec = requirement.spec
     if isinstance(spec, VolumeRequirement):
         return _volume_state(spec, snapshot)
     if isinstance(spec, CertificateRequirement):
         return _certificate_state(
             spec, snapshot, sources.environments[requirement.owner], sources
         )
-    return _package_state(spec, snapshot)
+    if isinstance(spec, PackageRequirement):
+        return _package_state(spec, snapshot)
+    message = f"no observation states a {spec.requirement_type.value} requirement"
+    raise TypeError(message)
 
 
 def _port_state(
@@ -198,6 +215,46 @@ def _port_state(
     table = parse_managed_firewall_table(raw)
     held = set() if table is None else set(table.allowed_inbound)
     state = RequirementState.MET if wanted <= held else RequirementState.WILL_CREATE
+    return state, StateBasis.OBSERVATION
+
+
+def _dns_name_state(
+    spec: DnsNameRequirement, owner: RequirementOwner, sources: _Sources
+) -> _Stated:
+    """Compare the pin each collector's hosts file holds with the one it needs.
+
+    The DNS provider pins the name on every collector that knows the
+    backend's address, replacing a line for it to another address. Each pin
+    in place is ``met``, any missing one ``will-create``. A collector with no
+    observation, or one taken before ``inspect`` read the hosts file, leaves
+    the name ``unchecked``, as does a name no collector pins: DNS resolves it,
+    which no observation reads.
+    """
+    inventory = sources.inventory
+    stack = {
+        RequirementOwner(ResourceKind.LOGGING_STACK, item.resource_id): item
+        for item in inventory.logging_stacks
+    }[owner]
+    pins = [
+        (collector, address)
+        for collector in stack.collectors.server_ids
+        if (address := logging_gateway_address(stack, collector, inventory.servers))
+        is not None
+    ]
+    if not pins:
+        return _UNOBSERVED
+    every_pin_held = True
+    for collector, address in pins:
+        snapshot = sources.observations.for_server(collector)
+        evidence = None if snapshot is None else snapshot.spec.get("hostsFile")
+        if not isinstance(evidence, dict):
+            return _UNOBSERVED
+        held = {
+            (str(entry["address"]), str(entry["name"]))
+            for entry in evidence["managedEntries"]
+        }
+        every_pin_held = every_pin_held and (address, spec.hostname.value) in held
+    state = RequirementState.MET if every_pin_held else RequirementState.WILL_CREATE
     return state, StateBasis.OBSERVATION
 
 

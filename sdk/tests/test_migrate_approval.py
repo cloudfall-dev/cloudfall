@@ -190,13 +190,17 @@ def _saved_step(project: Path, step_id: str) -> dict[str, Any]:
     plan = json.loads(
         (project / "tmp" / "migrate" / "plan.json").read_text(encoding="utf-8")
     )
-    return next(step for step in plan["steps"] if step["id"] == step_id)
+    step: dict[str, Any] = next(s for s in plan["steps"] if s["id"] == step_id)
+    return step
 
 
 def _step(payload: dict[str, Any], step_id: str) -> dict[str, Any]:
     """Return one step of the plan, from a result or beside an error."""
     assert payload["data"] is not None, payload["error"]
-    return next(step for step in payload["data"]["steps"] if step["id"] == step_id)
+    step: dict[str, Any] = next(
+        s for s in payload["data"]["steps"] if s["id"] == step_id
+    )
+    return step
 
 
 def test_s008_14_migrate_pauses_for_an_approval_and_resumes_without_a_rebuild(
