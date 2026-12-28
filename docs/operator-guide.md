@@ -73,7 +73,21 @@ The alerts endpoint is derived from the declared gateway
 override. Drift checks run the read-only `inspect.yml` playbook, refresh
 observations under `--observed`, and audit them; drifted checks become
 proposals split by remediation: service checks propose `services.yml`,
-everything else proposes `baseline.yml`.
+everything else proposes `baseline.yml`, except the logging stack's
+alerting. No playbook the operator runs installs the receivers bridge,
+the alert rules or Alertmanager's configuration, so drift of
+`alerting.bridge`, `alerting.heartbeats`, `alerting.outsideWatch` and
+`alerting.rules[...]` gets no proposal. The drift pass's line lists it
+under `data.manual` instead, one entry per server and repair:
+
+```json
+{"server": "h1", "checks": ["alerting.bridge"], "repair": "logging-deploy", "command": "cloudfall logging deploy"}
+```
+
+`repair` is `logging-deploy` when `cloudfall logging deploy` repairs the
+checks, and `person` with a `null` command when a deploy does not: a
+watchdog silenced in Alertmanager stays silenced until a person removes
+the silence. A line with nothing to list has no `manual` key.
 
 Each pass is one JSON line on stdout, written as the pass ends:
 `data.pass` says which pass it was (`alerts`, `drift`, `autonomy`) and
