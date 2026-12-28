@@ -6,7 +6,7 @@ import io
 import itertools
 import json
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path
@@ -761,6 +761,114 @@ def test_drift_pass_does_not_duplicate_open_proposals(tmp_path: Path) -> None:
 
     assert len(first.proposed) == 1
     assert second.proposed == ()
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "alerting.bridge",
+        "alerting.heartbeats",
+        "alerting.outsideWatch",
+        "alerting.rules[api-errors]",
+    ],
+)
+def test_drift_pass_reports_alerting_drift_for_a_logging_deploy(
+    tmp_path: Path, check: str
+) -> None:
+    """No converge playbook runs the logging backend's role (#855)."""
+    store = _store(tmp_path)
+
+    report = drift_pass(lambda: _audit_report((check, AuditStatus.DRIFT)), store)
+
+    assert report.proposed == ()
+    assert store.list().records == ()
+    assert report.as_dict()["manual"] == [
+        {
+            "server": "h1",
+            "checks": [check],
+            "repair": "logging-deploy",
+            "command": "cloudfall logging deploy",
+        }
+    ]
+
+
+def test_drift_pass_reports_a_silenced_watchdog_for_a_person(
+    tmp_path: Path,
+) -> None:
+    """A deploy does not remove an Alertmanager silence (#855)."""
+    store = _store(tmp_path)
+    silenced = AuditCheck(
+        check="alerting.outsideWatch",
+        status=AuditStatus.DRIFT,
+        desired={"watchdog": "active", "urlFileExists": True},
+        observed={"watchdog": "silenced", "urlFileExists": True},
+        message="the watchdog is silenced in Alertmanager",
+    )
+    audit = _audit_report(("alerting.bridge", AuditStatus.DRIFT))
+    server = replace(audit.servers[0], checks=(*audit.servers[0].checks, silenced))
+
+    report = drift_pass(lambda: replace(audit, servers=(server,)), store)
+
+    assert report.proposed == ()
+    assert report.as_dict()["manual"] == [
+        {
+            "server": "h1",
+            "checks": ["alerting.bridge"],
+            "repair": "logging-deploy",
+            "command": "cloudfall logging deploy",
+        },
+        {
+            "server": "h1",
+            "checks": ["alerting.outsideWatch"],
+            "repair": "person",
+            "command": None,
+        },
+    ]
+
+
+def test_drift_pass_keeps_converge_proposals_beside_alerting_drift(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+
+    report = drift_pass(
+        lambda: _audit_report(
+            ("services.bind[postgresql-main]", AuditStatus.DRIFT),
+            ("alerting.rules[api-errors]", AuditStatus.DRIFT),
+            ("packages.required[curl]", AuditStatus.DRIFT),
+            ("alerting.channel", AuditStatus.DRIFT),
+        ),
+        store,
+    )
+
+    assert len(report.proposed) == 2
+    checks = {
+        proposal.operation_kind.value: proposal.drift.checks
+        for proposal in store.list().records
+        if proposal.drift is not None
+    }
+    assert checks == {
+        "converge-services": ("services.bind[postgresql-main]",),
+        "converge-baseline": ("packages.required[curl]", "alerting.channel"),
+    }
+    assert report.as_dict()["manual"] == [
+        {
+            "server": "h1",
+            "checks": ["alerting.rules[api-errors]"],
+            "repair": "logging-deploy",
+            "command": "cloudfall logging deploy",
+        }
+    ]
+
+
+def test_a_pass_with_nothing_manual_writes_no_manual_key(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+
+    report = drift_pass(
+        lambda: _audit_report(("packages.required[curl]", AuditStatus.DRIFT)), store
+    )
+
+    assert "manual" not in report.as_dict()
 
 
 def test_approve_drift_proposal_verifies_through_the_audit(
