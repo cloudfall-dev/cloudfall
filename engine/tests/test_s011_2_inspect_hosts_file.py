@@ -95,6 +95,27 @@ def test_s011_2_inspect_records_only_the_lines_the_dns_provider_wrote(
     assert any(item.spec.get("hostsFile") == evidence for item in snapshot)
 
 
+def test_s011_2_an_earlier_unmarked_line_naming_the_gateway_is_recorded(
+    tmp_path: Path,
+) -> None:
+    # The resolver takes the first line naming a host, so the pin below it
+    # does not hold, and the plan must not call the name met
+    hosts = tmp_path / "hosts"
+    hosts.write_text(
+        "# 10.0.0.8 logs.gateway.internal\n"
+        "10.0.0.9 other logs.gateway.internal\n"
+        "10.0.0.5 logs.gateway.internal # cloudfall logging gateway\n",
+        encoding="utf-8",
+    )
+
+    evidence = _inspect(tmp_path, hosts)["hostsFile"]
+
+    assert evidence == {
+        "path": str(hosts),
+        "managedEntries": [{"address": "10.0.0.9", "name": "logs.gateway.internal"}],
+    }
+
+
 def test_s011_2_inspect_records_no_lines_without_a_hosts_file(
     tmp_path: Path,
 ) -> None:

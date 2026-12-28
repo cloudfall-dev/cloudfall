@@ -1,9 +1,11 @@
 ---
 # The hosts-file lines the DNS provider writes (S-011-2): each collector pins
 # the logging gateway name there, marked by the comment
-# cloudfall_logging_collector's gateway_name.yml ends the line with. Only those
-# lines are kept,
-# so the plan can state the gateway name without contacting the server. A
+# cloudfall_logging_collector's gateway_name.yml ends the line with. Each name
+# a marked line pins is kept once, with the address the resolver takes for it:
+# that of the first uncommented line naming it, marked or not, so an earlier
+# stale line shows instead of the pin it shadows. The plan can then state the
+# gateway name without contacting the server. A
 # missing hosts file records no evidence: the provider cannot pin a name in it,
 # so the plan leaves the name unchecked rather than promising a pin.
 - name: Check whether the hosts file exists
@@ -32,13 +34,29 @@
   when: cloudfall_inspect_hosts_file_stat.stat.exists
   vars:
     cloudfall_inspect_hosts_entries: >-
-      {%- set entries = [] -%}
-      {%- for line in (cloudfall_inspect_hosts_file_content.content
+      {%- set lines = (cloudfall_inspect_hosts_file_content.content
                        | b64decode).splitlines() -%}
+      {%- set active = [] -%}
+      {%- for line in lines -%}
+      {%- set fields = line.split('#', 1)[0].split() -%}
+      {%- if fields | length > 1 -%}
+      {%- set _ = active.append(fields) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set entries = [] -%}
+      {%- set names = [] -%}
+      {%- for line in lines -%}
       {%- set found = line | regex_search(cloudfall_inspect_hosts_pattern,
                                           '\\1', '\\2') -%}
-      {%- if found -%}
-      {%- set _ = entries.append({'address': found[0], 'name': found[1]}) -%}
+      {%- if found and found[1] not in names -%}
+      {%- set _ = names.append(found[1]) -%}
+      {%- set winner = namespace(address=none) -%}
+      {%- for fields in active -%}
+      {%- if winner.address is none and found[1] in fields[1:] -%}
+      {%- set winner.address = fields[0] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set _ = entries.append({'address': winner.address, 'name': found[1]}) -%}
       {%- endif -%}
       {%- endfor -%}
       {{ entries }}

@@ -2,13 +2,42 @@
 # The gateway name resolves to the backend on every collector without DNS
 # (S-011): the backend's IPv4, or loopback on the backend itself. The
 # certificate is for that name, so mTLS holds whatever the network's DNS says.
-- name: Pin the gateway name to the backend's address
-  ansible.builtin.lineinfile:
-    path: "{{ cloudfall_logging_collector_hosts_file }}"
-    regexp: >-
-      \s{{ cloudfall_logging_collector_stack.gateway.serverName
-      | regex_escape }}(\s|$)
-    line: >-
+# The resolver takes the first line naming a host, so every other line naming
+# the gateway goes; a commented-out line names nothing and stays.
+- name: Pin the gateway name once
+  vars:
+    cloudfall_logging_collector_gateway_line: >-
       {{ cloudfall_logging_gateway_address }}
       {{ cloudfall_logging_collector_stack.gateway.serverName }}
       # cloudfall logging gateway
+  block:
+    # lineinfile rewrites the last line its regexp matches, so a line naming
+    # the gateway below a pin already in place would become a second pin
+    - name: Remove every line naming the gateway below the pin
+      ansible.builtin.replace:
+        path: "{{ cloudfall_logging_collector_hosts_file }}"
+        after: >-
+          (?m)^{{ cloudfall_logging_collector_gateway_line | regex_escape }}$
+        regexp: >-
+          ^[ \t]*[^#\s]+([ \t]+[^#\s]+)*[ \t]+{{
+          cloudfall_logging_collector_stack.gateway.serverName
+          | regex_escape }}([ \t#].*)?$\n?
+        replace: ""
+
+    - name: Pin the gateway name to the backend's address
+      ansible.builtin.lineinfile:
+        path: "{{ cloudfall_logging_collector_hosts_file }}"
+        regexp: >-
+          ^\s*[^#\s]+(\s+[^#\s]+)*\s+{{
+          cloudfall_logging_collector_stack.gateway.serverName
+          | regex_escape }}(\s|#|$)
+        line: "{{ cloudfall_logging_collector_gateway_line }}"
+
+    - name: Remove every other line naming the gateway
+      ansible.builtin.lineinfile:
+        path: "{{ cloudfall_logging_collector_hosts_file }}"
+        regexp: >-
+          ^(?!{{ cloudfall_logging_collector_gateway_line | regex_escape }}$)\s*[^#\s]+(\s+[^#\s]+)*\s+{{
+          cloudfall_logging_collector_stack.gateway.serverName
+          | regex_escape }}(\s|#|$)
+        state: absent
