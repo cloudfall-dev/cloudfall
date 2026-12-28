@@ -25,31 +25,13 @@
 # neither here, and its own converge writes its whole configuration as a new
 # server's, then joins under the id the ensemble holds it as (S-022-16)
 - name: Read which other voters of the ensemble have their configuration directory
-  ansible.builtin.stat:
-    path: >-
+  ansible.builtin.include_tasks: ensemble_configured.yml
+  vars:
+    cloudfall_clickhouse_ensemble_checked: >-
       {{
-        cloudfall_clickhouse_config_directory ~ '/config.d'
-        if item.replica else cloudfall_clickhouse_keeper_config_directory
-      }}
-  delegate_to: "{{ item.server }}"
-  loop: >-
-    {{
-      cloudfall_clickhouse_ensemble_voters
-      | rejectattr('server', 'equalto', cloudfall_server_id)
-      | rejectattr('leaving', 'defined')
-      | list
-    }}
-  loop_control:
-    label: "{{ item.server }}"
-  register: cloudfall_clickhouse_ensemble_installed
-
-- name: Name the other voters that have their configuration directory
-  ansible.builtin.set_fact:
-    cloudfall_clickhouse_ensemble_configured: >-
-      {{
-        cloudfall_clickhouse_ensemble_installed.results
-        | selectattr('stat.exists')
-        | map(attribute='item.server')
+        cloudfall_clickhouse_ensemble_voters
+        | rejectattr('server', 'equalto', cloudfall_server_id)
+        | rejectattr('leaving', 'defined')
         | list
       }}
 

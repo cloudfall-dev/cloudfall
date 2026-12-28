@@ -514,6 +514,24 @@ def test_a_malformed_report_is_refused(tmp_path: Path) -> None:
         read_outcomes(tmp_path)
 
 
+@pytest.mark.parametrize(
+    "report",
+    [b"not json", b"\xff{}", b'{"service": ' + b"1" * 5000 + b"}", b"[" * 100_000],
+    ids=["not json", "not utf-8", "long integer", "deep nesting"],
+)
+def test_a_report_that_cannot_be_parsed_is_refused(
+    tmp_path: Path, report: bytes
+) -> None:
+    (tmp_path / "x.json").write_bytes(report)
+
+    with pytest.raises(
+        ValueError, match=r"^replication report x\.json is not a mapping of strings$"
+    ) as refused:
+        read_outcomes(tmp_path)
+
+    assert refused.value.__cause__ is not None
+
+
 CLOUDFALL = Path(sys.executable).with_name("cloudfall")
 FAKE_SOPS = f"""#!{sys.executable}
 import sys

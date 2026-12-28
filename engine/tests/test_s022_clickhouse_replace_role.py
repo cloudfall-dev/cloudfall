@@ -473,18 +473,27 @@ def _unprivileged(name: str) -> list[dict[str, Any]]:
     """Return a task file whose files are written as the user who runs the test.
 
     The role writes them root-owned on each server; here every server is this
-    host. The role's template is named by its path, outside the role.
+    host. The role's template is named by its path, outside the role, and so
+    is a task file it includes; a block's tasks are rewritten as well.
     """
     tasks = cast(
         "list[dict[str, Any]]",
         yaml.safe_load((ROLE / "tasks" / name).read_text("utf-8")),
     )
+    _outside_the_role(tasks)
+    return tasks
+
+
+def _outside_the_role(tasks: list[dict[str, Any]]) -> None:
     for task in tasks:
+        _outside_the_role(task.get("block", []))
         template = task.get("ansible.builtin.template")
         if template is not None:
             del template["owner"], template["group"]
             template["src"] = str(ROLE / "templates" / template["src"])
-    return tasks
+        included = task.get("ansible.builtin.include_tasks")
+        if included is not None:
+            task["ansible.builtin.include_tasks"] = str(ROLE / "tasks" / included)
 
 
 # proves: S-022-16
@@ -822,14 +831,16 @@ def test_s022_15_the_lost_voter_leaves_once_every_declared_voter_is_held(
         yaml.safe_load((ROLE / "tasks" / "ensemble_retire.yml").read_text("utf-8")),
     )
     (block,) = (task for task in tasks if "block" in task)
-    # The tasks that write the other voters' files and reload them run as root
-    # on those servers; every other task of the file runs here as it is
+    # The tasks that read the other voters' directories, write their files and
+    # reload them run as root on those servers; every other task of the file
+    # runs here as it is
     steps = [
         tasks[0],
         *(
             task
             for task in block["block"]
             if "ansible.builtin.template" not in task
+            and "ansible.builtin.include_tasks" not in task
             and "SYSTEM RELOAD CONFIG" not in str(task)
         ),
     ]
@@ -878,6 +889,92 @@ def test_s022_15_no_voter_leaves_before_every_declared_one_is_held(
         assert retire["leaving"] == ([2] if running == before else [])
         assert retire["complete"] is (running == after)
     assert voter.asked() == 0
+
+
+# A replica's ``clickhouse-client`` that answers the reload alone, and logs it
+_RELOADING_CLIENT = """
+import sys
+from pathlib import Path
+
+argv = sys.argv[1:]
+if argv[-2:] != ["--query", "SYSTEM RELOAD CONFIG"]:
+    sys.exit(f"the stand-in knows no call {argv}")
+with Path(__LOG__).open("a", encoding="utf-8") as log:
+    log.write(" ".join(argv) + "\\n")
+"""
+
+
+# proves: S-022-15, S-022-16
+@requires_ansible
+def test_s022_15_the_lost_voter_leaves_past_a_voter_reinstalled_under_its_id(
+    tmp_path: Path,
+) -> None:
+    """h3 was reinstalled from scratch while h2 leaves: the ensemble holds it (#871).
+
+    h4's converge removes h2: the installed voters are given the configuration
+    without it and read it again; h3, with no package and no configuration
+    directory yet, gets nothing until its own converge writes it.
+    """
+    held = {1: ADDRESSES["h1"], 2: LOST, 3: ADDRESSES["h3"], 4: ADDRESSES["h4"]}
+    left = {1: ADDRESSES["h1"], 3: ADDRESSES["h3"], 4: ADDRESSES["h4"]}
+    voter = Voter(tmp_path, left)
+    replicas = tmp_path / "config.d"
+    replicas.mkdir()
+    keeper = tmp_path / "keeper_config.d"
+    reloads = tmp_path / "reloads.log"
+    client = tmp_path / "clickhouse-client"
+    client.write_text(
+        f"#!{sys.executable}\n"
+        + _RELOADING_CLIENT.replace("__LOG__", repr(str(reloads))),
+        encoding="utf-8",
+    )
+    client.chmod(0o755)
+    where = {
+        "cloudfall_clickhouse_ensemble_now": {"rc": 0, "stdout": _answer(held)},
+        "cloudfall_clickhouse_keeper_config_directory": str(keeper),
+        "cloudfall_clickhouse_client": str(client),
+        "cloudfall_clickhouse_client_config_path": str(tmp_path / "client.xml"),
+    }
+
+    done, _, plans = voter.run("h4", _unprivileged("ensemble_retire.yml"), **where)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    retire = cast("dict[str, Any]", plans["retire"])
+    assert (retire["leaving"], retire["complete"]) == ([2], True)
+    # The replicas have the configuration without h2; h3 got nothing
+    written = ET.parse(replicas / "95-cloudfall-ensemble.xml").getroot()  # noqa: S314 - the role's own file
+    assert [
+        (item.findtext("id"), item.findtext("hostname"))
+        for item in written.findall("keeper_server/raft_configuration/server")
+    ] == [(str(key), address) for key, address in sorted(left.items())]
+    assert not keeper.exists()
+    # Both installed replicas, h1 and h4, read it again
+    assert len(reloads.read_text(encoding="utf-8").splitlines()) == 2
+
+    # A replica reinstalled under its id has no server to ask either
+    (block,) = (task for task in _tasks("ensemble_retire.yml") if "block" in task)
+    reload = _task(
+        "Have each replica given the configuration without it read it again",
+        block["block"],
+    )
+    plan = _plan(("h1", "h4", "h3"), held, "h1")
+    configured = ["h1", "h3"]
+    asked = [
+        item["server"]
+        for item in cast(
+            "list[dict[str, object]]",
+            _template(reload["loop"], {"cloudfall_clickhouse_retire_plan": plan}),
+        )
+        if all(
+            _template(
+                f"{{{{ {condition} }}}}",
+                {"item": item, "cloudfall_clickhouse_ensemble_configured": configured},
+            )
+            is True
+            for condition in reload.get("when", [])
+        )
+    ]
+    assert asked == ["h1"]
 
 
 def _empty_replica(tmp_path: Path, **state: object) -> Server:
