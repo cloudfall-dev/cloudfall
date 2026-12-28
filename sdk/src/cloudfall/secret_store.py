@@ -38,7 +38,7 @@ from cloudfall.secrets import (
     SopsSecretProvider,
     parse_dotenv,
 )
-from cloudfall.ssh_private_key import OpenSshPrivateKey
+from cloudfall.ssh_private_key import OpenSshPrivateKey, PassphraseProtectedKeyError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -237,6 +237,13 @@ def stored_value(secret: SecretRequirement, value: str) -> str:
         return value
     try:
         key = OpenSshPrivateKey.from_file_text(value)
+    except PassphraseProtectedKeyError as error:
+        message = (
+            f"the value for {secret.name.value} ({secret.reference.key.value}) "
+            "is protected by a passphrase, and unattended backups need a key "
+            "without a passphrase; pass a key file made with an empty passphrase"
+        )
+        raise SecretsError(ERROR_VALUE_INVALID, message) from error
     except ValueError as error:
         # Not the armor lines themselves: the CLI redacts every line of the
         # value it read, so a message quoting them would print [REDACTED]

@@ -21,6 +21,23 @@ _REFUSAL = (
     f"not one OpenSSH private key, from {OPENSSH_BEGIN} to {OPENSSH_END} "
     "and nothing else"
 )
+_ENCRYPTED_REFUSAL = "an OpenSSH private key whose cipher is not none"
+_LENGTH_BYTES = 4
+
+
+class PassphraseProtectedKeyError(ValueError):
+    """An OpenSSH private key whose cipher is not ``none``: it needs a passphrase."""
+
+
+def _cipher_name(header: bytes) -> bytes:
+    """Return the cipher name, the first string after ``openssh-key-v1``."""
+    if len(header) < _LENGTH_BYTES:
+        raise ValueError(_REFUSAL)
+    length = int.from_bytes(header[:_LENGTH_BYTES], "big")
+    name = header[_LENGTH_BYTES : _LENGTH_BYTES + length]
+    if len(name) != length:
+        raise ValueError(_REFUSAL)
+    return name
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -46,6 +63,8 @@ class OpenSshPrivateKey:
             raise ValueError(_REFUSAL) from error
         if not decoded.startswith(_MAGIC):
             raise ValueError(_REFUSAL)
+        if _cipher_name(decoded[len(_MAGIC) :]) != b"none":
+            raise PassphraseProtectedKeyError(_ENCRYPTED_REFUSAL)
 
     def __repr__(self) -> str:
         """Name the type, never the key."""

@@ -195,7 +195,8 @@ uv run cloudfall secrets input backup-target-ssh-key --owner tenant-acme --value
 The file must hold one OpenSSH private key, from `-----BEGIN OPENSSH PRIVATE
 KEY-----` to `-----END OPENSSH PRIVATE KEY-----`; anything else (a public key,
 two keys, a PEM key in another format) exits 4 with `secrets_value_invalid`
-and stores nothing. The key is kept as `SSH_PRIVATE_KEY` in
+and stores nothing. So does a key protected by a passphrase: unattended
+backups need a key without one (`-N ""`). The key is kept as `SSH_PRIVATE_KEY` in
 `secrets/<environment>/backup-targets/<id>.env`, base64-encoded on one line.
 Add `tenant-acme.pub` to the target's `authorized_keys`.
 
