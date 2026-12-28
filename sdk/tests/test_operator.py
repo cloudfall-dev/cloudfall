@@ -750,6 +750,105 @@ def test_drift_pass_splits_service_and_baseline_proposals(
     assert baseline.drift.checks == ("packages.required[curl]",)
 
 
+def _routed(tmp_path: Path, check: str) -> tuple[str, ...]:
+    """Return the operation kinds a drift pass proposes for one drifted check."""
+    store = _store(tmp_path)
+    drift_pass(lambda: _audit_report((check, AuditStatus.DRIFT)), store)
+    return tuple(
+        proposal.operation_kind.value for proposal in store.list().records
+    )
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "services.bind[postgresql-main]",
+        "elasticsearch.version[search]",
+        "elasticsearch.unit[search]",
+        "elasticsearch.line[search]",
+        "elasticsearch.configuration[search]",
+        "elasticsearch.users[search]",
+        "kibana.version[board]",
+        "kibana.unit[board]",
+        "kibana.configuration[board]",
+        "kibana.status[board]",
+        "kibana.roles[board]",
+        "kibana.users[board]",
+        "kibana.keystore[board]",
+        "mariadb.version[shop-db]",
+        "mariadb.unit[shop-db]",
+        "mariadb.series[shop-db]",
+        "mariadb.configuration[shop-db]",
+        "mariadb.role[shop-db]",
+        "mariadb.lag[shop-db]",
+        "mariadb.accounts[shop-db]",
+        "rabbitmq.accounts[queue]",
+        "rabbitmq.cluster[queue]",
+        "clickhouse.accounts[events]",
+        "clickhouse.cluster[events]",
+    ],
+)
+def test_drift_pass_routes_a_service_role_check_to_converge_services(
+    tmp_path: Path, check: str
+) -> None:
+    """Only services.yml runs the service roles (#873)."""
+    assert _routed(tmp_path, check) == ("converge-services",)
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "baseline.id",
+        "os.distribution",
+        "os.majorVersion",
+        "os.serviceManager",
+        "storage.softwareRaid.level",
+        "storage.softwareRaid.activeDevices",
+        "storage.softwareRaid.usableBytes",
+        "storage.mounts[/srv]",
+        "packages.required[curl]",
+        "packages.forbidden[telnetd]",
+        "logging.packages[alloy]",
+        "logging.dashboards",
+        "services.required[ssh.service]",
+        "firewall.managedTable",
+        "firewall.inputPolicy",
+        "firewall.allowedInbound",
+        "certificate.web",
+        "volume.data",
+        "alerting.channel",
+        "environment.file[api]",
+        "configuration.files[/etc/motd]",
+    ],
+)
+def test_drift_pass_keeps_routing_a_baseline_check_to_converge_baseline(
+    tmp_path: Path, check: str
+) -> None:
+    assert _routed(tmp_path, check) == ("converge-baseline",)
+
+
+def test_drift_pass_reports_a_check_of_an_unknown_family_under_manual(
+    tmp_path: Path,
+) -> None:
+    """No playbook is known to repair it, so nothing is proposed (#873)."""
+    store = _store(tmp_path)
+
+    report = drift_pass(
+        lambda: _audit_report(("unheard.of[thing]", AuditStatus.DRIFT)), store
+    )
+
+    assert report.proposed == ()
+    assert store.list().records == ()
+    assert report.as_dict()["manual"] == [
+        {
+            "server": "h1",
+            "checks": ["unheard.of[thing]"],
+            "repair": "person",
+            "command": None,
+        }
+    ]
+
+
 def test_drift_pass_does_not_duplicate_open_proposals(tmp_path: Path) -> None:
     store = _store(tmp_path)
     auditor = lambda: _audit_report(  # noqa: E731

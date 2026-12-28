@@ -93,7 +93,6 @@ _ERROR_OPERATION_UNSUPPORTED = "operator_operation_unsupported"
 ERROR_GATEWAY_UNDECLARED = "operator_gateway_undeclared"
 ERROR_AGENT_PROPOSAL_UNSUPPORTED = "operator_agent_proposal_unsupported"
 """Code of the refusal to run an agent proposal through an operator executor."""
-_SERVICE_CHECK_PREFIXES = ("services.bind[",)
 _LOGGING_DEPLOY_CHECKS = frozenset(
     {"alerting.bridge", "alerting.heartbeats", "alerting.outsideWatch"}
 )
@@ -188,6 +187,38 @@ _OPERATION_PLAYBOOKS: Mapping[OperationKind, str] = {
     OperationKind.CONVERGE_SERVICES: "services.yml",
     OperationKind.CONVERGE_BASELINE: "baseline.yml",
 }
+
+_DRIFT_OPERATIONS: Mapping[str, OperationKind] = MappingProxyType(
+    {
+        # services.yml runs the service roles (#873).
+        "services.bind[": OperationKind.CONVERGE_SERVICES,
+        "elasticsearch.": OperationKind.CONVERGE_SERVICES,
+        "kibana.": OperationKind.CONVERGE_SERVICES,
+        "mariadb.": OperationKind.CONVERGE_SERVICES,
+        "rabbitmq.": OperationKind.CONVERGE_SERVICES,
+        "clickhouse.": OperationKind.CONVERGE_SERVICES,
+        # The baseline's checks, proposed as converge-baseline as before #873.
+        "baseline.id": OperationKind.CONVERGE_BASELINE,
+        "os.": OperationKind.CONVERGE_BASELINE,
+        "storage.": OperationKind.CONVERGE_BASELINE,
+        "packages.required[": OperationKind.CONVERGE_BASELINE,
+        "packages.forbidden[": OperationKind.CONVERGE_BASELINE,
+        "logging.packages[": OperationKind.CONVERGE_BASELINE,
+        "logging.dashboards": OperationKind.CONVERGE_BASELINE,
+        "services.required[": OperationKind.CONVERGE_BASELINE,
+        "firewall.": OperationKind.CONVERGE_BASELINE,
+        "certificate.": OperationKind.CONVERGE_BASELINE,
+        "volume.": OperationKind.CONVERGE_BASELINE,
+        "alerting.channel": OperationKind.CONVERGE_BASELINE,
+        "environment.file[": OperationKind.CONVERGE_BASELINE,
+        "configuration.files[": OperationKind.CONVERGE_BASELINE,
+    }
+)
+"""The operation proposed for a drifted check, by the prefix of its name.
+
+A check no prefix names is reported under ``manual`` for a person, never
+proposed: no playbook is known to repair it.
+"""
 
 _BLOCKING_STATUSES = frozenset(
     {
@@ -1166,8 +1197,10 @@ def drift_pass(
 ) -> RunReport:
     """One drift pass: refresh observations, audit, propose for drift.
 
-    Drift of the logging stack's alerting gets no proposal: no operation
-    the operator runs repairs it. The report lists it under ``manual``.
+    Each drifted check is proposed as the operation whose playbook runs the
+    role that owns it. Drift no operation the operator runs repairs, such as
+    the logging stack's alerting or a check of an unknown family, gets no
+    proposal: the report lists it under ``manual``.
     """
     timestamp = now if now is not None else _utc_now()
     report = auditor()
@@ -1176,7 +1209,7 @@ def drift_pass(
     manual: list[ManualDrift] = []
     for server_audit in report.servers:
         repairs = tuple(
-            (check.check, _manual_repair(check))
+            (check.check, _drift_repair(check))
             for check in server_audit.checks
             if check.status is AuditStatus.DRIFT
         )
@@ -1187,24 +1220,11 @@ def drift_pass(
             repaired = tuple(check for check, by in repairs if by is repair)
             if repaired:
                 manual.append(ManualDrift(server, repaired, repair))
-        drifted = tuple(check for check, by in repairs if by is None)
-        if not drifted:
-            continue
-        service_checks = tuple(
-            check
-            for check in drifted
-            if check.startswith(_SERVICE_CHECK_PREFIXES)
-        )
-        baseline_checks = tuple(
-            check
-            for check in drifted
-            if not check.startswith(_SERVICE_CHECK_PREFIXES)
-        )
-        groups = (
-            (OperationKind.CONVERGE_SERVICES, service_checks),
-            (OperationKind.CONVERGE_BASELINE, baseline_checks),
-        )
-        for operation_kind, checks in groups:
+        for operation_kind in (
+            OperationKind.CONVERGE_SERVICES,
+            OperationKind.CONVERGE_BASELINE,
+        ):
+            checks = tuple(check for check, by in repairs if by is operation_kind)
             if not checks:
                 continue
             proposal = propose_for_drift(server, checks, operation_kind, timestamp)
@@ -1214,6 +1234,21 @@ def drift_pass(
             proposed.append(proposal.resource_id.value)
             blocking = blocking | {proposal.fingerprint}
     return _run_report(store, tuple(proposed), (), tuple(manual))
+
+
+def _drift_repair(check: AuditCheck) -> ManualRepair | OperationKind:
+    """Return what repairs a drifted check: a manual repair, or an operation."""
+    manual = _manual_repair(check)
+    if manual is not None:
+        return manual
+    return next(
+        (
+            operation
+            for prefix, operation in _DRIFT_OPERATIONS.items()
+            if check.check.startswith(prefix)
+        ),
+        ManualRepair.PERSON,
+    )
 
 
 def _manual_repair(check: AuditCheck) -> ManualRepair | None:
