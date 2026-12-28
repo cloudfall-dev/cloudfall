@@ -174,8 +174,10 @@ def execute_migration(
     releases = _recover_releases(steps, options)
     # An owner password that can't be read stops the run before any step,
     # so no playbook starts (S-006-7).
+    # Its LifecycleError passes through as it is, so the run answers it as
+    # the services converge does, with the refusal's details (#913).
     passwords = (
-        _services_passwords(config)
+        services_passwords(config.context(), config.secret_provider())
         if any(
             step.step_id == "services" and step.status is StepStatus.PENDING
             for step in steps
@@ -203,23 +205,17 @@ def execute_migration(
             envelope["error"] = error.as_dict()["error"]
             return envelope
         step.status = StepStatus.COMPLETED
-        step.completed_at = datetime.now(tz=UTC).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+        step.completed_at = datetime.now(tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         _save_plan(options.plan_file, steps)
     return _envelope("ok", steps)
 
 
 def _envelope(status: str, steps: list[PlanStep]) -> dict[str, object]:
-    pending = [
-        step.step_id for step in steps if step.status is StepStatus.PENDING
-    ]
+    pending = [step.step_id for step in steps if step.status is StepStatus.PENDING]
     envelope: dict[str, object] = {
         "status": status,
         "steps": [step.as_dict() for step in steps],
-        "completed": sum(
-            1 for step in steps if step.status is StepStatus.COMPLETED
-        ),
+        "completed": sum(1 for step in steps if step.status is StepStatus.COMPLETED),
     }
     if pending:
         envelope["next"] = pending[0]
@@ -231,9 +227,7 @@ def _computed_steps(
 ) -> list[PlanStep]:
     steps = [
         PlanStep("baseline", "converge every server to the managed baseline"),
-        PlanStep(
-            "services", "converge every declared infrastructure service"
-        ),
+        PlanStep("services", "converge every declared infrastructure service"),
     ]
     if inventory.domains:
         steps.append(
@@ -324,8 +318,7 @@ def _require_known_components(
         unknown = sorted(set(mapping) - declared)
         if unknown:
             detail = (
-                f"{source_name} references undeclared components: "
-                f"{', '.join(unknown)}"
+                f"{source_name} references undeclared components: {', '.join(unknown)}"
             )
             raise MigrateError(_ERROR_COMPONENT_UNKNOWN, detail)
     _require_known_databases(inventory, options)
@@ -382,9 +375,7 @@ def _data_schemas(options: MigrateOptions, database: str) -> DataCopySchemas:
     return options.data_schemas.get(database, DataCopySchemas())
 
 
-def _load_plan(
-    options: MigrateOptions, computed: list[PlanStep]
-) -> list[PlanStep]:
+def _load_plan(options: MigrateOptions, computed: list[PlanStep]) -> list[PlanStep]:
     plan_file = options.plan_file
     if options.restart or not plan_file.is_file():
         return computed
@@ -416,9 +407,7 @@ def _load_plan(
                 ),
             )
         )
-    if [step.step_id for step in persisted] != [
-        step.step_id for step in computed
-    ]:
+    if [step.step_id for step in persisted] != [step.step_id for step in computed]:
         detail = (
             "the persisted plan no longer matches declared state; rerun "
             "with --restart to discard it"
@@ -444,9 +433,7 @@ def _save_plan(plan_file: Path, steps: list[PlanStep]) -> None:
     )
 
 
-def _recover_releases(
-    steps: list[PlanStep], options: MigrateOptions
-) -> dict[str, str]:
+def _recover_releases(steps: list[PlanStep], options: MigrateOptions) -> dict[str, str]:
     releases = dict(options.releases)
     for step in steps:
         if (
@@ -455,9 +442,7 @@ def _recover_releases(
             and step.detail is not None
             and isinstance(step.detail.get("release"), str)
         ):
-            releases[step.step_id.removeprefix("build:")] = str(
-                step.detail["release"]
-            )
+            releases[step.step_id.removeprefix("build:")] = str(step.detail["release"])
     return releases
 
 
@@ -477,9 +462,7 @@ def _build_runners(  # noqa: PLR0913 - the run's whole contract.
         "ttl-lower": lambda: _lower_ttl(inventory),
         "parallel-run": lambda: _parallel_run(inventory),
         "rollback-window": lambda: _rollback_window(steps),
-        "domains-http": lambda: _playbook(
-            config, "domains.yml", _domain_vars(config)
-        ),
+        "domains-http": lambda: _playbook(config, "domains.yml", _domain_vars(config)),
         "dns-verify": lambda: _verify_dns(inventory),
         "domains-tls": lambda: _playbook(
             config,
@@ -523,9 +506,7 @@ def _build_runners(  # noqa: PLR0913 - the run's whole contract.
         def _run() -> dict[str, object]:
             release = releases.get(component_id)
             if release is None:
-                detail = (
-                    f"no built or pinned release recorded for {component_id}"
-                )
+                detail = f"no built or pinned release recorded for {component_id}"
                 raise MigrateError(_ERROR_RELEASE_MISSING, detail)
             return _deploy_step(
                 config,
@@ -541,9 +522,7 @@ def _build_runners(  # noqa: PLR0913 - the run's whole contract.
         component_id = component.resource_id.value
         git_ref = options.builds.get(component_id)
         if git_ref is not None:
-            runners[f"build:{component_id}"] = _build_runner(
-                component_id, git_ref
-            )
+            runners[f"build:{component_id}"] = _build_runner(component_id, git_ref)
         runners[f"deploy:{component_id}"] = _deploy_runner(component_id)
     for database, source_url_file in options.data_migrations.items():
         runners[f"data:{database}"] = _data_runner(
@@ -626,8 +605,7 @@ def _data_runner(
             for service in inventory.services
             if service.postgresql is not None
             and any(
-                entry.name.value == database
-                for entry in service.postgresql.databases
+                entry.name.value == database for entry in service.postgresql.databases
             )
         )
         return migrate_data(
@@ -651,13 +629,6 @@ def _playbook(
     return {"playbook": playbook_name}
 
 
-def _services_passwords(config: AgentConfig) -> ServicesSecrets:
-    try:
-        return services_passwords(config.context(), config.secret_provider())
-    except LifecycleError as error:
-        raise MigrateError(error.code, error.detail) from error
-
-
 def _services(config: AgentConfig, secrets: ServicesSecrets) -> dict[str, object]:
     run_services_playbook(config.context(), secrets)
     detail: dict[str, object] = {"playbook": "services.yml"}
@@ -675,9 +646,7 @@ def _domain_vars(config: AgentConfig) -> dict[str, object]:
 
 
 def _lower_ttl(inventory: PlatformInventory) -> dict[str, object]:
-    detail, offenders = check_ttl(
-        inventory, SystemDnsProbe(), _MAX_CUTOVER_TTL_SECONDS
-    )
+    detail, offenders = check_ttl(inventory, SystemDnsProbe(), _MAX_CUTOVER_TTL_SECONDS)
     if offenders:
         message = (
             "lower these DNS TTLs at your provider, wait one old TTL for "
@@ -717,9 +686,7 @@ def _rollback_window(steps: list[PlanStep]) -> dict[str, object]:
     )
     now = datetime.now(tz=UTC)
     switched = switched_at if switched_at is not None else _timestamp(now)
-    window_ends = _timestamp(
-        now + timedelta(hours=_ROLLBACK_WINDOW_HOURS)
-    )
+    window_ends = _timestamp(now + timedelta(hours=_ROLLBACK_WINDOW_HOURS))
     return rollback_instructions(
         previous if previous is not None else {},
         _ROLLBACK_WINDOW_HOURS,
@@ -779,9 +746,7 @@ def _resolved_addresses(
     client: SocketDomainNetworkClient, domain: DomainInventory
 ) -> set[str]:
     try:
-        resolved = client.resolve(
-            domain.primary_name, TcpPort(_DNS_PROBE_PORT)
-        )
+        resolved = client.resolve(domain.primary_name, TcpPort(_DNS_PROBE_PORT))
     except OSError:
         return set()
     return {address.value for address in resolved}
@@ -789,9 +754,7 @@ def _resolved_addresses(
 
 def _resolve_names(hostname: str) -> set[str]:
     try:
-        records = socket.getaddrinfo(
-            hostname, _DNS_PROBE_PORT, type=socket.SOCK_STREAM
-        )
+        records = socket.getaddrinfo(hostname, _DNS_PROBE_PORT, type=socket.SOCK_STREAM)
     except OSError:
         return set()
     return {str(record[4][0]) for record in records}
@@ -815,9 +778,7 @@ def _require_observations(config: AgentConfig) -> None:
 def _verify_audit(config: AgentConfig) -> dict[str, object]:
     _require_observations(config)
     state = validate_config(config.project_directory, config.schema_directory)
-    observations = load_observations(
-        config.observed_directory, config.schema_directory
-    )
+    observations = load_observations(config.observed_directory, config.schema_directory)
     report = audit_inventory(PlatformInventory.from_state(state), observations)
     if report.status is not AuditStatus.COMPLIANT:
         detail = (
@@ -840,13 +801,9 @@ def _verify_routes(config: AgentConfig) -> dict[str, object]:
         SocketDomainNetworkClient(),
         observed_at=EvidenceTimestamp.now(),
     )
-    observations = load_observations(
-        config.observed_directory, config.schema_directory
-    )
+    observations = load_observations(config.observed_directory, config.schema_directory)
     receipts = (
-        load_deployment_receipts(
-            config.deployments_directory, config.schema_directory
-        )
+        load_deployment_receipts(config.deployments_directory, config.schema_directory)
         if config.deployments_directory.is_dir()
         else DeploymentReceiptSet.empty()
     )
@@ -865,8 +822,7 @@ def _verify_routes(config: AgentConfig) -> dict[str, object]:
         generated_at=UtcTimestamp.now(),
     )
     unhealthy = [
-        f"{domain.primary_name}: {domain.health.value} "
-        f"({domain.public_route.detail})"
+        f"{domain.primary_name}: {domain.health.value} ({domain.public_route.detail})"
         for domain in view.domains
         if domain.health is not OperationsHealth.HEALTHY
     ]

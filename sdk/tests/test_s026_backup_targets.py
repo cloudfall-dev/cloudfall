@@ -522,6 +522,42 @@ def test_s026_2_services_converge_without_the_key_stops_before_any_change(
     assert getattr(answer, "context", {})["code"] == "INPUT_REQUIRED"
 
 
+# proves: S-026-2
+def test_s026_2_migrate_without_the_key_reports_what_services_converge_does(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cloudfall.cli import main  # noqa: PLC0415 - the CLI under test
+
+    project = _project(tmp_path, off_host=_off_host())
+    with pytest.raises(LifecycleError) as converge:
+        _converge(project)
+    refusal = _lifecycle_failed(converge.value)
+
+    exit_code = main(
+        ["migrate", "--project", str(project), "--build", "crm-backend=main", "--yes"]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert exit_code == 4, payload
+    error = payload["error"]
+    assert error["code"] == getattr(refusal, "code", None) == "PRECONDITION"
+    # The envelope capitalises the message's first letter
+    assert error["message"].casefold() == converge.value.detail.casefold()
+    assert error["context"] == getattr(refusal, "context", None)
+    assert error["context"]["code"] == "INPUT_REQUIRED"
+    assert error["context"]["missing"] == [TARGET]
+    assert error["context"]["inputs"] == [
+        {
+            "name": TARGET,
+            "command": (
+                "cloudfall secrets input backup-target-ssh-key "
+                f"--owner BackupTarget/{TARGET}"
+            ),
+        }
+    ]
+    assert not (project / "tmp" / "plan.json").exists()
+
+
 def test_s026_2_an_unreadable_key_file_stops_the_converge_as_a_services_secret(
     tmp_path: Path,
 ) -> None:
