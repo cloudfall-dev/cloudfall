@@ -52,9 +52,7 @@ def _plain_cluster(server: str) -> dict[str, object]:
     """Return what the inventory renders for ``server`` on plain: no TLS files."""
     rendered = cast("dict[str, dict[str, object]]", _rendered_cluster(server))
     entry = rendered["rabbitmq-main"]
-    return {
-        "rabbitmq-main": {"address": entry["address"], "nodes": entry["nodes"]}
-    }
+    return {"rabbitmq-main": {"address": entry["address"], "nodes": entry["nodes"]}}
 
 
 def _plain(server: str = "h1", **rabbitmq: object) -> dict[str, object]:
@@ -167,8 +165,9 @@ def test_s023_30_plain_with_client_access_serves_clients_with_a_certificate() ->
 
         needs = _template("{{ cloudfall_rabbitmq_needs_certificate }}", variables)
         assert needs is True
-        assert _template("{{ cloudfall_rabbitmq_certificate }}", variables) == (
-            _client_access(server)["rabbitmq-main"]
+        assert (
+            _template("{{ cloudfall_rabbitmq_certificate }}", variables)
+            == (_client_access(server)["rabbitmq-main"])
         )
         settings = _settings(variables)
         assert settings["listeners.ssl.default"] == f"{ADDRESSES[server]}:5671"
@@ -181,6 +180,68 @@ def test_s023_30_plain_with_client_access_serves_clients_with_a_certificate() ->
             f"{ADDRESSES[server]}:25672",
             f"{ADDRESSES[server]}:5671",
         ]
+
+
+READ_ERLANG = "Read where Erlang keeps its TLS distribution"
+
+
+# proves: S-023-9
+def test_tls_keeps_the_managed_file_byte_for_byte() -> None:
+    for variables in (
+        _three("h2"),
+        _three(
+            "h2",
+            cloudfall_rabbitmq_service=_service(
+                JOBS, nodes=THREE, interNodeTraffic="tls"
+            ),
+        ),
+    ):
+        assert _render("90-cloudfall-listeners.conf.j2", variables).splitlines() == [
+            "# Managed by Cloudfall: replaced on every converge (S-023)",
+            "# Clients on loopback only, in plain text",
+            "listeners.tcp.default = 127.0.0.1:5672",
+            "listeners.ssl = none",
+            (
+                "# A node of three: the inter-node port on the node's IPv4,"
+                " over TLS, open to"
+            ),
+            "# the other nodes only",
+            "distribution.listener.interface = 203.0.113.12",
+            "distribution.listener.port_range.min = 25672",
+            "distribution.listener.port_range.max = 25672",
+        ]
+        read = _task(READ_ERLANG, _tasks("cluster.yml"))
+        assert _template(f"{{{{ {read['when']} }}}}", variables) is True
+
+
+# proves: S-023-29
+def test_plain_says_and_does_nothing_tls_between_nodes() -> None:
+    for server in THREE:
+        variables = _plain(server)
+
+        comments = [
+            line
+            for line in _render(
+                "90-cloudfall-listeners.conf.j2", variables
+            ).splitlines()
+            if line.startswith("#")
+        ]
+        assert not [line for line in comments if "TLS" in line]
+        assert "stock" in " ".join(comments)
+        # The TLS-distribution read is skipped, and nothing reads its result
+        read = _task(READ_ERLANG, _tasks("cluster.yml"))
+        assert read["when"] == "cloudfall_rabbitmq_inter_node_tls | bool"
+        assert _template(f"{{{{ {read['when']} }}}}", variables) is False
+        skipped = {**variables, "cloudfall_rabbitmq_erl_ssl": {"skipped": True}}
+        assert TLS_ARGS not in _env_block(skipped)
+    # The task that imports cluster.yml names what runs in both modes
+    imports = [
+        task
+        for task in _tasks("main.yml")
+        if task.get("ansible.builtin.import_tasks") == "cluster.yml"
+    ]
+    assert len(imports) == 1
+    assert "TLS" not in imports[0]["name"]
 
 
 VALIDATE = "Validate RabbitMQ service target and declaration"

@@ -131,7 +131,7 @@ def test_s023_3_one_node_renders_as_it_did() -> None:
     assert _template("{{ cloudfall_rabbitmq_allowed_listeners }}", _variables()) == []
     names = [task["name"] for task in _tasks("main.yml")]
     for name in (
-        "Prepare the node to meet the others over TLS",
+        "Prepare the node to meet the others on its IPv4",
         "Refuse a converge while the cluster has no majority",
         "Wait until the node runs in the home's cluster",
         "Wait until the service is healthy",
@@ -264,7 +264,7 @@ def test_s023_9_the_key_is_the_nodes_alone_and_the_certificate_required() -> Non
     # inter-node options name it
     names = [task["name"] for task in _tasks("main.yml")]
     assert names.index("Prepare the node certificate for TLS") < (
-        names.index("Prepare the node to meet the others over TLS")
+        names.index("Prepare the node to meet the others on its IPv4")
     )
     assert _template("{{ cloudfall_rabbitmq_needs_certificate }}", _three()) is True
     assert (
@@ -493,7 +493,8 @@ def test_a_dry_run_reads_erlang_so_it_previews_no_restart() -> None:
     read = _task("Read where Erlang keeps its TLS distribution", _tasks("cluster.yml"))
 
     assert read["check_mode"] is False
-    assert "when" not in read
+    # Under plain nothing names it, and the read is skipped (#899)
+    assert read["when"] == "cloudfall_rabbitmq_inter_node_tls | bool"
     failed = {"ansible.builtin.assert": {"that": [str(read["failed_when"])]}}
     missing = {"rc": 2, "stdout": ""}
     # Only a dry run of a new node, before Erlang is installed, goes on
