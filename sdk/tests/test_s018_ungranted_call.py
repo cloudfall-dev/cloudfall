@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 from ansible_repository import MARKER, PURGE, ansible_repository
+from changelog_entry import breaking_entry
 from cloudfall.agent_gate import (
     GATED_TOOLS,
     NO_DECLARED_SERVER,
@@ -722,10 +723,8 @@ def test_s018_20_the_instructions_name_the_refusal_and_the_approval() -> None:
 
 
 def test_s018_20_the_changelog_names_the_breaking_change() -> None:
-    fragment = ROOT / "changelog.d" / "476-ungranted-mcp-calls-propose.md"
-    text = fragment.read_text(encoding="utf-8")
+    text = breaking_entry(ROOT, "476-ungranted-mcp-calls-propose.md", "(#476)")
 
-    assert text.startswith("### Breaking\n")
     for tool in GATED_TOOLS:
         assert f"`{tool}`" in text, tool
     for named in ("operator_approval_required", "cloudfall operator approve"):

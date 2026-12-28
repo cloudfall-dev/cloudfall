@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from changelog_entry import breaking_entry
 from cloudfall.app import app
 from cloudfall.cli import main
 from cloudfall.decision import ApprovalChannel
@@ -541,12 +542,9 @@ def test_s008_10_deploy_declares_record_invalid(
 
 
 def test_s008_16_the_changelog_and_ci_guide_say_deploy_enforces_manual() -> None:
-    fragment = (ROOT / "changelog.d" / "106-enforce-manual-approval.md").read_text(
-        encoding="utf-8"
-    )
+    breaking = breaking_entry(ROOT, "106-enforce-manual-approval.md", "(#163)")
     guide = (ROOT / "docs" / "ci-deploy-guide.md").read_text(encoding="utf-8")
 
-    breaking = fragment.split("### Breaking", 1)[1]
     for named in (
         "`deploy --yes`",
         "`migrate --yes`",
