@@ -75,16 +75,17 @@ def test_component_install_root_must_stay_below_application_root(
 
 
 @pytest.mark.parametrize(
-    "install_root",
+    ("install_root", "code"),
     [
-        r'"/srv/apps/crm/back\nend"',
-        r'"/srv/apps/crm/back\rend"',
-        r'"/srv/apps/crm/back\"end"',
+        # A line break is a control character no absolute path holds (#917)
+        (r'"/srv/apps/crm/back\nend"', "absolute_path_control_character"),
+        (r'"/srv/apps/crm/back\rend"', "absolute_path_control_character"),
+        (r'"/srv/apps/crm/back\"end"', "component_install_root_unit_unsafe"),
     ],
     ids=["newline", "carriage-return", "double-quote"],
 )
 def test_component_install_root_holding_what_a_unit_file_cannot_carry_is_refused(
-    tmp_path: Path, install_root: str
+    tmp_path: Path, install_root: str, code: str
 ) -> None:
     """The unit file names the install root; a line break or ``"`` breaks it (#829)."""
     project_directory = tmp_path / "config"
@@ -98,7 +99,7 @@ def test_component_install_root_holding_what_a_unit_file_cannot_carry_is_refused
     with pytest.raises(ConfigValidationError) as error:
         validate_config(project_directory, SCHEMAS)
 
-    assert error.value.issue.code == "component_install_root_unit_unsafe"
+    assert error.value.issue.code == code
     assert error.value.issue.field_path == ("spec", "deployment", "installRoot")
 
 

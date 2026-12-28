@@ -78,6 +78,7 @@ from cloudfall.domain import (
     SshPublicKeyLifecycle,
     TcpPort,
     TelegramChatId,
+    has_control_character,
 )
 from cloudfall.elasticsearch import (
     RESERVED_USER_NAMES,
@@ -318,6 +319,46 @@ _StrictValidator = cast(
         ),
     ),
 )
+
+
+ERROR_ABSOLUTE_PATH_CONTROL_CHARACTER = "absolute_path_control_character"
+# How every absolute-path pattern in the schemas starts: no Cc character
+# anywhere, which `$` alone can't say for a trailing newline (#917)
+_ABSOLUTE_PATH_PATTERN_PREFIX = r"^(?![\s\S]*[\u0000-\u001f\u007f-\u009f])/"
+
+
+def _schema_issue(error: ValidationError, source: SourceLocation) -> ValidationIssue:
+    """Name a schema refusal, an absolute path's control character on its own.
+
+    A path pattern refuses a control character the reader can't see, so the
+    issue shows it by the value's repr, as AbsolutePath does (#917).
+    """
+    field_path = tuple(error.absolute_path)
+    instance = cast("object", error.instance)
+    pattern = cast("object", error.validator_value)
+    if (
+        error.validator == "pattern"
+        and isinstance(pattern, str)
+        and pattern.startswith(_ABSOLUTE_PATH_PATTERN_PREFIX)
+        and isinstance(instance, str)
+        and has_control_character(instance)
+    ):
+        field = ".".join(str(part) for part in field_path)
+        return ValidationIssue(
+            code=ERROR_ABSOLUTE_PATH_CONTROL_CHARACTER,
+            message=(
+                f"{field}: {instance!r} contains a control character, "
+                "which an absolute path never holds"
+            ),
+            source=source,
+            field_path=field_path,
+        )
+    return ValidationIssue(
+        code="schema_validation_failed",
+        message=error.message,
+        source=source,
+        field_path=field_path,
+    )
 
 
 class SchemaCatalog:
@@ -637,13 +678,7 @@ class StateValidator:
         try:
             self._schemas.validate(kind, content)
         except ValidationError as error:
-            issue = ValidationIssue(
-                code="schema_validation_failed",
-                message=error.message,
-                source=source,
-                field_path=tuple(error.absolute_path),
-            )
-            raise ConfigValidationError(issue) from error
+            raise ConfigValidationError(_schema_issue(error, source)) from error
         resource_id = self._resource_id(content, source)
         return ResourceDocument(
             key=ResourceKey(kind=kind, resource_id=resource_id),
