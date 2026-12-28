@@ -1126,7 +1126,7 @@ def _accepted_inbound_endpoint(
             and isinstance(port, int)
             and not isinstance(port, bool)
         ):
-            endpoint = (cast("str", payload.get("protocol")), port, _ONE_PORT)
+            endpoint = (cast("str", payload.get("protocol")), *_observed_port(match))
         elif (
             payload.get("field") == "dport"
             and payload.get("protocol") in ("tcp", "udp")
@@ -1146,6 +1146,19 @@ def _accepted_inbound_endpoint(
         return None
     protocol, port, ports = endpoint
     return (protocol, port, source, ports)
+
+
+def _observed_port(match: Mapping[str, object]) -> tuple[int, str]:
+    """Return a single-port dport match as its port, with no port set.
+
+    Only an equality (``"op": "=="``, as ``nft -j`` prints ``tcp dport 22``)
+    reads as the port; any other operator (``!=``, ``<``, ...) is kept as
+    its raw JSON with port 0, so it can never match a declared rule and
+    shows up as drift.
+    """
+    if match.get("op") != "==":
+        return 0, json.dumps(dict(match), sort_keys=True)
+    return cast("int", match.get("right")), _ONE_PORT
 
 
 def _observed_port_set(match: Mapping[str, object]) -> tuple[int, str]:
