@@ -262,7 +262,8 @@
   ansible.builtin.import_tasks: tls.yml
   when: cloudfall_rabbitmq_needs_certificate | bool
 
-- name: Prepare the node to meet the others over TLS
+# Over TLS on tls, in the stock distribution on plain (S-023-29)
+- name: Prepare the node to meet the others on its IPv4
   ansible.builtin.import_tasks: cluster.yml
   when: cloudfall_rabbitmq_clustered | bool
 
