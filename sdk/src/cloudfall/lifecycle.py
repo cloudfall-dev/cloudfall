@@ -1930,9 +1930,17 @@ def _backup_operation(
             f"the {action} receipt backup.yml wrote",
         ),
     )
-    SchemaCatalog(context.schema_directory).validate_named(
-        "backup-receipt.schema.json", receipt
-    )
+    try:
+        SchemaCatalog(context.schema_directory).validate_named(
+            "backup-receipt.schema.json", receipt
+        )
+    except ValidationError as error:
+        # The schema's message quotes the receipt, so the detail names the file only
+        detail = (
+            f"the {action} receipt backup.yml wrote is not a backup receipt: "
+            f"{receipt_path}"
+        )
+        raise LifecycleError(ERROR_EXECUTION_FAILED, detail) from error
     return {"status": "ok", "receipt": receipt, "path": str(receipt_path)}
 
 
