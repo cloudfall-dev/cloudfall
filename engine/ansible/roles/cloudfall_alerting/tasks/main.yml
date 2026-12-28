@@ -49,6 +49,26 @@
     group: "{{ cloudfall_alerting_group }}"
     mode: "0755"
 
+# S-026: a unit with OnFailure=cloudfall-unit-failed@%n.service (the backup and
+# restore-drill units, on a server whose baseline names this channel) sends one
+# alert naming itself when it fails. systemd loads a template unit when a
+# failure first starts an instance of it, so no reload is needed here.
+- name: Install the failed-unit reporter
+  ansible.builtin.template:
+    src: cloudfall-unit-failed.j2
+    dest: "{{ cloudfall_alerting_unit_failed }}"
+    owner: "{{ cloudfall_alerting_owner }}"
+    group: "{{ cloudfall_alerting_group }}"
+    mode: "0755"
+
+- name: Install the failed-unit alert unit
+  ansible.builtin.template:
+    src: cloudfall-unit-failed@.service.j2
+    dest: "{{ cloudfall_alerting_unit_directory }}/cloudfall-unit-failed@.service"
+    owner: "{{ cloudfall_alerting_owner }}"
+    group: "{{ cloudfall_alerting_group }}"
+    mode: "0644"
+
 - name: Check which event sources are installed
   ansible.builtin.stat:
     path: "{{ item }}"

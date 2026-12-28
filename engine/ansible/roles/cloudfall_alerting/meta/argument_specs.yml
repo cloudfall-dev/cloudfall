@@ -1,7 +1,10 @@
 ---
 argument_specs:
   main:
-    short_description: Install the alert sender and point mdadm and smartd at it (S-015)
+    short_description: >-
+      Install the alert sender, point mdadm and smartd at it (S-015), and
+      install the failed-unit alert the backup and restore-drill units'
+      OnFailure= starts (S-026)
     options:
       cloudfall_alerting_channel:
         type: dict

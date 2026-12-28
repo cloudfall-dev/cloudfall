@@ -62,6 +62,8 @@ def _play(
     paths = {
         "cloudfall_alerting_root": str(root / "alerting"),
         "cloudfall_alerting_sender": str(root / "cloudfall-alert"),
+        "cloudfall_alerting_unit_failed": str(root / "cloudfall-unit-failed"),
+        "cloudfall_alerting_unit_directory": str(root / "etc"),
         "cloudfall_alerting_mdadm_conf": str(mdadm),
         "cloudfall_alerting_smartd_conf": str(smartd),
         "cloudfall_alerting_owner": pwd.getpwuid(os.getuid()).pw_name,

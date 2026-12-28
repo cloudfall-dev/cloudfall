@@ -1,6 +1,9 @@
 ---
 cloudfall_alerting_root: /etc/cloudfall/alerting
 cloudfall_alerting_sender: /usr/local/sbin/cloudfall-alert
+# S-026: what a unit's OnFailure=cloudfall-unit-failed@%n.service runs
+cloudfall_alerting_unit_failed: /usr/local/sbin/cloudfall-unit-failed
+cloudfall_alerting_unit_directory: /etc/systemd/system
 cloudfall_alerting_mdadm_conf: /etc/mdadm/mdadm.conf
 cloudfall_alerting_smartd_conf: /etc/smartd.conf
 cloudfall_alerting_mdadm_unit: mdmonitor.service

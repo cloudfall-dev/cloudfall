@@ -1,0 +1,28 @@
+#!/bin/bash
+# Managed by Cloudfall (S-026): alert channel {{ cloudfall_alerting_channel.id }} that a unit failed.
+#
+#   cloudfall-unit-failed UNIT    run by cloudfall-unit-failed@UNIT.service
+#
+# One message through cloudfall-alert: the host's FQDN (the sender's prefix),
+# the unit, and the last lines of its journal.
+set -euo pipefail
+# Count characters, not bytes, so the cut below never splits a UTF-8 character
+# that Telegram would then refuse, even on a host whose locale is C
+export LC_ALL=C.UTF-8
+
+if [[ $# -ne 1 ]]; then
+  echo "usage: cloudfall-unit-failed UNIT" >&2
+  exit 2
+fi
+unit=$1
+
+# A journal that can't be read still alerts, with journalctl's own error
+if ! journal=$(journalctl --unit "$unit" --lines 20 --no-pager --output cat 2>&1); then
+  journal="journalctl failed: ${journal}"
+fi
+# Telegram takes 4096 characters: past 3500, keep the newest
+if [[ -n "${journal:3500}" ]]; then
+  journal=${journal: -3500}
+fi
+
+exec {{ cloudfall_alerting_sender | quote }} "unit ${unit} failed"$'\n'"${journal}"
