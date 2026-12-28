@@ -19,6 +19,40 @@
 # file as it is: nothing changes. A lost voter the declaration no longer
 # names stays in the configuration, on no host of its own, until this one is
 # held (S-022-15).
+#
+# A voter the ensemble holds that was reinstalled from scratch under its id
+# has no configuration directory yet, and no server to read one: it gets
+# neither here, and its own converge writes its whole configuration as a new
+# server's, then joins under the id the ensemble holds it as (S-022-16)
+- name: Read which other voters of the ensemble have their configuration directory
+  ansible.builtin.stat:
+    path: >-
+      {{
+        cloudfall_clickhouse_config_directory ~ '/config.d'
+        if item.replica else cloudfall_clickhouse_keeper_config_directory
+      }}
+  delegate_to: "{{ item.server }}"
+  loop: >-
+    {{
+      cloudfall_clickhouse_ensemble_voters
+      | rejectattr('server', 'equalto', cloudfall_server_id)
+      | rejectattr('leaving', 'defined')
+      | list
+    }}
+  loop_control:
+    label: "{{ item.server }}"
+  register: cloudfall_clickhouse_ensemble_installed
+
+- name: Name the other voters that have their configuration directory
+  ansible.builtin.set_fact:
+    cloudfall_clickhouse_ensemble_configured: >-
+      {{
+        cloudfall_clickhouse_ensemble_installed.results
+        | selectattr('stat.exists')
+        | map(attribute='item.server')
+        | list
+      }}
+
 - name: Give every voter of the ensemble the configuration that names this server
   ansible.builtin.template:
     src: "{{ cloudfall_clickhouse_ensemble_file }}.j2"
@@ -42,11 +76,13 @@
     }}
   loop_control:
     label: "{{ item.server }}"
+  when: item.server in cloudfall_clickhouse_ensemble_configured
 
 # A replica's Keeper runs inside its server, which reads the file again at
 # once on this; the third voter's Keeper reads its own when it changes. Asked
 # on every converge until the ensemble holds this server: Keeper gives up on
-# a voter that did not answer, and tries again only when it reads the file
+# a voter that did not answer, and tries again only when it reads the file.
+# A reinstalled replica given no file has no server to ask
 - name: Have each replica read the configuration that names this server
   ansible.builtin.command:
     argv:
@@ -68,4 +104,5 @@
   changed_when: true
   when:
     - not ansible_check_mode
+    - item.server in cloudfall_clickhouse_ensemble_configured
     - not cloudfall_clickhouse_ensemble_plan.held | bool
