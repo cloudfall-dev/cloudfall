@@ -186,8 +186,10 @@ With it:
   `environment`, `severity: none` and `cloudfall_rule: watchdog`
 - Alertmanager's configuration (`templates/alertmanager.yaml.j2`) gains a first child route,
   before every route S-030 adds, matching `alertname="cloudfall_watchdog"` and
-  `cloudfall_rule="watchdog"`, with `group_wait: 0s` and `group_interval` and
-  `repeat_interval` of `everySeconds`, and without `continue`. Its receiver is
+  `cloudfall_rule="watchdog"`, with `group_wait: 0s`, `group_interval` of `everySeconds`
+  and `repeat_interval` of half of it, and without `continue`. Alertmanager sends again
+  only when `repeat_interval` has passed since the last call was answered, so with the two
+  equal it leaves out every second call (seen in the proving run). Its receiver is
   `cloudfall-outside-watch`, one `webhook_configs` entry with
   `url_file: /etc/cloudfall/logging/outside-watch-url` and `send_resolved: false`. So the
   watchdog alert reaches the URL every `everySeconds` and never the stack's own receivers,
@@ -304,7 +306,7 @@ What `logging deploy` puts on the backend:
   `/api/v1/heartbeats/<id>` for `POST` only, behind client-certificate verification
 - S-032-6: With `outsideWatch`, the rendered rule file has `cloudfall_watchdog` with
   `vector(1)`; the Alertmanager configuration's first child route matches it, has
-  `group_interval` and `repeat_interval` of 300 seconds and no `continue`, and goes to
+  a `group_interval` of 300 seconds, a `repeat_interval` of 150 and no `continue`, and goes to
   `cloudfall-outside-watch`, whose webhook has `url_file` set to
   `/etc/cloudfall/logging/outside-watch-url` and `send_resolved: false`; `logging deploy`
   stages `outside-watch-url` once, outside `secret_files`, as a file `0640` with the group
@@ -399,3 +401,20 @@ Audit and the proving run:
 - cloudfall-dev/cloudfall#747: S-032-13, S-032-14
 
 ## Verification
+
+In part. S-032-1 to S-032-12 landed with their own pull requests (#742 to #746); their
+tests carry the criterion's id. The proving run is
+[2026-12-27, one disposable Debian 13 host](../proving-runs/2026-12-27-debian-container-s032.md):
+
+- S-032-13: met on that host. The stand-in was called every 60 seconds with
+  `everySeconds: 60`, no other receiver got the watchdog, and no call came after
+  `systemctl stop prometheus-alertmanager`. `test_s032_13_*` in
+  `engine/tests/test_s032_proving_run.py` works this out again from the times the record
+  quotes. Before this run's fix to S-032-6 the calls came every 120 seconds. Holds
+- S-032-14, the operator: the alert and its recovery reached the stack's receiver, 238.9
+  seconds after the last check-in in the one trial on a sound clock, where 240 are allowed.
+  The allowed time leaves out the receiver's `group_wait` of 30 seconds, so a check-in at
+  another moment would be told up to 30 seconds past it (#846). Not proven as written
+- S-032-14, the hosted check: met. With Alertmanager stopped, a Healthchecks.io check with a
+  period and a grace of one minute went down two minutes after the last call, and its owner's
+  inbox had the mail in that minute
