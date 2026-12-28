@@ -611,9 +611,9 @@ def test_s011_10_a_hand_provided_certificate_is_kept(tmp_path: Path) -> None:
     }
 
 
-@pytest.mark.parametrize("report", ["[]", '"x"', "null", "not json"])
+@pytest.mark.parametrize("report", [b"[]", b'"x"', b"null", b"not json", b"\xff{}"])
 def test_a_signing_request_report_that_is_not_an_object_is_refused(
-    tmp_path: Path, report: str
+    tmp_path: Path, report: bytes
 ) -> None:
     project, _ = _project(tmp_path)
     inventory = PlatformInventory.from_state(validate_config(project, SCHEMAS))
@@ -625,7 +625,7 @@ def test_a_signing_request_report_that_is_not_an_object_is_refused(
                 name = f"{item.spec.name.value}.json"
                 source = directory / server.server_id.value / name
                 source.parent.mkdir(parents=True, exist_ok=True)
-                source.write_text(report, encoding="utf-8")
+                source.write_bytes(report)
 
     with pytest.raises(LoggingDeployError) as refused:
         read_requests(directory, servers)

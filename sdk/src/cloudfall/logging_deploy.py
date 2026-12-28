@@ -630,7 +630,7 @@ def read_requests(
         message = f"{source} is not a signing request report"
         try:
             content = json.loads(source.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as error:
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise LoggingDeployError(ERROR_REQUEST_MISSING, message) from error
         if not isinstance(content, dict):
             raise LoggingDeployError(ERROR_REQUEST_MISSING, message)
