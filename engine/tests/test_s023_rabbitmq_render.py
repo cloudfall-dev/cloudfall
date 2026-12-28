@@ -77,6 +77,7 @@ def test_s023_1_render_carries_three_nodes_the_vhost_and_no_password(
         "version": "4.4.1",
         "memoryHighWatermarkMb": 2048,
         "profile": "cluster",
+        "interNodeTraffic": "tls",
         "nodes": list(CLUSTER),
         "vhosts": [{"name": "jobs", "owner": "jobs", "passwordRef": JOBS_PASSWORD_REF}],
         "clientAccess": {"allowedSources": ["10.0.0.0/24"]},

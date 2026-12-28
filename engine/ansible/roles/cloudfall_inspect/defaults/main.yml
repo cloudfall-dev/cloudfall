@@ -184,3 +184,17 @@ cloudfall_inspect_kibana_elasticsearch_url: >-
   {%- endif -%}
 # The bundled Grafana dashboards on a logging backend (S-016); the backend role writes here
 cloudfall_inspect_grafana_dashboards: /etc/grafana/dashboards/cloudfall
+# The RabbitMQ clusters of three this server is a node of (S-023, Audit and
+# metrics), from the services the inventory lands on it: each node's running
+# inter-node mode is read on the node itself
+cloudfall_inspect_rabbitmq_cluster_nodes: >-
+  {{
+    cloudfall_services | default([])
+    | selectattr('serviceKind', 'equalto', 'rabbitmq')
+    | selectattr('rabbitmq.nodes.1', 'defined')
+    | selectattr('rabbitmq.nodes', 'contains', cloudfall_inspect_server_id)
+    | list
+  }}
+# Where the running node's process is found, and the arguments it started with
+cloudfall_inspect_rabbitmq_systemctl: /usr/bin/systemctl
+cloudfall_inspect_rabbitmq_proc_directory: /proc

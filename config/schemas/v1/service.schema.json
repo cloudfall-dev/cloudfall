@@ -413,6 +413,13 @@
             "cluster"
           ]
         },
+        "interNodeTraffic": {
+          "type": "string",
+          "enum": [
+            "tls",
+            "plain"
+          ]
+        },
         "nodes": {
           "type": "array",
           "items": {

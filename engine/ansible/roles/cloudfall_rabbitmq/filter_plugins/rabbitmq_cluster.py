@@ -12,6 +12,7 @@ Ansible loads this file itself; it imports nothing from the SDK.
 from __future__ import annotations
 
 import json
+from itertools import pairwise
 from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
@@ -69,6 +70,18 @@ def hosts_lines(nodes: list[dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
+def distribution_mode(cmdline: str) -> str:
+    """Return the inter-node mode a running node's arguments start it in.
+
+    ``cmdline`` is ``/proc/<pid>/cmdline``: the arguments, each ended by a
+    NUL. ``tls`` when they hold ``-proto_dist inet_tls``, ``plain`` otherwise
+    (S-023, Traffic between nodes).
+    """
+    if ("-proto_dist", "inet_tls") in set(pairwise(cmdline.split("\0"))):
+        return "tls"
+    return "plain"
+
+
 class FilterModule:
     """The role's cluster filters."""
 
@@ -77,4 +90,5 @@ class FilterModule:
         return {
             "cloudfall_rabbitmq_membership": membership,
             "cloudfall_rabbitmq_hosts_lines": hosts_lines,
+            "cloudfall_rabbitmq_distribution_mode": distribution_mode,
         }

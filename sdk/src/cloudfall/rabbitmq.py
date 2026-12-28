@@ -30,6 +30,8 @@ WARNING_VERSION_ENDING = "RABBITMQ_VERSION_ENDING"
 """Warning code of a service whose series ends within the window, or has ended."""
 WARNING_SINGLE_NODE = "RABBITMQ_SINGLE_NODE"
 """Warning code of a production service of one node on ``profile: cluster``."""
+WARNING_INTER_NODE_UNENCRYPTED = "RABBITMQ_INTER_NODE_UNENCRYPTED"
+"""Warning code of a service whose nodes speak ``interNodeTraffic: plain``."""
 
 NODE_COUNTS = frozenset({1, 3})
 """The sizes a cluster may have: two nodes stop on the loss of either."""
@@ -69,6 +71,26 @@ class RabbitmqProfile(StrEnum):
         if value is None:
             return cls.SIMPLE
         return cls(_string(value, "RabbitMQ profile"))
+
+
+class RabbitmqInterNodeTraffic(StrEnum):
+    """How the nodes of a cluster speak to each other (S-023, Traffic between nodes).
+
+    ``tls`` runs Erlang's distribution over TLS, each side verified against
+    the project CA; ``plain`` is RabbitMQ's stock distribution, guarded by the
+    port rules and the Erlang cookie only. Only ``profile: cluster`` declares
+    it; absent means ``tls``.
+    """
+
+    TLS = "tls"
+    PLAIN = "plain"
+
+    @classmethod
+    def from_boundary(cls, value: object) -> RabbitmqInterNodeTraffic:
+        """Coerce a boundary value into a mode; ``None`` is ``tls``."""
+        if value is None:
+            return cls.TLS
+        return cls(_string(value, "RabbitMQ interNodeTraffic"))
 
 
 @dataclass(frozen=True, slots=True)

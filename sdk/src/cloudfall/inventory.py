@@ -135,6 +135,7 @@ from cloudfall.mariadb import (
     MariadbVersion,
 )
 from cloudfall.rabbitmq import (
+    RabbitmqInterNodeTraffic,
     RabbitmqProfile,
     RabbitmqUserName,
     RabbitmqVersion,
@@ -1546,6 +1547,9 @@ class RabbitmqService:
 
     ``nodes`` and ``profile`` hold their resolved values: absent in the
     declaration, they are the service's server and ``simple``.
+    ``inter_node_traffic`` is ``tls`` when the declaration has none, and is
+    rendered for ``profile: cluster`` only: ``simple`` has no link between
+    nodes.
     """
 
     version: RabbitmqVersion
@@ -1554,6 +1558,15 @@ class RabbitmqService:
     nodes: tuple[ResourceId, ...]
     vhosts: tuple[RabbitmqVhost, ...]
     client_access: tuple[IpNetworkCidr, ...] | None = None
+    inter_node_traffic: RabbitmqInterNodeTraffic = RabbitmqInterNodeTraffic.TLS
+
+    @property
+    def inter_node_tls(self) -> bool:
+        """Return whether the nodes meet over TLS: three of them, on ``tls``."""
+        return (
+            len(self.nodes) > 1
+            and self.inter_node_traffic is RabbitmqInterNodeTraffic.TLS
+        )
 
     def as_dict(self) -> dict[str, object]:
         """Serialize the cluster contract without secret material."""
@@ -1561,6 +1574,10 @@ class RabbitmqService:
             "version": self.version.value,
             "memoryHighWatermarkMb": self.memory_high_watermark_mb.value,
             "profile": self.profile.value,
+        }
+        if self.profile is RabbitmqProfile.CLUSTER:
+            result["interNodeTraffic"] = self.inter_node_traffic.value
+        result |= {
             "nodes": [node.value for node in self.nodes],
             "vhosts": [vhost.as_dict() for vhost in self.vhosts],
         }
@@ -3314,6 +3331,9 @@ def _rabbitmq_service(
             )
         ),
         client_access=client_access,
+        inter_node_traffic=RabbitmqInterNodeTraffic.from_boundary(
+            content.get("interNodeTraffic")
+        ),
     )
 
 
