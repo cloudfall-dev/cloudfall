@@ -19,7 +19,7 @@ set -euo pipefail
 shopt -s nullglob
 export LC_ALL=C
 
-backup_directory="{{ cloudfall_clickhouse_service.backup.directory }}"
+backup_directory={{ cloudfall_clickhouse_service.backup.directory | quote }}
 service="{{ cloudfall_clickhouse_service.id }}"
 disk="{{ cloudfall_clickhouse_backup_disk }}"
 data_path="{{ cloudfall_clickhouse_data_path }}"
