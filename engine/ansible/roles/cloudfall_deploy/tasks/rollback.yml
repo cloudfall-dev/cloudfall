@@ -80,7 +80,10 @@
 # the file of the release it runs, so a rollback points it at the target's
 # before the restart; only the EnvironmentFile= line a deploy writes changes.
 # The unit writes % in that path as %% (#816), so the match and the
-# replacement do too.
+# replacement do too. The replacement is a Python regex replacement, which
+# reads \ as an escape, so each \ of the line is written as \\ (#829). Ansible
+# keeps a Jinja string literal raw, so '\\' is two backslashes and
+# '\\' | first is one.
 - name: Inspect the rollback target's own environment file
   ansible.builtin.stat:
     path: >-
@@ -102,15 +105,19 @@
         | regex_escape
       }}/{{ cloudfall_deploy_component.id | regex_escape }}(\.[^/]+)?\.env$
     replace: >-
-      EnvironmentFile=-{{
-        cloudfall_deploy_rollback_environment_directory | replace('%', '%%')
-      }}/{{
-        cloudfall_deploy_component.id
-      }}{{
-        '.' ~ (cloudfall_deploy_release_directory | basename)
-        if cloudfall_deploy_rollback_environment.stat.exists
-        else ''
-      }}.env
+      {{
+        (
+          'EnvironmentFile=-'
+          ~ (cloudfall_deploy_rollback_environment_directory | replace('%', '%%'))
+          ~ '/' ~ cloudfall_deploy_component.id
+          ~ (
+            '.' ~ (cloudfall_deploy_release_directory | basename)
+            if cloudfall_deploy_rollback_environment.stat.exists
+            else ''
+          )
+          ~ '.env'
+        ) | replace('\\' | first, '\\')
+      }}
 
 - name: Switch the current release symlink to the rollback target
   ansible.builtin.file:

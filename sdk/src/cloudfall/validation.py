@@ -5610,6 +5610,19 @@ def _validate_install_root(
             field_path=("spec", "deployment", "installRoot"),
         )
         raise ConfigValidationError(issue)
+    # The service unit names the install root (WorkingDirectory=, ExecStart=),
+    # and a unit file line can carry neither a newline nor a " in it (#829).
+    if "\n" in raw_install_root or '"' in raw_install_root:
+        issue = ValidationIssue(
+            code="component_install_root_unit_unsafe",
+            message=(
+                "component installRoot must hold no newline or double quote, "
+                f"which its systemd unit cannot carry: {raw_install_root!r}"
+            ),
+            source=source,
+            field_path=("spec", "deployment", "installRoot"),
+        )
+        raise ConfigValidationError(issue)
     install_root = PurePosixPath(raw_install_root)
     application_root = PurePosixPath("/srv/apps") / application_id.value
     if install_root == application_root or not install_root.is_relative_to(
