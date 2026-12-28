@@ -1,7 +1,7 @@
 {
   "uid": "cloudfall-services",
   "title": "Services",
-  "description": "PostgreSQL, Redis and MariaDB services with metrics declared (Cloudfall S-016, S-019); empty when there are none",
+  "description": "PostgreSQL, Redis, MariaDB and ClickHouse services with metrics declared (Cloudfall S-016, S-019, S-022); empty when there are none",
   "tags": [
     "cloudfall"
   ],
@@ -47,10 +47,10 @@
           "uid": "cloudfall-prometheus"
         },
         "query": {
-          "query": "label_values({__name__=~\"pg_up|redis_up|mysql_up\", environment=\"$environment\"}, service)",
+          "query": "label_values({__name__=~\"pg_up|redis_up|mysql_up|ClickHouseMetrics_ZooKeeperSession\", environment=\"$environment\"}, service)",
           "refId": "service-var"
         },
-        "definition": "label_values({__name__=~\"pg_up|redis_up|mysql_up\", environment=\"$environment\"}, service)",
+        "definition": "label_values({__name__=~\"pg_up|redis_up|mysql_up|ClickHouseMetrics_ZooKeeperSession\", environment=\"$environment\"}, service)",
         "refresh": 2,
         "sort": 1,
         "includeAll": true,
@@ -628,6 +628,207 @@
       "gridPos": {
         "x": 16,
         "y": 24,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "stat",
+      "title": "ClickHouse Keeper quorum",
+      "description": "1 while a replica holds a Keeper session, which Keeper opens only with a quorum; 0 means every replicated table is read-only and reads still work",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "max by (service) (ClickHouseMetrics_ZooKeeperSession{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{service}}",
+          "range": false,
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "id": 12,
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 24,
+        "h": 4
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "ClickHouse replication delay",
+      "description": "Seconds each replica is behind the other, its most behind replicated table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "max by (service, server) (ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{service}} {{server}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 13,
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "ClickHouse read-only tables",
+      "description": "Replicated tables each replica holds read-only, as while Keeper has no quorum",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "max by (service, server) (ClickHouseMetrics_ReadonlyReplica{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{service}} {{server}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 14,
+      "gridPos": {
+        "x": 8,
+        "y": 36,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "ClickHouse memory",
+      "description": "Memory each replica's server holds; maxServerMemoryMb is its limit",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "cloudfall-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "cloudfall-prometheus"
+          },
+          "expr": "max by (service, server) (ClickHouseMetrics_MemoryTracking{environment=\"$environment\", service=~\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{service}} {{server}}",
+          "range": true,
+          "instant": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 15,
+      "gridPos": {
+        "x": 16,
+        "y": 36,
         "w": 8,
         "h": 8
       }

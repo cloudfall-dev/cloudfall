@@ -249,11 +249,10 @@ by reusable `Baseline` resources; bare-metal baselines
 add software RAID1 and the hybrid storage layout, while cloud VPS types do
 not. Any server can run any declared service or component:
 
-- Infrastructure services (PostgreSQL, Redis and MariaDB today, MariaDB with
-  manually promoted primary and replica pairs, and Kibana on a node of the
-  Elasticsearch service it reads; ClickHouse on one replica or two equal
-  ones with a Keeper quorum; Elasticsearch and friends as the catalog
-  grows) stay pinned to declared servers
+- Infrastructure services (PostgreSQL, Redis, MariaDB with manually promoted
+  primary and replica pairs, Elasticsearch, RabbitMQ, Kibana on a node of the
+  Elasticsearch service it reads, and ClickHouse on one replica or two equal
+  ones with a Keeper quorum) stay pinned to declared servers
 - Application components are movable: reassigning `crm-backend` from `h1,h2`
   to `h3` is a config change followed by convergence
 - Failover is manual with easy reassignment rather than automated
@@ -342,7 +341,9 @@ and their current status:
   objects in the cluster's snapshots
   ([spec 024](docs/specs/024-kibana-service.md)); ClickHouse, two equal
   replicas coordinated by a Keeper quorum of three, is built but for part of
-  its audit and metrics ([spec 022](docs/specs/022-clickhouse-service.md));
+  its audit and the third voter's metrics
+  ([spec 022](docs/specs/022-clickhouse-service.md),
+  [guide](docs/clickhouse-service-guide.md));
   MySQL and Percona Server as a kind of their own are not
 - **Multi-server assignment at scale** — components spread across many
   servers and moved by editing the config; the model exists, fleet-scale
