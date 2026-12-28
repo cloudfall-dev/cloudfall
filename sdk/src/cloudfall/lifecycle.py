@@ -397,11 +397,9 @@ class DataCopyPreflightFindings:
     @classmethod
     def from_file(cls, path: Path) -> DataCopyPreflightFindings:
         """Read the findings file strictly: four lists of names, nothing else."""
-        try:
-            raw = cast("object", json.loads(path.read_text(encoding="utf-8")))
-        except json.JSONDecodeError as error:
-            detail = f"preflight findings are not JSON: {path}"
-            raise LifecycleError(_ERROR_PREFLIGHT_FINDINGS_INVALID, detail) from error
+        raw = _host_json(
+            path, _ERROR_PREFLIGHT_FINDINGS_INVALID, "the preflight findings file"
+        )
         if not isinstance(raw, dict) or set(raw) != set(_PREFLIGHT_KEYS):
             keys = ", ".join(_PREFLIGHT_KEYS)
             detail = f"preflight findings must hold exactly {keys}: {path}"
@@ -1119,11 +1117,27 @@ def _domain_reading(path: Path) -> Mapping[str, object]:
     if not path.is_file():
         detail = f"domains-observe.yml reported success but wrote no reading: {path}"
         raise LifecycleError(ERROR_EXECUTION_FAILED, detail)
-    raw = cast("object", json.loads(path.read_text(encoding="utf-8")))
+    raw = _host_json(
+        path, ERROR_EXECUTION_FAILED, "the reading domains-observe.yml wrote"
+    )
     if not isinstance(raw, dict):
         detail = f"domains-observe.yml wrote a reading that is not an object: {path}"
         raise LifecycleError(ERROR_EXECUTION_FAILED, detail)
     return cast("Mapping[str, object]", raw)
+
+
+def _host_json(path: Path, code: str, what: str) -> object:
+    """Decode a file a playbook brought back from a host; refuse what isn't JSON.
+
+    The error names the file, never what it holds.
+    """
+    try:
+        return cast("object", json.loads(path.read_text(encoding="utf-8")))
+    except (ValueError, RecursionError) as error:
+        # ValueError: not UTF-8, not JSON, or an integer past the digit limit
+        # RecursionError: nesting too deep to decode
+        detail = f"{what} is not JSON: {path}"
+        raise LifecycleError(code, detail) from error
 
 
 def _reading_object(reading: Mapping[str, object], key: str) -> Mapping[str, object]:
@@ -1910,7 +1924,11 @@ def _backup_operation(
         raise LifecycleError(_ERROR_SERVICE_MISSING, detail)
     receipt = cast(
         "dict[str, object]",
-        json.loads(receipt_path.read_text(encoding="utf-8")),
+        _host_json(
+            receipt_path,
+            ERROR_EXECUTION_FAILED,
+            f"the {action} receipt backup.yml wrote",
+        ),
     )
     SchemaCatalog(context.schema_directory).validate_named(
         "backup-receipt.schema.json", receipt
