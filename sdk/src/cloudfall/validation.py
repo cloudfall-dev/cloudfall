@@ -5611,12 +5611,13 @@ def _validate_install_root(
         )
         raise ConfigValidationError(issue)
     # The service unit names the install root (WorkingDirectory=, ExecStart=),
-    # and a unit file line can carry neither a newline nor a " in it (#829).
-    if "\n" in raw_install_root or '"' in raw_install_root:
+    # and a unit file line can carry neither a line break (systemd ends a line
+    # at \n or \r) nor a " in it (#829).
+    if any(character in raw_install_root for character in '\n\r"'):
         issue = ValidationIssue(
             code="component_install_root_unit_unsafe",
             message=(
-                "component installRoot must hold no newline or double quote, "
+                "component installRoot must hold no line break or double quote, "
                 f"which its systemd unit cannot carry: {raw_install_root!r}"
             ),
             source=source,

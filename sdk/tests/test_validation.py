@@ -76,13 +76,17 @@ def test_component_install_root_must_stay_below_application_root(
 
 @pytest.mark.parametrize(
     "install_root",
-    [r'"/srv/apps/crm/back\nend"', r'"/srv/apps/crm/back\"end"'],
-    ids=["newline", "double-quote"],
+    [
+        r'"/srv/apps/crm/back\nend"',
+        r'"/srv/apps/crm/back\rend"',
+        r'"/srv/apps/crm/back\"end"',
+    ],
+    ids=["newline", "carriage-return", "double-quote"],
 )
 def test_component_install_root_holding_what_a_unit_file_cannot_carry_is_refused(
     tmp_path: Path, install_root: str
 ) -> None:
-    """The unit file names the install root; a newline or ``"`` breaks it (#829)."""
+    """The unit file names the install root; a line break or ``"`` breaks it (#829)."""
     project_directory = tmp_path / "config"
     copy_examples(project_directory)
     component_path = project_directory / "components" / "crm-backend.yaml"
