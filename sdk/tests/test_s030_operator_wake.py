@@ -20,22 +20,30 @@ from dataclasses import dataclass, field
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from urllib.parse import parse_qs, urlsplit
 
+import jsonschema
 import pytest
 from cloudfall.cli import main
+from cloudfall.commands import snake_case_keys
+from cloudfall.domain import ResourceId
 from cloudfall.inventory import PlatformInventory
 from cloudfall.operator import (
     ERROR_GATEWAY_MATERIAL_INVALID,
     ERROR_WAKE_ROUTE_MISSING,
     ERROR_WAKE_ROUTE_UNAVAILABLE,
+    AutonomyReport,
     GatewayAlertFeed,
     GatewayWakeRoute,
+    ManualDrift,
+    ManualRepair,
     OperatorAlert,
     OperatorError,
     PassKind,
+    PassReport,
     ProposalStore,
+    RunReport,
     Wake,
     WakeRouteError,
     WakeSequence,
@@ -43,6 +51,7 @@ from cloudfall.operator import (
     parse_wake_answer,
     watch,
 )
+from cloudfall.record_files import UnreadableRecord
 from cloudfall.validation import SchemaCatalog, validate_config
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -927,3 +936,79 @@ def test_operator_run_shows_the_pass_kind_unmasked_and_masks_the_rest(
         if "HIGH_ENTROPY_MASKED" in text
     ]
     assert masking["context"]["paths"] == ["data.skipped[0].name"]
+
+
+# The pass line against the output schema `operator run --schema` publishes (#870)
+
+
+def _published_schema(capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
+    assert main(["operator", "run", "--schema"]) == 0
+    schema: dict[str, object] = json.loads(capsys.readouterr().out)["data"][
+        "output_schema"
+    ]
+    return schema
+
+
+def test_operator_run_writes_a_pass_line_with_unreadable_receipts_the_schema_admits(
+    tmp_path: Path,
+    material: _Material,
+    serve: _Serve,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    schema = _published_schema(capsys)
+    proposals = tmp_path / "proposals"
+    proposals.mkdir()
+    (proposals / "broken.json").write_text("{not json", encoding="utf-8")
+    gateway = serve(_Gateway(alerts=[_NO_ALERTS]))
+
+    exit_code = main(_operator_run(tmp_path, gateway, material))
+
+    captured = capsys.readouterr()
+    assert exit_code == 0, captured.out + captured.err
+    (line,) = _alert_passes(captured.out)
+    assert line["unreadable"]
+    # treaty numbers each streamed line; the rest is the command's data.
+    data = {key: value for key, value in line.items() if key != "_seq"}
+    jsonschema.validate(data, schema)
+
+
+def test_every_key_a_pass_line_writes_is_in_the_published_schema(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    schema = _published_schema(capsys)
+    properties = cast("dict[str, dict[str, object]]", schema["properties"])
+    unreadable = (UnreadableRecord(Path("record/broken.json"), "not JSON"),)
+    manual = (
+        ManualDrift(
+            ResourceId("h1"), ("alerting.bridge",), ManualRepair.LOGGING_DEPLOY
+        ),
+    )
+    reports = (
+        PassReport(
+            PassKind.DRIFT,
+            RunReport(
+                proposed=("p1",),
+                skipped=(),
+                open_proposals=1,
+                unreadable=unreadable,
+                manual=manual,
+            ),
+        ),
+        PassReport(
+            PassKind.AUTONOMY,
+            AutonomyReport(executed=(), withheld=(), unreadable=unreadable),
+        ),
+    )
+    lines = [
+        cast(
+            "dict[str, object]",
+            snake_case_keys({"status": "ok", "effect": "created", **report.as_dict()}),
+        )
+        for report in reports
+    ]
+
+    assert {"manual", "unreadable"} <= set(lines[0])
+    for line in lines:
+        assert set(line) <= set(properties)
+        # Each key the line carries validates against its own schema.
+        jsonschema.validate(line, {**schema, "required": list(line)})

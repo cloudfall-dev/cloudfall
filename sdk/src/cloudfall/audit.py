@@ -21,6 +21,7 @@ from cloudfall.application_receivers import (
 )
 from cloudfall.clickhouse import CLOUDFALL_USER as CLICKHOUSE_USER
 from cloudfall.clickhouse import SYSTEM_DATABASES as CLICKHOUSE_SYSTEM_DATABASES
+from cloudfall.clickhouse import supported_series as clickhouse_supported_series
 from cloudfall.clickhouse_cluster import is_pair as is_clickhouse_pair
 from cloudfall.dashboards import bundled_dashboards
 from cloudfall.domain import ResourceKind, Sha256Digest
@@ -47,6 +48,8 @@ from cloudfall.rabbitmq import OWNER_TAG_PREFIX as RABBITMQ_OWNER_TAG_PREFIX
 from cloudfall.rabbitmq_cluster import is_cluster as is_rabbitmq_cluster
 from cloudfall.rabbitmq_cluster import node_name as rabbitmq_node_name
 from cloudfall.requirements import (
+    CLICKHOUSE_KEEPER_PACKAGE,
+    CLICKHOUSE_REPLICA_PACKAGES,
     ELASTICSEARCH_PACKAGE,
     KIBANA_PACKAGE,
     MARIADB_CA_PATH,
@@ -98,10 +101,16 @@ _LOOPBACK_ADDRESSES = frozenset({"127.0.0.1", "::1"})
 _ANY_SOURCE = ""
 _ONE_PORT = ""
 """The port set of a rule that admits one port, as ``_Inbound`` holds it."""
+_ANY_PROTOCOL = "any"
+"""The protocol of an accept rule that matches no protocol's port."""
 _MAX_PORT = 65535
 _MINIMUM_SOCKET_FIELDS = 5
 ELASTICSEARCH_UNIT = "elasticsearch.service"
 MARIADB_UNIT = "mariadb.service"
+CLICKHOUSE_SERVER_UNIT = "clickhouse-server.service"
+"""What runs on a replica of a ClickHouse service, Keeper inside it (S-022)."""
+CLICKHOUSE_KEEPER_UNIT = "clickhouse-keeper.service"
+"""What runs on the third voter of a ClickHouse pair, Keeper alone (S-022)."""
 MARIADB_SETTINGS_PATH = "/etc/mysql/mariadb.conf.d/90-cloudfall.cnf"
 """The one file the MariaDB role writes its managed settings to (S-019)."""
 MARIADB_LAG_LIMIT_SECONDS = 300
@@ -300,6 +309,15 @@ def audit_inventory(
                 and server.resource_id in service.elasticsearch.nodes
             ),
             rabbitmq_nodes=rabbitmq_nodes,
+            clickhouse_servers=tuple(
+                service
+                for service in inventory.services
+                if service.clickhouse is not None
+                and (
+                    server.resource_id in service.clickhouse.replicas
+                    or server.resource_id in service.clickhouse.keeper_servers
+                )
+            ),
             clickhouse_pairs=tuple(
                 service
                 for service in inventory.services
@@ -348,6 +366,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     stack_alerting: LoggingAlerting | None = None,
     elasticsearch_nodes: tuple[ServiceInventory, ...] = (),
     rabbitmq_nodes: Mapping[ResourceId, tuple[str, ...]] | None = None,
+    clickhouse_servers: tuple[ServiceInventory, ...] = (),
     clickhouse_pairs: tuple[ServiceInventory, ...] = (),
     kibana: tuple[_KibanaContext, ...] = (),
 ) -> ServerAudit:
@@ -406,6 +425,11 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     for context in kibana:
         checks.extend(_audit_kibana(context, snapshot))
     checks.extend(_audit_rabbitmq_accounts(services, snapshot))
+    checks.extend(
+        check
+        for service in clickhouse_servers
+        for check in _audit_clickhouse_server(service, server, snapshot)
+    )
     checks.extend(_audit_clickhouse_accounts(services, snapshot))
     checks.extend(_audit_rabbitmq_cluster(services, rabbitmq_nodes, snapshot))
     checks.extend(_audit_clickhouse_cluster(clickhouse_pairs, snapshot))
@@ -1104,10 +1128,20 @@ def parse_managed_firewall_table(raw: str) -> ObservedFirewallTable | None:
 def _accepted_inbound_endpoint(
     rule: Mapping[str, object],
 ) -> _Inbound | None:
+    """Return the endpoint an accept rule opens; ``None`` for one opening no port.
+
+    An accept rule whose port or source the reader can't map to a declared
+    endpoint (a port range, a named set, a source with no port, no match at
+    all) is kept with port 0 and its raw JSON, so it can never match a
+    declared rule and shows up as drift. An accept rule matching neither a
+    port nor a source, such as the loopback, conntrack and ICMP rules the
+    firewall role renders by itself, opens no port the audit compares.
+    """
     expressions = _mapping_values_sequence(rule.get("expr"))
     endpoint: tuple[str, int, str] | None = None
-    source = _ANY_SOURCE
+    source: str | None = None
     accepts = False
+    matched = False
     for expression in expressions:
         if "accept" in expression:
             accepts = True
@@ -1115,37 +1149,51 @@ def _accepted_inbound_endpoint(
         match = _optional_mapping(expression.get("match"))
         if match is None:
             continue
+        matched = True
         left = _optional_mapping(match.get("left"))
         payload = None if left is None else _optional_mapping(left.get("payload"))
         if payload is None:
             continue
-        port = match.get("right")
-        if (
-            payload.get("field") == "dport"
-            and payload.get("protocol") in ("tcp", "udp")
-            and isinstance(port, int)
-            and not isinstance(port, bool)
-        ):
-            endpoint = (cast("str", payload.get("protocol")), *_observed_port(match))
-        elif (
-            payload.get("field") == "dport"
-            and payload.get("protocol") in ("tcp", "udp")
-            and _optional_mapping(port) is not None
-            and "set" in cast("Mapping[str, object]", port)
-        ):
-            endpoint = (
-                cast("str", payload.get("protocol")),
-                *_observed_port_set(match),
-            )
+        if payload.get("field") == "dport":
+            endpoint = _observed_dport(payload, match)
         elif payload.get("field") == "saddr" and payload.get("protocol") in (
             "ip",
             "ip6",
         ):
             source = _observed_source(match)
-    if not accepts or endpoint is None:
+    if not accepts:
         return None
+    if endpoint is None:
+        if matched and source is None:
+            return None
+        endpoint = (_ANY_PROTOCOL, 0, json.dumps(rule.get("expr"), sort_keys=True))
     protocol, port, ports = endpoint
-    return (protocol, port, source, ports)
+    return (protocol, port, _ANY_SOURCE if source is None else source, ports)
+
+
+def _observed_dport(
+    payload: Mapping[str, object], match: Mapping[str, object]
+) -> tuple[str, int, str]:
+    """Return a dport match as its protocol, port and port set.
+
+    A tcp or udp match on one integer port or on a port set reads as
+    ``_observed_port`` and ``_observed_port_set`` read it; any other shape
+    (a range, a named set such as ``@web``, another protocol) is kept as its
+    raw JSON with port 0, so it can never match a declared rule.
+    """
+    protocol = payload.get("protocol")
+    port = match.get("right")
+    if protocol in ("tcp", "udp"):
+        if isinstance(port, int) and not isinstance(port, bool):
+            return (protocol, *_observed_port(match))
+        right = _optional_mapping(port)
+        if right is not None and "set" in right:
+            return (protocol, *_observed_port_set(match))
+    return (
+        protocol if isinstance(protocol, str) else _ANY_PROTOCOL,
+        0,
+        json.dumps(dict(match), sort_keys=True),
+    )
 
 
 def _observed_port(match: Mapping[str, object]) -> tuple[int, str]:
@@ -2125,6 +2173,102 @@ def _audit_rabbitmq_accounts(
             continue
         checks.append(_rabbitmq_accounts_check(name, desired, entry))
     return tuple(checks)
+
+
+def _audit_clickhouse_server(
+    service: ServiceInventory,
+    server: ServerInventory,
+    snapshot: ObservedServerSnapshot,
+) -> tuple[AuditCheck, ...]:
+    """Check one server of a ClickHouse service; every check only reads (S-022-21).
+
+    A replica holds ``clickhouse-server``, ``clickhouse-client`` and
+    ``clickhouse-common-static`` at ``version`` and runs the server; the
+    third voter holds ``clickhouse-keeper`` at ``version`` alone and runs it.
+    Each server's own observation says it, so a server left on another
+    build, or with its unit stopped, is reported on that server.
+    """
+    clickhouse = service.clickhouse
+    if clickhouse is None:
+        return ()
+    service_id = service.resource_id.value
+    replica = server.resource_id in clickhouse.replicas
+    names = (
+        tuple(package.value for package in CLICKHOUSE_REPLICA_PACKAGES)
+        if replica
+        else (CLICKHOUSE_KEEPER_PACKAGE.value,)
+    )
+    version = clickhouse.version.value
+    installed: dict[str, list[str]] = {name: [] for name in names}
+    for entry in _mapping_sequence(snapshot.spec, "packages"):
+        name = _string(entry, "name")
+        if name in installed:
+            installed[name].append(_string(entry, "version"))
+    unit_name = CLICKHOUSE_SERVER_UNIT if replica else CLICKHOUSE_KEEPER_UNIT
+    unit = _optional_mapping(_mapping(snapshot.spec, "services").get(unit_name))
+    unit_observed = (
+        None
+        if unit is None
+        else {"state": _string(unit, "state"), "status": _string(unit, "status")}
+    )
+    unit_desired = {"state": "running", "status": "enabled"}
+    return (
+        _comparison(
+            f"clickhouse.version[{service_id}]",
+            {"packages": dict.fromkeys(names, version)},
+            {"packages": installed},
+            matches=all(found == [version] for found in installed.values()),
+        ),
+        _audit_clickhouse_series(service, snapshot),
+        _comparison(
+            f"clickhouse.unit[{service_id}]",
+            {"unit": unit_name, **unit_desired},
+            unit_observed,
+            matches=unit_observed == unit_desired,
+        ),
+    )
+
+
+def _audit_clickhouse_series(
+    service: ServiceInventory, snapshot: ObservedServerSnapshot
+) -> AuditCheck:
+    """Report a service whose series is past its end of support (S-022)."""
+    clickhouse = service.clickhouse
+    if clickhouse is None:
+        message = f"not a ClickHouse service: {service.resource_id.value}"
+        raise ValueError(message)
+    check = f"clickhouse.series[{service.resource_id.value}]"
+    version = clickhouse.version.value
+    series = clickhouse_supported_series(clickhouse.version)
+    observed_on = datetime.fromisoformat(_string(snapshot.spec, "observedAt")).date()
+    if series is None:
+        return AuditCheck(
+            check=check,
+            status=AuditStatus.DRIFT,
+            desired={"supported": True},
+            observed={"version": version, "series": None},
+            message=(
+                f"ClickHouse {version} is of no supported series; Cloudfall "
+                "installs only LTS series ClickHouse still maintains"
+            ),
+        )
+    ended = observed_on >= series.end_of_support
+    return AuditCheck(
+        check=check,
+        status=AuditStatus.DRIFT if ended else AuditStatus.COMPLIANT,
+        desired={
+            "series": series.label,
+            "endOfSupport": series.end_of_support.isoformat(),
+        },
+        observed={"version": version, "on": observed_on.isoformat()},
+        message=(
+            f"the service runs an unsupported version: series {series.label} "
+            f"reached its end of support on {series.end_of_support.isoformat()}"
+            if ended
+            else f"series {series.label} is supported until "
+            f"{series.end_of_support.isoformat()}"
+        ),
+    )
 
 
 def _audit_clickhouse_accounts(
