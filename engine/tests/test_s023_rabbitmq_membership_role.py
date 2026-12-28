@@ -595,7 +595,7 @@ def _turns(
     variables: dict[str, object],
     handlers: list[dict[str, Any]] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``tasks`` on ``servers`` one at a time, in that order, as services.yml does."""
+    """Run ``tasks`` on ``servers`` one at a time, in order, as services.yml does."""
     inventory = tmp_path / "turns-inventory.yml"
     order = [*servers, *(server for server in SERVERS if server not in servers)]
     inventory.write_text(
@@ -863,9 +863,7 @@ def test_s023_11_a_pending_restart_waits_for_a_replaced_member(
     # h2 was destroyed and replaced by h4: h2 is still a member that does not
     # run, and h4 is declared and not yet running. Restarting h1 before its
     # turn forgets h2 would leave h3 alone of members h1, h2, h3
-    done, marker = _pending_restart(
-        tmp_path, ["h1", "h3"], server="h1", nodes=REPLACED
-    )
+    done, marker = _pending_restart(tmp_path, ["h1", "h3"], server="h1", nodes=REPLACED)
 
     assert done.returncode != 0
     assert not marker.exists()

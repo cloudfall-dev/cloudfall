@@ -408,11 +408,10 @@
     - not ansible_check_mode
 
 # Once every declared node is a member: on the last node to join, and on
-# every node of a later converge. It only reads. The home, which runs first,
-# skips it while a declared member does not run, as a node that came back
-# empty (S-023-15) does until its own turn; the wait runs on the turns that
-# follow, the last one included, once every declared node has started, so
-# the converge still ends on a healthy cluster (S-023-11).
+# every node of a later converge. It only reads. While a declared member does
+# not run, as a node that came back empty (S-023-15) does until its own turn,
+# every turn but the last skips it; the last turn of the service's nodes
+# always waits, so the converge still ends on a healthy cluster (S-023-11).
 - name: Wait until the service is healthy
   cloudfall_rabbitmq_health:
     ctl: "{{ cloudfall_rabbitmq_ctl }}"
@@ -429,7 +428,7 @@
                     | cloudfall_rabbitmq_membership).members)
       | length == 0
     - >-
-      not (cloudfall_rabbitmq_home | bool)
+      cloudfall_rabbitmq_last_turn | bool
       or cloudfall_rabbitmq_node_names
       | difference((cloudfall_rabbitmq_joined.stdout
                     | cloudfall_rabbitmq_membership).running)

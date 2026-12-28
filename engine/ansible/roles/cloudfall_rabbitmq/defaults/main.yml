@@ -154,14 +154,25 @@ cloudfall_rabbitmq_version_members: >-
     and cloudfall_rabbitmq_membership.members | length > 0
     else [cloudfall_rabbitmq_node_name]
   }}
-# The declared members that do not run, as the majority check read them on a
-# node that runs; while any is missing, a converge restarts no running member
-# (S-023-11). A node that does not run read none.
+# The declared nodes and the members that do not run, as the majority check
+# read them on a node that runs: a lost member still counts toward the
+# majority until the home forgets it. While any is missing, a converge
+# restarts no running member (S-023-11). A node that does not run read none.
 cloudfall_rabbitmq_missing_members: >-
   {{
-    cloudfall_rabbitmq_node_names
-    | intersect((cloudfall_rabbitmq_membership | default({})).members | default([]))
-    | difference((cloudfall_rabbitmq_membership | default({})).running | default([]))
+    []
+    if (cloudfall_rabbitmq_membership | default({})).running | default([]) | length == 0
+    else cloudfall_rabbitmq_node_names
+      | union(cloudfall_rabbitmq_membership.members)
+      | difference(cloudfall_rabbitmq_membership.running)
+  }}
+# Whether this server has the last turn of the service's nodes in this run:
+# services.yml runs one server at a time, in the order of the play's hosts.
+cloudfall_rabbitmq_last_turn: >-
+  {{
+    ansible_play_hosts_all
+    | select('in', cloudfall_rabbitmq_service.rabbitmq.nodes)
+    | list | last == cloudfall_server_id
   }}
 # Before a node of a cluster stops, every quorum queue must keep its majority
 # without it; the wait gives up after this and the converge stops.

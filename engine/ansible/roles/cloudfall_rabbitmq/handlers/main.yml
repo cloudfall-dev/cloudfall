@@ -1,17 +1,19 @@
 ---
 # Handlers run in the order written here, so this one comes before the
-# restart it guards. While a declared member does not run, restarting a
-# running one could leave the cluster without its majority: majority.yml only
-# refuses a cluster that has already lost it, and with two of three running a
-# restart would leave one (S-023-11). A dry run starts no node, so a member it
-# sees missing may start on its own turn; it previews every node.
+# restart it guards. While a declared node or a member does not run,
+# restarting a running one could leave the cluster without its majority:
+# majority.yml only refuses a cluster that has already lost it, and with two
+# of three running a restart would leave one (S-023-11). A dry run starts no
+# node, so a member it sees missing may start on its own turn; it previews
+# every node.
 - name: Refuse to restart a running member while a declared member does not run
   ansible.builtin.fail:
     msg: >-
       {{ cloudfall_rabbitmq_node_name }} of RabbitMQ service
-      {{ cloudfall_rabbitmq_service.id }} has a pending restart, and the
-      declared {{ cloudfall_rabbitmq_missing_members | join(', ') }} does not
-      run: restarting it could leave the cluster without its majority.
+      {{ cloudfall_rabbitmq_service.id }} has a pending restart, and
+      {{ cloudfall_rabbitmq_missing_members | join(', ') }} of its declared
+      nodes and members does not run: restarting it could leave the cluster
+      without its majority.
       Nothing was restarted; start
       {{ cloudfall_rabbitmq_missing_members | join(', ') }}, or converge its
       server, then converge again
