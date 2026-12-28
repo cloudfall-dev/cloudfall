@@ -197,6 +197,69 @@ def unhealthy(state, query):
     return "".join(json.dumps(row) + "\n" for row in rows)
 
 
+def not_replicating(state, query):
+    # Why the replica does not replicate: its database registration ("host")
+    # at another address than the query names; "fetches", rows of database,
+    # table, error, tries, age in seconds and why it waits ("postponed"); and,
+    # while no fetch of any table receives data ("receiving"), a table of
+    # those with no part here ("parts", its names)
+    names = r"\(((?:'\w+'(?:, )?)+)\)"
+    found = re.fullmatch(
+        r"SELECT concat\(database_replica_name, ' is registered at ', host_name, "
+        r"', not at ([\d.]+)'\) AS problem FROM system\.clusters "
+        rf"WHERE cluster IN {names} AND database_replica_name = '([\w-]+)' "
+        r"AND host_name != '\1' UNION ALL "
+        r"SELECT DISTINCT concat\('a fetch of ', database, '\.', table, ' failed: ', "
+        r"splitByString\(', Stack trace', last_exception\)\[1\]\) AS problem "
+        rf"FROM system\.replication_queue WHERE database IN {names} "
+        r"AND type = 'GET_PART' AND last_exception != '' AND num_tries >= 3 "
+        r"AND last_exception NOT LIKE '%NO_REPLICA_HAS_PART%' "
+        r"AND last_exception_time > now\(\) - INTERVAL 90 SECOND LIMIT 5 UNION ALL "
+        r"SELECT concat\('no part of ', database, '\.', table, ' arrived yet', "
+        r"if\(max\(postpone_reason\) = '', '', "
+        r"concat\(': ', max\(postpone_reason\)\)\)\) AS problem "
+        r"FROM system\.replication_queue "
+        rf"WHERE database IN {names} AND type = 'GET_PART' "
+        r"AND last_exception NOT LIKE '%NO_REPLICA_HAS_PART%' "
+        r"AND \(database, table\) NOT IN \(SELECT database, table "
+        r"FROM system\.parts WHERE active\) AND NOT EXISTS \( ?"
+        r"SELECT 1 FROM system\.replicated_fetches "
+        r"WHERE bytes_read_compressed > 0\) GROUP BY database, table "
+        r"LIMIT 5 FORMAT TSVRaw",
+        query,
+    )
+    if not found:
+        return None
+    address, server = found[1], found[3]
+    databases = re.findall(r"'(\w+)'", found[2])
+    fetches = [
+        row
+        for row in state.get("fetches", [])
+        if row["database"] in databases and "NO_REPLICA_HAS_PART" not in row["error"]
+    ]
+    lines = [
+        f"{server} is registered at {row['host']}, not at {address}"
+        for row in state.get("registrations", [])
+        if row["table"] is None
+        and row["database"] in databases
+        and row["replica"] == server
+        and row.get("host", address) != address
+    ]
+    lines += [
+        f"a fetch of {row['database']}.{row['table']} failed: "
+        + row["error"].split(", Stack trace")[0]
+        for row in fetches
+        if row["error"] and row["tries"] >= 3 and row["age"] < 90
+    ]
+    lines += [
+        f"no part of {row['database']}.{row['table']} arrived yet"
+        + (f": {row['postponed']}" if row.get("postponed") else "")
+        for row in fetches
+        if row["table"] not in state.get("parts", []) and not state.get("receiving")
+    ]
+    return "".join(line + "\n" for line in lines)
+
+
 def execute(state, statement):
     text = " ".join(statement.split())
     if text == "SELECT version()":
@@ -206,6 +269,10 @@ def execute(state, statement):
         print(1)
         return 0
     answer = unhealthy(state, text)
+    if answer is not None:
+        sys.stdout.write(answer)
+        return 0
+    answer = not_replicating(state, text)
     if answer is not None:
         sys.stdout.write(answer)
         return 0
