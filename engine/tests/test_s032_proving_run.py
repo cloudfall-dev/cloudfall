@@ -5,8 +5,8 @@ stand-in's calls and the operator's trials it quotes and work the claims out
 again from those lines. They hold the record, and the record holds the host:
 nothing here ran on one.
 
-The hosted half of S-032-14 is in the record only once a real hosted check
-notified its owner, so no test here names that criterion yet.
+The operator's half of S-032-14 is not proven as written (#846), so no test
+here names that criterion.
 """
 
 from __future__ import annotations
@@ -70,6 +70,22 @@ def test_the_record_shows_the_defect_the_run_found() -> None:
     gaps = [after - before for before, after in pairwise(calls)]
 
     assert all(abs(gap - 2 * EVERY) < timedelta(seconds=1) for gap in gaps)
+
+
+def test_the_record_shows_the_hosted_check_down_at_its_deadline() -> None:
+    calls = _calls("Calls to the hosted check")
+    text = " ".join(_record().split())
+    down = re.search(r"says it went down at (\d\d:\d\d:\d\d)Z", text)
+    assert down is not None
+
+    assert all(
+        abs(after - before - EVERY) < timedelta(seconds=1)
+        for before, after in pairwise(calls)
+    )
+    stopped = _time_after("`systemctl stop prometheus-alertmanager` had returned by")
+    assert timedelta(0) < stopped - calls[-1] < EVERY
+    # A period and a grace of one minute each, from the last call
+    assert abs(_at(down[1]) - calls[-1] - 2 * EVERY) < timedelta(seconds=1)
 
 
 def test_the_record_reports_each_trial_of_the_operator_as_measured() -> None:

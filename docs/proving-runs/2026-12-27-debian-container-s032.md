@@ -2,11 +2,11 @@
 
 | | |
 | --- | --- |
-| **Date** | 2026-12-27 (UTC) |
+| **Date** | 2026-12-27, and the hosted check on 2026-12-28 (UTC) |
 | **Scope** | S-032-13, and S-032-14: a stopped operator raises an alert inside the stack, and a stopped Alertmanager is noticed from outside it |
 | **Code** | `main` at 769b6e07, which holds every build part of spec 032 (#742 to #746), then the same with this pull request's fix of the watchdog route, deployed at 05:20Z |
 | **Host** | One privileged Debian 13 (trixie) systemd container, `aarch64`, built from `engine/tests/converge/Dockerfile`: the stack's backend and its only collector |
-| **Verdict** | S-032-13 is met with the fix and was not met before it. S-032-14, operator half: the alert and its recovery reached the stack's receiver in each of three trials, but inside the criterion's time in only one of three; the time leaves out the receiver's 30 seconds of `group_wait`. S-032-14, hosted half: not run, it waits for the owner's hosted check |
+| **Verdict** | S-032-13 is met with the fix and was not met before it. S-032-14, operator half: the alert and its recovery reached the stack's receiver in each of three trials, but inside the criterion's time in only one of three; the time leaves out the receiver's 30 seconds of `group_wait`. S-032-14, hosted half: met, a hosted check told its owner's inbox that the calls had stopped |
 
 ## Method
 
@@ -121,8 +121,25 @@ bridge's own, in whole seconds.
   Trials 1 and 2 also carry the test host's clock fault (see Findings); trial 3 ran
   without it. A fourth trial is left out: the Mac under the container went to sleep in the
   middle of it, so its times say nothing
-- **S-032-14, the hosted check**: not run. It needs a check at a hosted service that
-  notifies the owner's own inbox, which only the owner can create
+- **S-032-14, the hosted check**: on 2026-12-28 the owner created a check at
+  Healthchecks.io with a period and a grace of one minute, notifying an inbox of their own,
+  and stored its URL with `cloudfall secrets input outside-watch-url --replace`.
+  `logging deploy --yes` exited 0, replaced the URL's file and restarted Alertmanager at
+  00:37:25Z. Alertmanager's own counters, read every half second, then showed five calls and
+  no failed one. Calls to the hosted check:
+
+  ```text
+  00:38:58.102Z
+  00:39:58.169Z
+  00:40:58.222Z
+  00:41:58.304Z
+  00:42:57.829Z
+  ```
+
+  `systemctl stop prometheus-alertmanager` had returned by 00:43:09.989Z. The check's page
+  counts five pings and says it went down at 00:44:57Z, two minutes after the last call:
+  its period and its grace. The owner reports the mail at 00:44Z, to the minute, so it came
+  within three seconds of the check going down
 
 ## Findings
 
@@ -169,7 +186,13 @@ bridge's own, in whole seconds.
   lines of the gateway and the stand-in, and the stand-in's throwaway certificate in the
   trust store
 - **The stand-in ran on the backend itself.** It shows what Alertmanager sends and when it
-  stops, not that a check elsewhere hears of a dead host
+  stops; that a check elsewhere hears of it is what the hosted check shows
+- **The hosted check's page and the mail were read by the owner**, who gave their times; the
+  run saw neither. The mail's time is known to the minute only. The time of each call is when
+  Alertmanager's counter was seen to change, up to half a second late
+- **Alertmanager 0.28.1 warns at its start** that the watchdog route's `repeat_interval` is
+  less than its `group_interval` and that it will repeat at the next `group_interval`. That is
+  what the route is meant to do
 - **The heartbeat's numbers are short on purpose**: 60 and 2, where the examples use 300
   and 3
 - **Local Docker, not a fleet node**: one host, one kernel, `aarch64`, no money spent and

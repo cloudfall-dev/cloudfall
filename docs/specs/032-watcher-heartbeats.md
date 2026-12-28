@@ -415,4 +415,6 @@ tests carry the criterion's id. The proving run is
   seconds after the last check-in in the one trial on a sound clock, where 240 are allowed.
   The allowed time leaves out the receiver's `group_wait` of 30 seconds, so a check-in at
   another moment would be told up to 30 seconds past it (#846). Not proven as written
-- S-032-14, the hosted check: not run; it waits for the owner's check. Not proven
+- S-032-14, the hosted check: met. With Alertmanager stopped, a Healthchecks.io check with a
+  period and a grace of one minute went down two minutes after the last call, and its owner's
+  inbox had the mail in that minute
