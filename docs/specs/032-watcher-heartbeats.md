@@ -142,7 +142,11 @@ for the whole silence, since then no watcher can check in either. Its labels are
 `service`, `job` or `instance`. Its summary is `Heartbeat <id> sent no check-in for <s> seconds`.
 
 The alert goes where every alert without an `application` goes today: to the stack's own
-receivers and, with a bridge, to the operator's wake. The operator acts on no heartbeat
+receivers and, with a bridge, to the operator's wake. The stack's own receivers hear of the
+first missed heartbeat of an environment after the top route's `group_wait` of 30 seconds.
+That route groups by `alertname` and `environment`, so a second heartbeat missed while the
+first one's group is open is told at the group's next look, up to its `group_interval` of 5
+minutes after it fires. The operator's wake waits for neither. The operator acts on no heartbeat
 alert: it reads only alerts that name a `server` and a `service` (`_actionable_alert`).
 
 `cloudfall_rule: heartbeat` is reserved: an `AlertRule` with the id `heartbeat` in the
@@ -358,8 +362,9 @@ Audit and the proving run:
 - S-032-14: A proving-run record under `docs/proving-runs/` shows, from a deployed stack, an
   operator run with `--heartbeat` and a real hosted check, each with its times: stopping the
   operator raised `cloudfall_heartbeat_missed{heartbeat="operator"}` at the stack's own
-  receiver within the heartbeat's silence plus two collection intervals of its last
-  check-in, and resolved it after the operator was started again; and stopping Alertmanager
+  receiver within the heartbeat's silence plus two collection intervals plus the receiver's
+  `group_wait` of 30 seconds of its last check-in, no other heartbeat of the environment being
+  missed, and resolved it after the operator was started again; and stopping Alertmanager
   made the hosted check notify the owner's receiver, an address outside the stack, within the
   check's period and grace of the last call
 
@@ -411,10 +416,13 @@ tests carry the criterion's id. The proving run is
   `systemctl stop prometheus-alertmanager`. `test_s032_13_*` in
   `engine/tests/test_s032_proving_run.py` works this out again from the times the record
   quotes. Before this run's fix to S-032-6 the calls came every 120 seconds. Holds
-- S-032-14, the operator: the alert and its recovery reached the stack's receiver, 238.9
-  seconds after the last check-in in the one trial on a sound clock, where 240 are allowed.
-  The allowed time leaves out the receiver's `group_wait` of 30 seconds, so a check-in at
-  another moment would be told up to 30 seconds past it (#846). Not proven as written
+- S-032-14, the operator: met in the one trial on a sound clock. The alert reached the
+  stack's receiver 238.9 seconds after the last check-in, where the silence of 120 seconds,
+  two collection intervals of 60 and the `group_wait` allow 270, and its recovery followed
+  the operator's start. It is one trial: the longer end was not measured. Of the two trials on
+  a clock that was being set back, one took 248.8 seconds and one 324.9, past the limit. The
+  criterion left the `group_wait` out until #846. `test_s032_14_*` in the same file reads both
+  halves from the record
 - S-032-14, the hosted check: met. With Alertmanager stopped, a Healthchecks.io check with a
   period and a grace of one minute went down two minutes after the last call, and its owner's
   inbox had the mail in that minute

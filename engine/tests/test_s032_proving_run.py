@@ -5,8 +5,8 @@ stand-in's calls and the operator's trials it quotes and work the claims out
 again from those lines. They hold the record, and the record holds the host:
 nothing here ran on one.
 
-The operator's half of S-032-14 is not proven as written (#846), so no test
-here names that criterion.
+The record judged the operator's trials by the 240 seconds S-032-14 allowed
+then; #846 added the receiver's ``group_wait`` of 30 seconds.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ RECORD = ROOT / "docs" / "proving-runs" / "2026-12-27-debian-container-s032.md"
 EVERY = timedelta(seconds=60)
 SILENCE = timedelta(seconds=120)
 COLLECTION = timedelta(seconds=60)
+GROUP_WAIT = timedelta(seconds=30)
 TRIAL = re.compile(
     r"^ *\| (?P<trial>\d) \| (?P<last>[\d:]+)Z \| (?P<starts>[\d:.]+)Z "
     r"\| (?P<told>[\d:.]+)Z \| (?P<after>[\d.]+) s \| (?P<met>yes|no) "
@@ -72,7 +73,17 @@ def test_the_record_shows_the_defect_the_run_found() -> None:
     assert all(abs(gap - 2 * EVERY) < timedelta(seconds=1) for gap in gaps)
 
 
-def test_the_record_shows_the_hosted_check_down_at_its_deadline() -> None:
+def test_s032_14_the_record_shows_the_operator_told_in_time_and_resolved() -> None:
+    # Trial 3 is the one on a sound clock; the record says so of 1 and 2
+    assert "trial 3 ran without it" in " ".join(_record().split())
+    (sound,) = [t for t in TRIAL.finditer(_record()) if t["trial"] == "3"]
+
+    after = _at(sound["told"]) - _at(sound["last"])
+    assert SILENCE < after <= SILENCE + 2 * COLLECTION + GROUP_WAIT
+    assert _at(sound["told"]) < _at(sound["started"]) < _at(sound["resolved"])
+
+
+def test_s032_14_the_record_shows_the_hosted_check_down_at_its_deadline() -> None:
     calls = _calls("Calls to the hosted check")
     text = " ".join(_record().split())
     down = re.search(r"says it went down at (\d\d:\d\d:\d\d)Z", text)
