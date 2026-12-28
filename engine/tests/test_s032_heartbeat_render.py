@@ -13,6 +13,7 @@ declares any, so each must still render those files byte for byte.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -42,8 +43,12 @@ RECEIVERS_EXAMPLE = EXAMPLES / "application-receivers"
 PROJECTS = {"examples": EXAMPLES, "application-receivers": RECEIVERS_EXAMPLE}
 SERIES = "cloudfall_heartbeat_last_seconds"
 TARGET_LABELS = {"job", "instance", "server"}
+# CI installs promtool and sets CLOUDFALL_REQUIRE_PROMTOOL, so there a missing
+# promtool fails the test instead of skipping it
 requires_promtool = pytest.mark.skipif(
-    shutil.which("promtool") is None, reason="promtool is not on PATH"
+    shutil.which("promtool") is None
+    and "CLOUDFALL_REQUIRE_PROMTOOL" not in os.environ,
+    reason="promtool is not on PATH",
 )
 
 

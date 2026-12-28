@@ -451,13 +451,17 @@ read against its criterion. CI ran them on Python 3.14 with none skipped. Per cr
   records rests on S-032-12's tests: it only stats the URL's file, and an observation with a field
   for the URL is refused. The record has no such search of the host. Holds
 - S-032-8: `test_s032_8_*` in `engine/tests/test_s032_heartbeat_bridge.py` run
-  `cloudfall-receivers.py` as its own process for each statement of the criterion. Holds
+  `cloudfall-receivers.py` as its own process for each statement of the criterion. The restart
+  test checks in during a later second than the one the bridge loaded the heartbeat in, and
+  restarts it in a later one still, so the moment it reads back is the saved check-in and
+  neither load's: with the save taken out of `State.check_in` it fails. Holds
 - S-032-9: `test_s032_9_promtool_passes_its_cases_on_the_rendered_rule` in
   `engine/tests/test_s032_heartbeat_render.py` runs `promtool` on the rendered rule: nothing 930
   seconds after the last check-in, the alert at 990, resolved after a check-in; for an absent
   series nothing after 840 seconds and the alert after 1080, with no sample between them.
-  `promtool` compares the labels exactly. CI installs `promtool` 2.53.3; where it is missing the
-  test is skipped, and `CLOUDFALL_REQUIRE_PROMTOOL` does not fail this one. Holds
+  `promtool` compares the labels exactly. CI installs `promtool` 2.53.3 and sets
+  `CLOUDFALL_REQUIRE_PROMTOOL`, with which a missing `promtool` fails the test; elsewhere the
+  test is skipped without it. Holds
 - S-032-10: `test_s032_10_*` in `sdk/tests/test_s032_operator_heartbeat.py` run `cloudfall
   operator run --interval 60 --heartbeat operator` against a TLS gateway stand-in: one `POST`
   after each round with the client certificate the alerts are read with, and one warning for each
@@ -467,9 +471,10 @@ read against its criterion. CI ran them on Python 3.14 with none skipped. Per cr
   and the two `PRECONDITION` codes, each with no round reported and no request at the stand-in.
   For the two they assert the codes and that the exit is not 0, not which one. Holds
 - S-032-12: `test_s032_12_*` in `engine/tests/test_s032_heartbeat_audit.py` give `audit` evidence
-  built by the role's own tasks from a running bridge's answer, the rendered rules and stand-in
-  answers of Alertmanager, for each compliant, drift and unknown case, and for a stack without
-  the fields. On the proving-run host `cloudfall audit` reported both checks compliant. For the
+  for each compliant, drift and unknown case, and for a stack without the fields. The compliant
+  case takes the answer of a running bridge through the role's own task; the heartbeat drift
+  cases use a bridge status written by hand. Prometheus' answer is made from the rendered rules,
+  and Alertmanager's answers are stand-ins the role's own task reads. On the proving-run host `cloudfall audit` reported both checks compliant. For the
   seconds between a restart of Prometheus and its first evaluation the rule's health is `unknown`
   and `alerting.heartbeats` reports drift, as the run saw once. Holds
 - S-032-13: on the proving-run host, with `everySeconds: 60`, the stand-in was called every 60
