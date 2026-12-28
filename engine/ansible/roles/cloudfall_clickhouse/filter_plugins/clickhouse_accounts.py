@@ -195,6 +195,9 @@ def _database_statements(
 
     Every replica creates a declared database at the same Keeper path, so a
     second replica joins the first one's database rather than making its own.
+    A database of another engine is refused, and so is a ``Replicated`` one
+    without Cloudfall's comment: Cloudfall did not create it, and never
+    adopts it.
     """
     names = sorted(declared)
     refused = [
@@ -205,6 +208,16 @@ def _database_statements(
         for name in names
         if name in databases and databases[name].get("engine") != REPLICATED
     ]
+    refused.extend(
+        f"database {name} exists and Cloudfall did not create it: Cloudfall "
+        "never adopts it. Move its tables to a database Cloudfall creates "
+        "under another name, or remove it from the declaration. Nothing "
+        "changed"
+        for name in names
+        if name in databases
+        and databases[name].get("engine") == REPLICATED
+        and databases[name].get("comment") != comment
+    )
     creates = [
         f"CREATE DATABASE {name} ENGINE = Replicated('{path}/{name}', "
         f"'{{shard}}', '{{replica}}') COMMENT '{comment}'"
@@ -240,34 +253,21 @@ def replica_database_plan(
     return {"refused": refused, "create": creates}
 
 
-def _unmanaged_refusals(
-    server: _Server, declared: Mapping[str, str], comment: str, managed_role: str
+def _unmanaged_owners(
+    server: _Server, owners: Iterable[str], managed_role: str
 ) -> list[str]:
-    """Return why a declared database or owner Cloudfall did not create is refused.
+    """Return why a declared owner Cloudfall did not create is refused.
 
-    A declared ``Replicated`` database without Cloudfall's comment, or an
-    owner without its role, is one Cloudfall did not create, and is never
-    adopted; a database of another engine is refused by
-    :func:`_database_statements`.
+    An existing user without Cloudfall's role is one Cloudfall did not
+    create, and is never taken over.
     """
-    refused = [
-        f"database {name} exists and Cloudfall did not create it: Cloudfall "
-        "never adopts it. Move its tables to a database Cloudfall creates "
-        "under another name, or remove it from the declaration. Nothing "
-        "changed"
-        for name in sorted(declared)
-        if name in server.databases
-        and server.databases[name].get("engine") == REPLICATED
-        and server.databases[name].get("comment") != comment
-    ]
-    refused.extend(
+    return [
         f"user {owner} exists and Cloudfall did not create it: Cloudfall never "
         "takes it over as an owner. Declare an owner of another name, or remove "
         "the database from the declaration. Nothing changed"
-        for owner in sorted(set(declared.values()))
+        for owner in sorted(owners)
         if owner in server.users and (owner, managed_role) not in server.role_grants
-    )
-    return refused
+    ]
 
 
 def account_plan(
@@ -310,7 +310,7 @@ def account_plan(
     }
     owners = set(declared.values())
     refused, creates = _database_statements(server.databases, declared, path, comment)
-    refused.extend(_unmanaged_refusals(server, declared, comment, managed_role))
+    refused.extend(_unmanaged_owners(server, owners, managed_role))
     before: list[str] = []
     if managed_role not in server.roles:
         before.append(f"CREATE ROLE {managed_role}")

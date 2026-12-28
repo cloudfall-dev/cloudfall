@@ -30,7 +30,9 @@
           })
       }}
 
-- name: Refuse a declared database on the replica that is not Replicated
+# A database of another engine, or one Cloudfall did not create, is never
+# adopted (S-022, Access)
+- name: Refuse a declared database on the replica Cloudfall did not create
   ansible.builtin.assert:
     that:
       - cloudfall_clickhouse_replica_plan.refused | length == 0

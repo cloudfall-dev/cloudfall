@@ -1405,3 +1405,18 @@ def test_a_replica_refuses_a_declared_database_that_is_not_replicated() -> None:
     assert plan["create"] == []
     (refused,) = plan["refused"]
     assert "database events exists with the Atomic engine" in refused
+
+
+def test_a_replica_refuses_a_declared_database_cloudfall_did_not_create() -> None:
+    row = '{"name": "events", "engine": "Replicated", "comment": ""}'
+    plan = ACCOUNTS.replica_database_plan(
+        {"databases": [row]},
+        {
+            "databases": [EVENTS],
+            "managedComment": "cloudfall-managed",
+            "databasePath": "/clickhouse/databases/",
+        },
+    )
+    assert plan["create"] == []
+    (refused,) = plan["refused"]
+    assert "database events exists and Cloudfall did not create it" in refused
