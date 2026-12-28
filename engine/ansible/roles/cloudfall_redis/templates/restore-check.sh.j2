@@ -3,13 +3,15 @@
 # Verifies the newest RDB snapshot is structurally restorable.
 set -euo pipefail
 
-backup_directory="{{ cloudfall_redis_service.backup.directory }}"
+# Each declared value is one literal shell word (#807).
+service={{ cloudfall_redis_service.id | quote }}
+backup_directory={{ cloudfall_redis_service.backup.directory | quote }}
 
 latest="$(find "${backup_directory}" -name 'redis-*.rdb' -type f \
   | sort | tail -n 1)"
 if [ -z "${latest}" ]; then
-  echo "no backup found for {{ cloudfall_redis_service.id }}" >&2
+  echo "no backup found for ${service}" >&2
   exit 1
 fi
 redis-check-rdb "${latest}"
-echo "restore check passed for {{ cloudfall_redis_service.id }}: ${latest}"
+echo "restore check passed for ${service}: ${latest}"

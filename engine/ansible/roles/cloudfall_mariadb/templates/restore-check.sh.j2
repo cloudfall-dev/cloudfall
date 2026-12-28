@@ -13,7 +13,9 @@ set -euo pipefail
 shopt -s nullglob
 export LC_ALL=C
 
-backup_directory="{{ cloudfall_mariadb_service.backup.directory }}"
+# Each declared value is one literal shell word (#807).
+service={{ cloudfall_mariadb_service.id | quote }}
+backup_directory={{ cloudfall_mariadb_service.backup.directory | quote }}
 # A declared database name has no "-" (service.schema.json), so the scratch
 # database is never one of them; the comment marks it as the drill's own.
 scratch="cloudfall-restore-check"
@@ -134,7 +136,7 @@ held="$(client --execute "
     AND SCHEMA_NAME NOT LIKE '{{ cloudfall_mariadb_no_database_pattern }}'
   ORDER BY SCHEMA_NAME")"
 if [ -z "${held}" ]; then
-  echo "replica {{ cloudfall_mariadb_service.id }} holds no database to check" >&2
+  echo "replica ${service} holds no database to check" >&2
   exit 1
 fi
 databases=()
@@ -145,10 +147,10 @@ for database in "${databases[@]}"; do
   drill "${database}"
 done
 {% elif cloudfall_mariadb_service.mariadb.databases | length == 0 %}
-echo "service {{ cloudfall_mariadb_service.id }} declares no database to check" >&2
+echo "service ${service} declares no database to check" >&2
 exit 1
 {% else %}
 {% for database in cloudfall_mariadb_service.mariadb.databases %}
-drill "{{ database.name }}"
+drill {{ database.name | quote }}
 {% endfor %}
 {% endif %}
