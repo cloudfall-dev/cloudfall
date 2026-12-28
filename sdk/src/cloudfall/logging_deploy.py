@@ -627,13 +627,18 @@ def read_requests(
                 f"expected {source}"
             )
             raise LoggingDeployError(ERROR_REQUEST_MISSING, message)
-        content = json.loads(source.read_text(encoding="utf-8"))
+        message = f"{source} is not a signing request report"
+        try:
+            content = json.loads(source.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as error:
+            raise LoggingDeployError(ERROR_REQUEST_MISSING, message) from error
+        if not isinstance(content, dict):
+            raise LoggingDeployError(ERROR_REQUEST_MISSING, message)
         request = content.get("request")
         certificate = content.get("certificate")
         if not isinstance(request, str) or not (
             certificate is None or isinstance(certificate, str)
         ):
-            message = f"{source} is not a signing request report"
             raise LoggingDeployError(ERROR_REQUEST_MISSING, message)
         held[(server.value, spec.name.value)] = HeldCertificate(request, certificate)
     return held
