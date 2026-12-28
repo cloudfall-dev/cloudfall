@@ -75,6 +75,34 @@ def test_component_install_root_must_stay_below_application_root(
 
 
 @pytest.mark.parametrize(
+    "install_root",
+    [
+        r'"/srv/apps/crm/back\nend"',
+        r'"/srv/apps/crm/back\rend"',
+        r'"/srv/apps/crm/back\"end"',
+    ],
+    ids=["newline", "carriage-return", "double-quote"],
+)
+def test_component_install_root_holding_what_a_unit_file_cannot_carry_is_refused(
+    tmp_path: Path, install_root: str
+) -> None:
+    """The unit file names the install root; a line break or ``"`` breaks it (#829)."""
+    project_directory = tmp_path / "config"
+    copy_examples(project_directory)
+    component_path = project_directory / "components" / "crm-backend.yaml"
+    component = component_path.read_text(encoding="utf-8").replace(
+        "installRoot: /srv/apps/crm/backend", f"installRoot: {install_root}"
+    )
+    component_path.write_text(component, encoding="utf-8")
+
+    with pytest.raises(ConfigValidationError) as error:
+        validate_config(project_directory, SCHEMAS)
+
+    assert error.value.issue.code == "component_install_root_unit_unsafe"
+    assert error.value.issue.field_path == ("spec", "deployment", "installRoot")
+
+
+@pytest.mark.parametrize(
     ("original", "replacement", "field"),
     [
         ("type: python", "type: node", "type"),

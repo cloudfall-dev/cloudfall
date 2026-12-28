@@ -476,6 +476,24 @@ def test_a_rollback_under_an_install_root_with_a_percent_sign_restores_its_envir
     assert host.unit_environment.read_text(encoding="utf-8") == "STATE=previous\n"
 
 
+@pytest.mark.parametrize("root", [r"a%q\b", r"a%q\1", r"a\q"])
+def test_a_rollback_under_an_install_root_with_a_backslash_restores_its_environment(
+    tmp_path: Path, root: str
+) -> None:
+    """The line is written as is, not read as a regex replacement (#829)."""
+    host = _Host(tmp_path, root=root)
+    host.release(PREVIOUS)
+    host.current.symlink_to(host.release(RELEASE))
+    host.environment_file(PREVIOUS, "STATE=previous\n")
+    host.install_unit(host.environment_file(RELEASE, "STATE=bad\n"))
+
+    exit_code, output = _rollback(host, PREVIOUS)
+
+    assert exit_code == 0, output
+    assert host.unit_environment == host.environment / f"{COMPONENT_ID}.{PREVIOUS}.env"
+    assert host.unit_environment.read_text(encoding="utf-8") == "STATE=previous\n"
+
+
 def test_a_rollback_to_a_release_without_its_own_environment_names_the_legacy_one(
     tmp_path: Path,
 ) -> None:
