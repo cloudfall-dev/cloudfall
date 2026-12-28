@@ -1,0 +1,3 @@
+### Breaking
+
+- `cloudfall config validate` now counts the port an Elasticsearch `Service` with `remoteAccess` listens on at `remoteAccess.listenAddress`, where `elasticsearch.yml` binds HTTP as well as on loopback, and refuses with `service_port_conflict` another listener on that port at that address, such as a cluster node's transport port or a `clientAccess` port when the listen address is the server's IPv4. Before, it passed, and the second listener failed to start on the server. If your project is refused after upgrading, move `spec.bind.port` of the Elasticsearch `Service` or the other listener's port (#906)

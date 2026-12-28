@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from ipaddress import IPv4Address, IPv6Network, ip_address, ip_network
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, ClassVar, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -700,7 +700,7 @@ class StateValidator:
         _validate_receiver_webhook_urls(documents)
         _validate_reserved_alert_rule_ids(documents, index)
         _validate_logging_uniqueness(documents)
-        listeners = _validate_service_uniqueness(documents)
+        listeners = _validate_service_uniqueness(documents, index)
         _validate_logging_gateway_ports(documents, listeners)
         _validate_logging_listeners(documents, listeners)
         _validate_elasticsearch_files(documents, project_directory)
@@ -2624,18 +2624,40 @@ _ALLOY_HTTP_PORT = TcpPort(12345)
 _BIND_PORT_FIELD = ("spec", "bind", "port")
 
 
-class _ListenAddress(StrEnum):
+class _ListenScope(StrEnum):
+    """Which addresses of its server a listener binds (#808, #906)."""
+
+    EVERY = "every address"
+    SERVER = "the server's IPv4"
+    ADDRESS = "one address"
+
+
+@dataclass(frozen=True, slots=True)
+class _ListenAddress:
     """The address a listener binds its port on, on its server (#808).
 
     Linux lets two sockets bind one port on two different specific
     addresses, so two listeners clash only when one takes every address or
     both take the same one. ``SERVER`` is the server's own IPv4, where the
-    roles put the ports other nodes or ``clientAccess`` sources reach.
+    roles put the ports other nodes or ``clientAccess`` sources reach; a
+    listener at one ``ADDRESS`` records the IP it binds (#906).
     """
 
-    LOOPBACK = "127.0.0.1"
-    EVERY = "every address"
-    SERVER = "the server's IPv4"
+    scope: _ListenScope
+    ip: IpAddress | None = None
+
+    LOOPBACK: ClassVar[_ListenAddress]
+    EVERY: ClassVar[_ListenAddress]
+    SERVER: ClassVar[_ListenAddress]
+
+    def __post_init__(self) -> None:
+        """Require an IP for one address, a specific one, and none otherwise."""
+        if (self.scope is _ListenScope.ADDRESS) != (self.ip is not None):
+            message = f"a listener at {self.scope} cannot record IP {self.ip}"
+            raise ValueError(message)
+        if self.ip is not None and self.ip.is_unspecified:
+            message = f"{self.ip.value} is every address, not one"
+            raise ValueError(message)
 
     @classmethod
     def declared(cls, raw: object) -> _ListenAddress:
@@ -2646,18 +2668,54 @@ class _ListenAddress(StrEnum):
         address = ip_address(raw)
         if address.is_unspecified:
             return cls.EVERY
-        if address == IPv4Address(cls.LOOPBACK.value):
+        if address == IPv4Address(_LOOPBACK_IP.value):
             return cls.LOOPBACK
         message = f"listenAddress {raw} is not 127.0.0.1, 0.0.0.0 or ::"
         raise ValueError(message)
 
+    @classmethod
+    def bound(cls, ip: IpAddress, server_ipv4: IpAddress | None) -> _ListenAddress:
+        """Return where a socket bound to ``ip`` listens.
+
+        ``server_ipv4`` is the server's IPv4 where the inventory declares it;
+        where it doesn't, ``ip`` stays one address apart from ``SERVER``, so
+        no project is refused on a guess.
+        """
+        if ip.is_unspecified:
+            return cls.EVERY
+        if ip == server_ipv4:
+            return cls.SERVER
+        return cls(_ListenScope.ADDRESS, ip)
+
     def overlaps(self, other: _ListenAddress) -> bool:
         """Return whether a socket here and one at ``other`` share a port."""
         return (
-            self is _ListenAddress.EVERY
-            or other is _ListenAddress.EVERY
-            or self is other
+            self.scope is _ListenScope.EVERY
+            or other.scope is _ListenScope.EVERY
+            or self == other
         )
+
+
+_LOOPBACK_IP = IpAddress("127.0.0.1")
+_ListenAddress.LOOPBACK = _ListenAddress(_ListenScope.ADDRESS, _LOOPBACK_IP)
+_ListenAddress.EVERY = _ListenAddress(_ListenScope.EVERY)
+_ListenAddress.SERVER = _ListenAddress(_ListenScope.SERVER)
+
+
+def _declared_server_ipv4(server: ResourceDocument) -> IpAddress | None:
+    """Return the server's IPv4 where the inventory declares it.
+
+    Its ``network`` block's IPv4, else an IPv4 ``address``, as
+    ``transport_address`` reads it for the Elasticsearch transport.
+    """
+    spec = _required_mapping(server.content, "spec", server.source)
+    if "network" in spec:
+        network = _required_mapping(spec, "network", server.source)
+        return IpAddress.from_boundary(network.get("ipv4"))
+    address = spec.get("address")
+    if _is_ipv4(address):
+        return IpAddress.from_boundary(address)
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2714,6 +2772,7 @@ def _claim_port(
 
 def _validate_service_uniqueness(
     documents: Sequence[ResourceDocument],
+    index: Mapping[ResourceKey, ResourceDocument],
 ) -> _Listeners:
     """Refuse two listeners on one server's port; return every service listener."""
     placements: dict[tuple[ResourceId, str], ResourceDocument] = {}
@@ -2729,7 +2788,9 @@ def _validate_service_uniqueness(
         server_id = _resource_id_value(spec, "server", document.source)
         raw_kind, raw_port = _service_kind_and_port(document, spec)
         if raw_kind == "elasticsearch":
-            _claim_elasticsearch_nodes(document, spec, raw_port, nodes_taken, ports)
+            _claim_elasticsearch_nodes(
+                document, spec, raw_port, index, nodes_taken=nodes_taken, ports=ports
+            )
             continue
         if raw_kind == ServiceKind.RABBITMQ.value:
             _claim_rabbitmq_nodes(document, spec, raw_port, rabbitmq_nodes, ports)
@@ -2966,24 +3027,28 @@ def _node_field(
     return ("spec", "server")
 
 
-def _claim_elasticsearch_nodes(
+def _claim_elasticsearch_nodes(  # noqa: PLR0913
     document: ResourceDocument,
     spec: Mapping[str, object],
     port: TcpPort,
+    index: Mapping[ResourceKey, ResourceDocument],
+    *,
     nodes_taken: dict[ResourceId, ResourceDocument],
     ports: _Listeners,
 ) -> None:
     """Refuse a node already in another cluster, or a port another holds.
 
     The Debian package runs one Elasticsearch instance per host. Every node
-    listens on the service's port on loopback, and a node of a cluster, two
-    nodes or ``existingCluster``, on the transport port too, at the server's
-    IPv4 alone (``transport.host``); a node of one leaves its transport port
+    listens on the service's port on loopback, with ``remoteAccess`` on its
+    listen address too (``http.host``), and a node of a cluster, two nodes
+    or ``existingCluster``, on the transport port too, at the server's IPv4
+    alone (``transport.host``); a node of one leaves its transport port
     unset, so it takes the first free one.
     """
     elasticsearch = _required_mapping(spec, "elasticsearch", document.source)
     nodes = _elasticsearch_nodes(document, spec)
     cluster = len(nodes) > 1 or "existingCluster" in elasticsearch
+    remote_ip = _elasticsearch_remote_ip(document, elasticsearch)
     for position, node in enumerate(nodes):
         if node in nodes_taken:
             raise _elasticsearch_refusal(
@@ -3016,6 +3081,43 @@ def _claim_elasticsearch_nodes(
                     _ListenAddress.SERVER,
                 ),
             )
+        if remote_ip is None:
+            continue
+        server = index[ResourceKey(kind=ResourceKind.SERVER, resource_id=node)]
+        remote = _ListenAddress.bound(remote_ip, _declared_server_ipv4(server))
+        if remote == _ListenAddress.LOOPBACK:
+            # The client listener's own socket, which http.host names twice
+            continue
+        _claim_port(
+            ports,
+            node,
+            port,
+            _Listener(
+                document,
+                _PortRole.HTTP,
+                (*_ELASTICSEARCH_PATH, "remoteAccess", "listenAddress"),
+                remote,
+            ),
+        )
+
+
+def _elasticsearch_remote_ip(
+    document: ResourceDocument, elasticsearch: Mapping[str, object]
+) -> IpAddress | None:
+    """Return the address ``remoteAccess`` adds to ``http.host``, if declared."""
+    if "remoteAccess" not in elasticsearch:
+        return None
+    remote_access = _required_mapping(elasticsearch, "remoteAccess", document.source)
+    try:
+        return IpAddress.from_boundary(remote_access.get("listenAddress"))
+    except (TypeError, ValueError) as error:
+        issue = ValidationIssue(
+            code="internal_state_shape_invalid",
+            message=f"validated remoteAccess listenAddress is invalid: {error}",
+            source=document.source,
+            field_path=(*_ELASTICSEARCH_PATH, "remoteAccess", "listenAddress"),
+        )
+        raise ConfigValidationError(issue) from error
 
 
 def _validate_elasticsearch_files(
