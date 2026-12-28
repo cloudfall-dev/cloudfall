@@ -16,8 +16,15 @@ if [[ $# -ne 1 ]]; then
 fi
 unit=$1
 
+# The failed run's lines alone when systemd (250+) names its invocation, so
+# lines of earlier successful runs never read as part of the failure
+if [[ -n "${MONITOR_INVOCATION_ID:-}" ]]; then
+  journal_filter=("_SYSTEMD_INVOCATION_ID=${MONITOR_INVOCATION_ID}")
+else
+  journal_filter=(--unit "$unit")
+fi
 # A journal that can't be read still alerts, with journalctl's own error
-if ! journal=$(journalctl --unit "$unit" --lines 20 --no-pager --output cat 2>&1); then
+if ! journal=$(journalctl "${journal_filter[@]}" --lines 20 --no-pager --output cat 2>&1); then
   journal="journalctl failed: ${journal}"
 fi
 # Telegram takes 4096 characters: past 3500, keep the newest
