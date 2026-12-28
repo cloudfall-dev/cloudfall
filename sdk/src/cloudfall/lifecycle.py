@@ -1241,8 +1241,8 @@ def services_passwords(
         decrypt=provider.decrypt or sops_decrypt,
         encrypt=sops_encrypt,
     )
-    require_target_keys(inventory, store)
     try:
+        require_target_keys(inventory, store)
         return ServicesSecrets(
             owned_role_passwords(owned_databases(inventory), provider),
             elasticsearch_account_passwords(

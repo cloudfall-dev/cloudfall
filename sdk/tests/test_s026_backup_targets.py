@@ -522,6 +522,31 @@ def test_s026_2_services_converge_without_the_key_stops_before_any_change(
     assert getattr(answer, "context", {})["code"] == "INPUT_REQUIRED"
 
 
+def test_s026_2_an_unreadable_key_file_stops_the_converge_as_a_services_secret(
+    tmp_path: Path,
+) -> None:
+    project = _project(tmp_path, off_host=_off_host())
+    (project / KEY_FILE).parent.mkdir(parents=True)
+    (project / KEY_FILE).write_text(f"{LOGIN_KEY}\n", encoding="utf-8")
+    recorder = Recorder()
+
+    with pytest.raises(LifecycleError) as error:
+        converge_services(
+            EngineContext(
+                project_directory=project,
+                schema_directory=SCHEMAS,
+                engine_directory=ROOT / "engine",
+                inventory_file=project / "tmp" / "ansible-inventory.json",
+                run=recorder,
+            ),
+            SopsSecretProvider(secrets_directory=project / "secrets"),
+        )
+
+    assert error.value.code == "lifecycle_services_secret_unavailable"
+    assert LOGIN_KEY not in error.value.detail
+    assert recorder.steps == []
+
+
 def test_s026_2_services_converge_runs_once_the_key_is_stored(
     tmp_path: Path,
 ) -> None:
