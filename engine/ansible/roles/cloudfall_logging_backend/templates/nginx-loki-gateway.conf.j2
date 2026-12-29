@@ -1,6 +1,8 @@
 server {
 {% if cloudfall_logging_backend_stack.gateway.listenAddress == '::' %}
-    listen [::]:{{ cloudfall_logging_backend_stack.gateway.port }} ssl;
+{#- nginx binds [::] to IPv6 alone by default; collectors reach the gateway at
+    the backend's IPv4 or 127.0.0.1, so :: takes the port on both (#908). #}
+    listen [::]:{{ cloudfall_logging_backend_stack.gateway.port }} ssl ipv6only=off;
 {% else %}
     listen {{ cloudfall_logging_backend_stack.gateway.listenAddress }}:{{ cloudfall_logging_backend_stack.gateway.port }} ssl;
 {% endif %}
