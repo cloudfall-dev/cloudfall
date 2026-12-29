@@ -450,6 +450,72 @@ def test_a_volume_the_provider_refuses_stops_before_services(tmp_path: Path) -> 
     assert "h1 wrote no volume report" in error.value.detail
 
 
+@pytest.mark.parametrize(
+    ("key", "text"),
+    [
+        ("vgs", "not json"),
+        ("vgs", "[]"),
+        ("pvs", '{"report": 1}'),
+        ("pvs", '{"report": [{"pv": [1]}]}'),
+        ("pvs", '{"report": [{"pv": [{"pv_name": "/dev/sdz1"}]}]}'),
+        ("lvs", '{"lv": []}'),
+        ("lvs", '{"report": [{"lv": [{"vg_name": "vg_data"}]}]}'),
+    ],
+    ids=[
+        "not json",
+        "not an object",
+        "report not a list",
+        "row not an object",
+        "row without a field",
+        "no report",
+        "lv row without a field",
+    ],
+)
+def test_a_malformed_volume_report_stops_before_services(
+    tmp_path: Path, key: str, text: str
+) -> None:
+    """#889: the converge's own refusal, naming the server and file, not a crash."""
+    project = write_project(tmp_path / "project", elasticsearch_service())
+    accounts = project / "secrets" / "production" / "services" / "search-main.env"
+    accounts.parent.mkdir(parents=True)
+    accounts.write_text(ACCOUNTS, encoding="utf-8")
+    nodes = FakeNodes()
+
+    def malformed(step: ExecutionStep) -> Finished:
+        if "--extra-vars" not in step.argv:
+            return Finished()
+        extra = json.loads(step.argv[step.argv.index("--extra-vars") + 1])
+        playbook = Path(step.argv[-1]).name
+        if playbook == "services.yml":
+            pytest.fail("services.yml ran after a malformed volume report")
+        nodes.answer(playbook, extra)
+        if playbook == "logging-volumes.yml":
+            source = Path(extra["cloudfall_volume_report_directory"]) / "h1.json"
+            report = json.loads(source.read_text(encoding="utf-8"))
+            source.write_text(json.dumps({**report, key: text}), encoding="utf-8")
+        return Finished()
+
+    with pytest.raises(LifecycleError) as error:
+        converge_services(
+            EngineContext(
+                project_directory=project,
+                schema_directory=SCHEMAS,
+                engine_directory=ENGINE,
+                inventory_file=project / "tmp" / "ansible-inventory.json",
+                run=malformed,
+            ),
+            SopsSecretProvider(
+                secrets_directory=project / "secrets", decrypt=_plaintext
+            ),
+        )
+
+    assert error.value.code == "volume_refused"
+    assert error.value.context["server"] == "h1"
+    assert "h1.json is not a volume report" in error.value.detail
+    assert text not in error.value.detail
+    assert error.value.__cause__ is not None
+
+
 # proves: S-012-5
 def test_s012_5_the_s3_keys_reach_services_yml_as_staged_files_only(
     tmp_path: Path,

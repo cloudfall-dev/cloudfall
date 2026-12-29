@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from cloudfall.domain import BlockDevicePath
 from cloudfall.requirements import ServerRequirements, VolumeRequirement
@@ -45,6 +45,14 @@ class VolumeRefusedError(RuntimeError):
         self.pool = pool
         self.reason = reason
         self.code = ERROR_REFUSED
+
+
+class VolumeReportError(TypeError):
+    """A host's volume report that is not what ``logging-volumes.yml`` writes.
+
+    The message names the field, never its content. ``read_facts`` and
+    ``plan_volumes`` turn it into a ``VolumeRefusedError`` naming the server.
+    """
 
 
 class VolumeAction(StrEnum):
@@ -99,22 +107,22 @@ class DeviceResolution:
         """Read one entry of a report's ``devices``; refuse a malformed one."""
         if not isinstance(value, dict):
             message = f"volume report device entry for {path!r} is not an object"
-            raise TypeError(message)
+            raise VolumeReportError(message)
         device = value.get("device")
         error = value.get("error")
         if device is None and isinstance(error, str):
             return cls(None, error)
         if isinstance(device, str) and device.startswith("/") and error is None:
             return cls(device, None)
-        message = f"volume report device entry for {path!r} is malformed: {value!r}"
-        raise TypeError(message)
+        message = f"volume report device entry for {path!r} is malformed"
+        raise VolumeReportError(message)
 
 
 def parse_devices(content: object) -> dict[str, DeviceResolution]:
     """Return each resolved path of a report's or an observation's ``devices``."""
     if not isinstance(content, dict):
         message = "volume report field 'devices' is not an object"
-        raise TypeError(message)
+        raise VolumeReportError(message)
     return {
         str(path): DeviceResolution.from_boundary(str(path), value)
         for path, value in content.items()
@@ -173,6 +181,23 @@ def read_reports(
     return reports
 
 
+def read_facts(
+    directory: Path, servers: tuple[ServerRequirements, ...]
+) -> dict[str, dict[str, object]]:
+    """Read each server's report and turn it into facts; refuse a malformed one.
+
+    The refusal names the server and the file, never what the file holds.
+    """
+    facts: dict[str, dict[str, object]] = {}
+    for server, report in read_reports(directory, servers).items():
+        try:
+            facts[server] = normalize_report(report)
+        except VolumeReportError as error:
+            message = f"{directory / f'{server}.json'} is not a volume report: {error}"
+            raise VolumeRefusedError(server, "-", message) from error
+    return facts
+
+
 def normalize_report(raw: dict[str, object]) -> dict[str, object]:
     """Turn what the host printed (LVM's JSON reports, blkid, findmnt) into facts.
 
@@ -182,13 +207,15 @@ def normalize_report(raw: dict[str, object]) -> dict[str, object]:
     ``devices``: what ``realpath -e`` made of each declared pool path and each
     physical volume LVM names (#293).
     """
+    vgs = "volume report field 'vgs'"
     groups: dict[str, object] = {
-        str(row["vg_name"]): {} for row in _rows(raw, "vgs", "vg")
+        _field(row, "vg_name", vgs): {} for row in _rows(raw, "vgs", "vg")
     }
+    pvs = "volume report field 'pvs'"
     physical = {
-        str(row["pv_name"]): {
-            "volumeGroup": str(row["vg_name"]) or None,
-            "freeBytes": int(str(row["pv_free"]) or "0"),
+        _field(row, "pv_name", pvs): {
+            "volumeGroup": _field(row, "vg_name", pvs) or None,
+            "freeBytes": _bytes(_field(row, "pv_free", pvs) or "0", "pv_free", pvs),
         }
         for row in _rows(raw, "pvs", "pv")
     }
@@ -221,15 +248,15 @@ def parse_logical_volumes(text: str) -> dict[str, dict[str, object]]:
     A raid1 volume's physical volumes come from its hidden images; health is
     ``lv_health_status``, empty when the volume is healthy or not reported.
     """
+    lvs = "lvs output"
     rows = {
-        (str(row["vg_name"]), str(row["lv_name"])): row
-        for section in _lvm_json(text, "lvs output")["report"]
-        for row in section.get("lv", [])
+        (_field(row, "vg_name", lvs), _field(row, "lv_name", lvs)): row
+        for row in _report_rows(text, lvs, "lv")
     }
     return {
         f"{group}/{name}": {
-            "type": str(row["segtype"]),
-            "sizeBytes": int(str(row["lv_size"])),
+            "type": _field(row, "segtype", lvs),
+            "sizeBytes": _bytes(_field(row, "lv_size", lvs), "lv_size", lvs),
             "devices": sorted(_devices(group, name, rows)),
             "mapper": str(row.get("lv_dm_path", "")) or None,
             "health": str(row.get("lv_health_status", "")),
@@ -243,34 +270,82 @@ def _text(raw: dict[str, object], key: str) -> str:
     text = raw.get(key)
     if not isinstance(text, str):
         message = f"volume report has no {key} output"
-        raise TypeError(message)
+        raise VolumeReportError(message)
     return text
 
 
 def _rows(raw: dict[str, object], key: str, kind: str) -> list[dict[str, object]]:
-    text = raw.get(key)
-    if not isinstance(text, str):
-        message = f"volume report has no {key} output"
-        raise TypeError(message)
-    report = _lvm_json(text, f"volume report field {key!r}")["report"]
-    return [row for section in report for row in section.get(kind, [])]
+    return _report_rows(_text(raw, key), f"volume report field {key!r}", kind)
 
 
-def _lvm_json(text: str, name: str) -> Any:  # noqa: ANN401 - LVM's decoded JSON
+def _report_rows(text: str, name: str, kind: str) -> list[dict[str, object]]:
+    """Return the ``kind`` rows of an LVM JSON report; refuse any other shape."""
+    content = _lvm_json(text, name)
+    report = content.get("report") if isinstance(content, dict) else None
+    if not isinstance(report, list):
+        message = f"{name} is not an LVM report"
+        raise VolumeReportError(message)
+    rows: list[dict[str, object]] = []
+    for section in report:
+        found = section.get(kind, []) if isinstance(section, dict) else None
+        if not isinstance(found, list) or not all(
+            isinstance(row, dict) for row in found
+        ):
+            message = f"{name} is not an LVM report"
+            raise VolumeReportError(message)
+        rows.extend(found)
+    return rows
+
+
+def _field(row: dict[str, object], key: str, name: str) -> str:
+    value = row.get(key)
+    if not isinstance(value, str):
+        message = f"{name} has a row without a {key} string"
+        raise VolumeReportError(message)
+    return value
+
+
+_BYTE_COUNT_DIGITS = 20
+"""Digits in the largest byte count LVM reports (2**64 - 1)."""
+
+
+def _bytes(value: str, key: str, name: str) -> int:
+    digits = value.isascii() and value.isdigit()
+    if not digits or len(value) > _BYTE_COUNT_DIGITS:
+        message = f"{name} has a {key} that is not a byte count"
+        raise VolumeReportError(message)
+    return int(value)
+
+
+def _lvm_json(text: str, name: str) -> object:
     """Decode what an LVM command printed on the host; refuse what is not JSON."""
     try:
-        return json.loads(text)
+        content: object = json.loads(text)
     except (ValueError, RecursionError) as error:
         # ValueError: not JSON, or an integer past the digit limit
         # RecursionError: nesting too deep to decode
         message = f"{name} is not JSON"
-        raise TypeError(message) from error
+        raise VolumeReportError(message) from error
+    return content
+
+
+_HIDDEN_IMAGE_DEPTH = 16
+"""Hidden images an LV may sit on through; LVM nests a few (thin pool on raid1)."""
 
 
 def _devices(
-    group: str, name: str, rows: dict[tuple[str, str], dict[str, object]]
+    group: str,
+    name: str,
+    rows: dict[tuple[str, str], dict[str, object]],
+    through: frozenset[str] = frozenset(),
 ) -> set[str]:
     """Return the physical volumes an LV sits on, through raid1's hidden images."""
+    if name in through:
+        message = f"lvs output has {group}/{name} with devices that loop back to it"
+        raise VolumeReportError(message)
+    if len(through) > _HIDDEN_IMAGE_DEPTH:
+        message = f"lvs output nests hidden images deeper than {_HIDDEN_IMAGE_DEPTH}"
+        raise VolumeReportError(message)
     found: set[str] = set()
     for part in str(rows[group, name].get("devices", "")).split(","):
         device = part.strip().rsplit("(", 1)[0]
@@ -281,7 +356,7 @@ def _devices(
             continue
         hidden = f"[{device}]"
         if (group, hidden) in rows:
-            found |= _devices(group, hidden, rows)
+            found |= _devices(group, hidden, rows, through | {name})
     return found
 
 
@@ -292,7 +367,12 @@ def plan_volumes(
     """Decide every volume's action, or refuse before anything changes."""
     planned: list[PlannedVolume] = []
     for server, spec in _volumes(servers):
-        planned.append(_plan(server, spec, reports[server]))
+        try:
+            planned.append(_plan(server, spec, reports[server]))
+        except VolumeReportError as error:
+            # A path entry the host wrote is read only here, not by read_facts
+            pool = spec.pool.resource_id.value
+            raise VolumeRefusedError(server, pool, str(error)) from error
     _check_free_space(planned, reports)
     return planned
 
@@ -363,7 +443,7 @@ def _devices_of(report: dict[str, object]) -> dict[str, DeviceResolution]:
         isinstance(item, DeviceResolution) for item in devices.values()
     ):
         message = "volume report field 'devices' is not a resolved device map"
-        raise TypeError(message)
+        raise VolumeReportError(message)
     return devices
 
 
@@ -528,7 +608,7 @@ def _mapping(content: dict[str, object], key: str) -> dict[str, object]:
     value = content.get(key)
     if not isinstance(value, dict):
         message = f"volume report field {key!r} is not an object"
-        raise TypeError(message)
+        raise VolumeReportError(message)
     return value
 
 
@@ -536,5 +616,5 @@ def _integer(content: dict[str, object], key: str) -> int:
     value = content.get(key)
     if isinstance(value, bool) or not isinstance(value, int):
         message = f"volume report field {key!r} is not an integer"
-        raise TypeError(message)
+        raise VolumeReportError(message)
     return value

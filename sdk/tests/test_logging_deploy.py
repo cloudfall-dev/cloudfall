@@ -105,6 +105,9 @@ if args[-1].endswith("logging-volumes.yml"):
                 + [path for item in items for path in item["physicalVolumes"]]
             }},
         }}
+        # A host's report with fields it garbled, as JSON by field name
+        garbled = os.environ.get("CLOUDFALL_TEST_VOLUME_FIELDS", "{{}}")
+        content.update(json.loads(garbled))
         with open(os.path.join(root, server + ".json"), "w") as out:
             json.dump(content, out)
     sys.exit(0)
@@ -970,5 +973,43 @@ def test_a_refused_volume_stops_the_deploy_before_any_host_change(
     assert error["context"]["server"] == "h1"
     assert error["context"]["pool"] == "data"
     assert "vg_data does not exist" in error["context"]["reason"]
+    assert not (tmp_path / "record.json.requests").exists()
+    assert not (tmp_path / "record.json").exists()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"vgs": "not json"}, {"vgs": "[]"}, {"lvs": '{"lv": []}'}],
+    ids=["not json", "not an object", "no report"],
+)
+def test_a_malformed_volume_report_ends_the_deploy_with_its_own_error(
+    tmp_path: Path, fields: dict[str, str]
+) -> None:
+    """#889: a field the host garbled is refused, naming the server and file."""
+    project, environment = _project(tmp_path)
+    environment["CLOUDFALL_TEST_VOLUME_FIELDS"] = json.dumps(fields)
+    code, _ = _cloudfall(
+        project,
+        environment,
+        "secrets",
+        "input",
+        "smtp-password-operations-email",
+        "--owner",
+        "operations",
+        "--value-from-env",
+        "CLOUDFALL_TEST_SMTP",
+    )
+    assert code == 0
+
+    code, envelope = _cloudfall(project, environment, "logging", "deploy", "--yes")
+
+    assert code == 4
+    error = envelope["error"]
+    assert isinstance(error, dict)
+    assert error["context"]["code"] == "volume_refused"
+    assert error["context"]["server"] == "h1"
+    assert "h1.json is not a volume report" in error["context"]["reason"]
+    (text,) = fields.values()
+    assert text not in f"{error['message']} {error['context']['reason']}"
     assert not (tmp_path / "record.json.requests").exists()
     assert not (tmp_path / "record.json").exists()

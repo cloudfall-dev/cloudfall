@@ -61,9 +61,8 @@ from cloudfall.volumes import (
     REPORT_DIRECTORY_VARIABLE,
     VolumeRefusedError,
     actions_by_server,
-    normalize_report,
     plan_volumes,
-    read_reports,
+    read_facts,
     volume_requests,
 )
 from cloudfall.volumes import (
@@ -284,10 +283,7 @@ def _volume_actions(
                 REPORT_DIRECTORY_VARIABLE: reports,
             },
         )
-        facts = {
-            server: normalize_report(report)
-            for server, report in read_reports(Path(reports), servers).items()
-        }
+        facts = read_facts(Path(reports), servers)
     return actions_by_server(plan_volumes(servers, facts))
 
 

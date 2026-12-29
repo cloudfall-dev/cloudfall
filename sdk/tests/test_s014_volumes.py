@@ -14,6 +14,7 @@ from cloudfall.validation import validate_config
 from cloudfall.volumes import (
     VolumeAction,
     VolumeRefusedError,
+    VolumeReportError,
     actions_by_server,
     normalize_report,
     plan_volumes,
@@ -367,6 +368,37 @@ def test_lvm_output_that_cannot_be_parsed_is_refused(key: str, text: str) -> Non
         normalize_report({**_raw(), key: text})
 
     assert refused.value.__cause__ is not None
+
+
+def test_a_size_past_the_integer_digit_limit_is_refused() -> None:
+    """#889: a byte count too long to convert is the report's error, not a crash."""
+    with pytest.raises(VolumeReportError, match="lv_size that is not a byte count"):
+        normalize_report(_raw(lvs=[{**_linear("lv_loki", GIB), "lv_size": "9" * 5000}]))
+
+
+def test_hidden_images_that_name_each_other_are_refused() -> None:
+    """#889: devices that loop back are the report's error, not a recursion crash."""
+    looped = {**_linear("[lv_loki_rimage_0]", GIB), "devices": "lv_loki_rimage_0(0)"}
+    raw = _raw(
+        lvs=[{**_linear("lv_loki", GIB), "devices": "lv_loki_rimage_0(0)"}, looped]
+    )
+
+    with pytest.raises(VolumeReportError, match="devices that loop"):
+        normalize_report(raw)
+
+
+def test_hidden_images_nested_past_the_recursion_limit_are_refused() -> None:
+    """#889: a chain of hidden images too deep to follow is refused, not a crash."""
+    chain = [
+        {**_linear(f"[lv_loki_image_{n}]", GIB), "devices": f"lv_loki_image_{n + 1}(0)"}
+        for n in range(5000)
+    ]
+    raw = _raw(
+        lvs=[{**_linear("lv_loki", GIB), "devices": "lv_loki_image_0(0)"}, *chain]
+    )
+
+    with pytest.raises(VolumeReportError, match="nests hidden images deeper"):
+        normalize_report(raw)
 
 
 def test_s014_7_a_missing_volume_group_is_refused() -> None:
