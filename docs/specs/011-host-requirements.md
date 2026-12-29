@@ -303,9 +303,11 @@ Landed, slice by slice:
   says `stale` past 24 hours. With no observation, or none of a type, a state is `unchecked`
   (`unobserved`). This replaces the project-only reading and the `unchecked` of the slices
   above
-- Gateway name state (cloudfall-dev/cloudfall#795): `inspect` records, as `hostsFile`, the
-  `/etc/hosts` lines the DNS provider wrote (those marked `# cloudfall logging gateway`), and
-  the plan states the `dns-name` from the observation of every collector that pins it: `met`
+- Gateway name state (cloudfall-dev/cloudfall#795): `inspect` records, as `hostsFile`, each
+  name an `/etc/hosts` line marked `# cloudfall logging gateway` pins, with the address the
+  resolver may use: read from every uncommented line naming it (in any case, marked or not), the
+  pin's address when all agree, else the first that differs, so a stale unmarked line shows the
+  pin as not held. The plan states the `dns-name` from the observation of every collector that pins it: `met`
   when each pins the name to the address the deploy would write, `will-create` when one lacks
   that pin or pins another address (`observation`). A collector without an observation, or with
   one taken before this evidence existed, leaves it `unchecked` (`unobserved`), as does a name no

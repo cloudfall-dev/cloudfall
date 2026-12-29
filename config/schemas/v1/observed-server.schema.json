@@ -846,7 +846,7 @@
           }
         },
         "hostsFile": {
-          "description": "The hosts-file lines the DNS provider wrote, each pinning a name to an address (S-011-2)",
+          "description": "Each name a DNS provider's marked hosts-file line pins, with the address the resolver may use: read from every uncommented line naming it (in any case, marked or not), the pin's address when all agree, else the first that differs (S-011-2)",
           "type": "object",
           "properties": {
             "path": {
