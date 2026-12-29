@@ -329,6 +329,10 @@ def _lvm_json(text: str, name: str) -> object:
     return content
 
 
+_HIDDEN_IMAGE_DEPTH = 16
+"""Hidden images an LV may sit on through; LVM nests a few (thin pool on raid1)."""
+
+
 def _devices(
     group: str,
     name: str,
@@ -338,6 +342,9 @@ def _devices(
     """Return the physical volumes an LV sits on, through raid1's hidden images."""
     if name in through:
         message = f"lvs output has {group}/{name} with devices that loop back to it"
+        raise VolumeReportError(message)
+    if len(through) > _HIDDEN_IMAGE_DEPTH:
+        message = f"lvs output nests hidden images deeper than {_HIDDEN_IMAGE_DEPTH}"
         raise VolumeReportError(message)
     found: set[str] = set()
     for part in str(rows[group, name].get("devices", "")).split(","):
