@@ -1,3 +1,3 @@
-### Fixed
+### Breaking
 
-- A LoggingStack gateway declared with `listenAddress: "::"` now also listens on IPv4: `logging deploy` renders its nginx `listen [::]:<port>` with `ipv6only=off`, so collectors, which reach the gateway at the backend's IPv4 address or `127.0.0.1`, can reach it. Before, nginx bound the port on IPv6 alone (#908)
+- A LoggingStack gateway declared with `listenAddress: "::"` now renders differently and also listens on IPv4: `logging deploy` renders its nginx `listen [::]:<port>` with `ipv6only=off`, so collectors, which reach the gateway at the backend's IPv4 address or `127.0.0.1`, can reach it. Before, nginx bound the port on IPv6 alone. A gateway on `0.0.0.0` renders as before. The gateway still accepts only client certificates its client CA signed, and `logging deploy` still opens the port only to the remote collectors' addresses. Before upgrading, make sure nothing outside the project listens on the gateway port at the backend's IPv4 address or `127.0.0.1`, or nginx can't bind it; `config validate` already refuses a declared listener there (#908)
