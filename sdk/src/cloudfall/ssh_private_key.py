@@ -12,6 +12,9 @@ import binascii
 import re
 from dataclasses import dataclass
 
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives.serialization import load_ssh_private_key
+
 OPENSSH_BEGIN = "-----BEGIN OPENSSH PRIVATE KEY-----"
 OPENSSH_END = "-----END OPENSSH PRIVATE KEY-----"
 _MAGIC = b"openssh-key-v1\x00"
@@ -65,6 +68,11 @@ class OpenSshPrivateKey:
             raise ValueError(_REFUSAL)
         if _cipher_name(decoded[len(_MAGIC) :]) != b"none":
             raise PassphraseProtectedKeyError(_ENCRYPTED_REFUSAL)
+        try:
+            # The whole key, not only its header: a key cut short is refused
+            load_ssh_private_key(self.value.encode("ascii"), password=None)
+        except (ValueError, UnsupportedAlgorithm) as error:
+            raise ValueError(_REFUSAL) from error
 
     def __repr__(self) -> str:
         """Name the type, never the key."""
