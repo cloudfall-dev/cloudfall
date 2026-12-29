@@ -253,3 +253,11 @@ Status on 2026-11-15: partly built. component.service.j2 sets only User, Group, 
 - Why: release.yml runs main's ci.yml on the release commit, so a 0.7.x hotfix, which refuses Python 3.15 and predates the shards, could never pass; backporting the shards would still leave the 3.15 jobs failing; such a release ships with its suite run on 3.14 alone, as its line supports; the same shape as D-28 and D-29; decided by `@romamo` on #780 (option 1)
 - Applies to: .github/workflows/ci.yml, .github/workflows/release.yml, .github/workflows/publish.yml
 - Enforced by: sdk/tests/test_ci_workflow.py
+
+## D-31: A reaction check's raw output stays under tmp/, its proposal keeps only the hash
+
+- Decided: 2026-12-24, in cloudfall-dev/cloudfall#741
+- Rule: The raw output of an application's reaction check is written under the project's ignored tmp/ directory (tmp/operator/checks/<proposal>/<check>.log, mode 0600), and the committed OperatorProposal keeps only its file name, sha256 and size, never its text; a missing or changed output file does not block approve, unlike D-24's raw diff
+- Why: A check runs the application's own command, which can print a secret Cloudfall doesn't know about, and a record must never hold a secret value (D-16); the output can't be rebuilt, so this extends D-24's exception for a declared operation's logs to a proposal's check output, a departure from D-16's tmp/ keeps only what can be rebuilt; what an approval binds is the operation (D-20), so a lost output costs evidence, not the approval; decided by `@romamo` on #741 (option 1)
+- Applies to: sdk/src/cloudfall/operator.py, sdk/src/cloudfall/app_operator.py, config/schemas/v1/operator-proposal.schema.json, docs/specs/031-application-reactions.md, tmp/operator/checks/
+- Enforced by: review
