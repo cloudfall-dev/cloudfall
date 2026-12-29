@@ -3,6 +3,10 @@
 Description=Cloudfall ClickHouse backup for {{ cloudfall_clickhouse_service.id }}
 After=clickhouse-server.service
 Requires=clickhouse-server.service
+{% if cloudfall_alert_channel is defined %}
+# The baseline names an alert channel: a failed run alerts it (S-026)
+OnFailure=cloudfall-unit-failed@%n.service
+{% endif %}
 
 [Service]
 Type=oneshot
