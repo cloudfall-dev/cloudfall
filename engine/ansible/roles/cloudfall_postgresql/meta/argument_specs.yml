@@ -92,6 +92,22 @@ argument_specs:
               retentionDays:
                 type: int
                 required: true
+              offHost:
+                type: dict
+                description: >-
+                  The off-host copy the backup script runs last (S-026);
+                  recipients is empty for encryption none
+                options:
+                  target:
+                    type: str
+                    required: true
+                  retentionDays:
+                    type: int
+                    required: true
+                  recipients:
+                    type: list
+                    elements: str
+                    required: true
           metrics:
             type: dict
             options:

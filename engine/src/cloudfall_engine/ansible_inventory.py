@@ -10,6 +10,10 @@ from cloudfall.application_receivers import (
     declared_bridge,
     receivers_variable,
 )
+from cloudfall.backup_targets import (
+    BACKUP_TARGETS_VARIABLE,
+    backup_targets_for_server,
+)
 from cloudfall.clickhouse_access import (
     CLIENT_ACCESS_VARIABLE as CLICKHOUSE_CLIENT_ACCESS_VARIABLE,
 )
@@ -201,6 +205,12 @@ def _host_variables(inventory: PlatformInventory) -> dict[str, object]:
             **_host_alert_channels(server, inventory),
             **_host_receivers(server, inventory),
             **_host_down(server, inventory),
+            # The targets the server's services copy their backups to (S-026)
+            **(
+                {BACKUP_TARGETS_VARIABLE: targets}
+                if (targets := backup_targets_for_server(server, inventory))
+                else {}
+            ),
             **(
                 {"cloudfall_alert_channel": channel.value}
                 if (channel := baselines_by_id[server.baseline_id].alert_channel)
@@ -722,16 +732,12 @@ def _host_logging(
         variables["cloudfall_logging_backend"] = backend.as_dict()
         variables["cloudfall_alert_rules"] = [
             rule.as_dict()
-            for rule in sorted(
-                alert_rules, key=lambda rule: rule.resource_id.value
-            )
+            for rule in sorted(alert_rules, key=lambda rule: rule.resource_id.value)
             if rule.environment == backend.environment and not rule.is_log_rule
         ]
         log_rules = [
             rule.as_dict()
-            for rule in sorted(
-                alert_rules, key=lambda rule: rule.resource_id.value
-            )
+            for rule in sorted(alert_rules, key=lambda rule: rule.resource_id.value)
             if rule.environment == backend.environment and rule.is_log_rule
         ]
         # S-029: Loki's ruler and its rules file exist only with a log rule,

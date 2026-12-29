@@ -26,7 +26,12 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from jsonschema.exceptions import ValidationError
 
-from cloudfall.backup_targets import require_target_keys
+from cloudfall.backup_targets import (
+    TargetKey,
+    require_target_keys,
+    staged_target_keys,
+    target_keys,
+)
 from cloudfall.clickhouse_cluster import is_pair as is_clickhouse_pair
 from cloudfall.component_lock import component_lock
 from cloudfall.domain import (
@@ -193,6 +198,7 @@ class StepRun(Protocol):
 
 type StepRunner = Callable[[ExecutionStep], StepRun]
 """Runs one step to completion without raising on a non-zero exit."""
+
 
 def subprocess_step(step: ExecutionStep) -> StepRun:
     """Run one step as a child process, the runner outside treaty commands."""
@@ -516,9 +522,7 @@ class EngineContext:
     def ansible_environment(self) -> dict[str, str]:
         """Return environment additions for engine playbook execution."""
         return {
-            "ANSIBLE_CONFIG": str(
-                self.engine_directory / "ansible" / "ansible.cfg"
-            )
+            "ANSIBLE_CONFIG": str(self.engine_directory / "ansible" / "ansible.cfg")
         }
 
 
@@ -539,19 +543,13 @@ def verify_artifact(
         )
         raise LifecycleError(_ERROR_ARTIFACT_MISSING, detail)
 
-    raw = cast(
-        "object", json.loads(metadata_path.read_text(encoding="utf-8"))
-    )
-    if not isinstance(raw, dict) or not all(
-        isinstance(key, str) for key in raw
-    ):
+    raw = cast("object", json.loads(metadata_path.read_text(encoding="utf-8")))
+    if not isinstance(raw, dict) or not all(isinstance(key, str) for key in raw):
         detail = f"artifact metadata is not an object: {metadata_path}"
         raise LifecycleError(_ERROR_ARTIFACT_METADATA, detail)
     metadata = cast("Mapping[str, object]", raw)
     try:
-        SchemaCatalog(schema_directory).validate_named(
-            _ARTIFACT_SCHEMA, metadata
-        )
+        SchemaCatalog(schema_directory).validate_named(_ARTIFACT_SCHEMA, metadata)
     except ValidationError as error:
         detail = f"artifact metadata is invalid: {error.message}"
         raise LifecycleError(_ERROR_ARTIFACT_METADATA, detail) from error
@@ -599,9 +597,7 @@ def plan_deploy(
         "cloudfall_deploy_release": release.value,
         # The engine resolves relative paths against its own tree, so every
         # controller-side path must cross this boundary absolute.
-        "cloudfall_deploy_artifact_archive": str(
-            artifact.archive_path.resolve()
-        ),
+        "cloudfall_deploy_artifact_archive": str(artifact.archive_path.resolve()),
         "cloudfall_deploy_artifact_sha256": artifact.sha256,
     }
     if options.environment_file is not None:
@@ -695,9 +691,7 @@ def plan_restart(
     )
 
 
-def plan_health(
-    context: EngineContext, component_id: ResourceId
-) -> ExecutionPlan:
+def plan_health(context: EngineContext, component_id: ResourceId) -> ExecutionPlan:
     """Compose the subprocess steps for one read-only health check."""
     extra_vars: dict[str, object] = {
         "cloudfall_deploy_component_id": component_id.value,
@@ -907,9 +901,7 @@ def preview_domain_apply(
             )
             raise LifecycleError(_ERROR_DOMAIN_TLS_DISABLED, detail)
         servers = {server.resource_id: server for server in inventory.servers}
-        dns_check = _check_domain_dns(
-            domain, servers[domain.proxy.server_id], resolver
-        )
+        dns_check = _check_domain_dns(domain, servers[domain.proxy.server_id], resolver)
     return DomainApplied(
         domain_id=domain.resource_id,
         server=domain.proxy.server_id,
@@ -1086,9 +1078,10 @@ def observe_domain(context: EngineContext, request: DomainObserve) -> DomainObse
         limit=domain.proxy.server_id,
     )
     reading = _domain_reading(request.reading_file)
-    if reading.get("domain") != domain.resource_id.value or reading.get(
-        "server"
-    ) != domain.proxy.server_id.value:
+    if (
+        reading.get("domain") != domain.resource_id.value
+        or reading.get("server") != domain.proxy.server_id.value
+    ):
         detail = (
             f"domains-observe.yml read {reading.get('domain')} on "
             f"{reading.get('server')}, not {domain.resource_id} on "
@@ -1196,6 +1189,8 @@ class ServicesSecrets:
     kibana_keys: tuple[KibanaKey, ...] = ()
     clickhouse_owners: tuple[ClickhouseOwnerPassword, ...] = ()
     clickhouse_accounts: tuple[ClickhouseAccountPassword, ...] = ()
+    backup_target_keys: tuple[TargetKey, ...] = ()
+    """Each copying server's login key of each target it copies to (S-026)."""
 
 
 def _mariadb_source_cas(
@@ -1232,7 +1227,8 @@ def services_passwords(
     or key fails here, naming the expected path and key, so the converge
     stops before any playbook starts. Before them, the login key of each
     backup target a service copies to must be stored (S-026): one that is
-    not stops the converge with ``INPUT_REQUIRED``.
+    not stops the converge with ``INPUT_REQUIRED``. Each stored key is then
+    decrypted with the passwords, which ``run_services_playbook`` stages.
     """
     state = validate_config(context.project_directory, context.schema_directory)
     inventory = PlatformInventory.from_state(state)
@@ -1270,6 +1266,7 @@ def services_passwords(
             kibana_keys(inventory, provider),
             clickhouse_owner_passwords(inventory, provider),
             clickhouse_account_passwords(inventory, provider),
+            target_keys(inventory, store),
         )
     except SecretsError as error:
         raise LifecycleError(ERROR_SERVICES_SECRET, error.message) from error
@@ -1286,7 +1283,8 @@ def run_services_playbook(
     transport certificate signed (S-012); a node requirement that can't be
     met stops the run before any host changes. The files live in a private
     temp dir outside the project, removed when the run ends, whether it
-    passed or failed. ``limit`` narrows every playbook of the run, the node
+    passed or failed. Each backup target's login key is staged the same way
+    (S-026). ``limit`` narrows every playbook of the run, the node
     preparation's included, to one declared server.
 
     The MariaDB role reports what replication did for each service of a
@@ -1306,9 +1304,7 @@ def run_services_playbook(
         run_engine_playbook(context, name, extra_vars, limit)
 
     nodes: AbstractContextManager[dict[str, object]] = (
-        prepared_nodes(
-            run, inventory, secrets.store, context.project_directory, limit
-        )
+        prepared_nodes(run, inventory, secrets.store, context.project_directory, limit)
         if secrets.store is not None
         else nullcontext({})
     )
@@ -1329,9 +1325,10 @@ def run_services_playbook(
             clickhouse=secrets.clickhouse_owners,
             clickhouse_accounts=secrets.clickhouse_accounts,
         ) as extra,
+        staged_target_keys(secrets.backup_target_keys) as keys,
         tempfile.TemporaryDirectory(prefix="cloudfall-replication-") as reports,
     ):
-        extra_vars: dict[str, object] = {**extra, **provided}
+        extra_vars: dict[str, object] = {**extra, **keys, **provided}
         # A project without MariaDB, a RabbitMQ cluster, Kibana or a ClickHouse
         # pair runs as it did; the RabbitMQ role reports there a converge it
         # refused while its cluster has no majority (S-023), the Kibana role
@@ -1505,9 +1502,7 @@ def deploy(
         execute_plan(plan, context.run)
         receipt = None
         if resolved_options.receipt_directory is not None:
-            receipt = (
-                resolved_options.receipt_directory / f"{component_id.value}.json"
-            )
+            receipt = resolved_options.receipt_directory / f"{component_id.value}.json"
             if not receipt.is_file():
                 detail = (
                     "deployment reported success but wrote no release receipt: "
@@ -1533,9 +1528,7 @@ def preview_deploy(
 ) -> LifecyclePreview:
     """Validate a deployment without touching any server."""
     component = _component(context, component_id)
-    verify_artifact(
-        artifact_directory, component_id, release, context.schema_directory
-    )
+    verify_artifact(artifact_directory, component_id, release, context.schema_directory)
     release_command = ReleaseCommandPlan.for_release(component, release)
     effect = (
         f"deploy release {release.value} of component {component_id} to "
@@ -1642,9 +1635,7 @@ def rollback(
     )
 
 
-def restart(
-    context: EngineContext, component_id: ResourceId
-) -> LifecycleResult:
+def restart(context: EngineContext, component_id: ResourceId) -> LifecycleResult:
     """Restart one component and require its declared health check."""
     component = _component(context, component_id)
     with component_lock(context.project_directory, component_id, "restart"):
@@ -1660,9 +1651,7 @@ def restart(
     )
 
 
-def health(
-    context: EngineContext, component_id: ResourceId
-) -> LifecycleResult:
+def health(context: EngineContext, component_id: ResourceId) -> LifecycleResult:
     """Probe one component's declared health check on every server."""
     component = _component(context, component_id)
     plan = plan_health(context, component_id)
@@ -1833,13 +1822,11 @@ def _checked_data_migration(
             f"{service_id}; declared: {sorted(declared)}"
         )
         raise LifecycleError(_ERROR_DATABASE_MISSING, detail)
-    if not source_url_file.is_file() or not source_url_file.read_text(
-        encoding="utf-8"
-    ).strip():
-        detail = (
-            "source URL file does not exist or is empty: "
-            f"{source_url_file}"
-        )
+    if (
+        not source_url_file.is_file()
+        or not source_url_file.read_text(encoding="utf-8").strip()
+    ):
+        detail = f"source URL file does not exist or is empty: {source_url_file}"
         raise LifecycleError(_ERROR_SOURCE_URL_MISSING, detail)
     return service
 
@@ -1859,9 +1846,7 @@ def verify_backup(
     receipt_directory: Path,
 ) -> dict[str, object]:
     """Run the restore-proof check for one service, receipted."""
-    return _backup_operation(
-        context, service_id, receipt_directory, "restore-check"
-    )
+    return _backup_operation(context, service_id, receipt_directory, "restore-check")
 
 
 def _backup_operation(
@@ -1896,9 +1881,7 @@ def _backup_operation(
         {
             "cloudfall_backup_service": service_id.value,
             "cloudfall_backup_action": action,
-            "cloudfall_backup_receipt_directory": str(
-                receipt_directory.resolve()
-            ),
+            "cloudfall_backup_receipt_directory": str(receipt_directory.resolve()),
         },
     )
     receipt_path = receipt_directory / f"{service_id.value}-{action}.json"
@@ -1932,16 +1915,12 @@ def _postgresql_service(
         None,
     )
     if service is None or service.postgresql is None:
-        detail = (
-            f"declared PostgreSQL service does not exist: {service_id}"
-        )
+        detail = f"declared PostgreSQL service does not exist: {service_id}"
         raise LifecycleError(_ERROR_SERVICE_MISSING, detail)
     return service
 
 
-def _component(
-    context: EngineContext, component_id: ResourceId
-) -> ComponentInventory:
+def _component(context: EngineContext, component_id: ResourceId) -> ComponentInventory:
     state = validate_config(context.project_directory, context.schema_directory)
     return find_component(PlatformInventory.from_state(state), component_id)
 

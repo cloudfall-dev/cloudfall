@@ -185,6 +185,22 @@
         cloudfall_firewall_ruleset: "{{ cloudfall_firewall }}"
       when: cloudfall_firewall is defined
 
+    # S-026: the copy step, and each target's settings, pinned host key and
+    # login key, before the services whose backup scripts run it
+    - name: Install the off-host backup copy step
+      ansible.builtin.include_role:
+        name: cloudfall_backup_copy
+      vars:
+        cloudfall_backup_copy_targets: "{{ cloudfall_backup_targets }}"
+        # Controller paths of the login keys cloudfall stages as
+        # cloudfall_services_backup_target_keys; never a key.
+        cloudfall_backup_copy_key_sources: >-
+          {{
+            (cloudfall_services_backup_target_keys | default({}))
+            [cloudfall_server_id] | default({})
+          }}
+      when: cloudfall_backup_targets is defined
+
     - name: Deploy declared PostgreSQL services
       ansible.builtin.include_role:
         name: cloudfall_postgresql

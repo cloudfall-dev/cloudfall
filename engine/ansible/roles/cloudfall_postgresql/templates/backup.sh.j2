@@ -22,3 +22,17 @@ pg_dump --port "${port}" --format=custom \
 find "${backup_directory}" -type f \
   \( -name '*.dump' -o -name 'globals-*.sql' \) \
   -mtime "+${retention_days}" -delete
+{% if cloudfall_postgresql_service.backup.offHost is defined %}
+{% set off_host = cloudfall_postgresql_service.backup.offHost %}
+
+# S-026: this run's files go to the off-host target, after the local backup
+/usr/local/sbin/cloudfall-backup-copy \
+{% for recipient in off_host.recipients %}
+  --recipient {{ recipient | quote }} \
+{% endfor %}
+  --service {{ cloudfall_postgresql_service.id | quote }} \
+  --target {{ off_host.target | quote }} \
+  --directory "${backup_directory}" \
+  --timestamp "${timestamp}" \
+  --retention-days {{ off_host.retentionDays | quote }}
+{% endif %}

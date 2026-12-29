@@ -1,0 +1,15 @@
+---
+galaxy_info:
+  role_name: cloudfall_backup_copy
+  author: Cloudfall
+  description: >-
+    Install the off-host backup copy step and each backup target's login
+    key, pinned host key and settings (S-026)
+  license: AGPL-3.0-or-later
+  min_ansible_version: "2.21"
+  platforms:
+    - name: Debian
+      versions:
+        - bookworm
+        - trixie
+dependencies: []

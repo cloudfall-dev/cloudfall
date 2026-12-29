@@ -1,0 +1,42 @@
+---
+argument_specs:
+  main:
+    short_description: >-
+      Install cloudfall-backup-copy and, for each backup target the server's
+      services copy to, its settings, pinned host key and login key (S-026)
+    options:
+      cloudfall_backup_copy_targets:
+        type: dict
+        required: true
+        description: >-
+          The inventory's cloudfall_backup_targets: each target id to its
+          host, port, user, path, hostKey, optional quotaGb, and services,
+          each copying service's id to the user its backup unit runs as
+      cloudfall_backup_copy_key_sources:
+        type: dict
+        default: {}
+        description: >-
+          Controller path of each target's staged login key, by target id,
+          base64-encoded on one line; never the key
+      cloudfall_backup_copy_program:
+        type: path
+        default: /usr/local/sbin/cloudfall-backup-copy
+      cloudfall_backup_copy_config_root:
+        type: path
+        default: /etc/cloudfall/backup-targets
+      cloudfall_backup_copy_state_root:
+        type: path
+        default: /var/lib/cloudfall/backups
+      cloudfall_backup_copy_packages:
+        type: list
+        elements: str
+        default:
+          - age
+          - openssh-client
+          - rsync
+      cloudfall_backup_copy_owner:
+        type: str
+        default: root
+      cloudfall_backup_copy_group:
+        type: str
+        default: root
