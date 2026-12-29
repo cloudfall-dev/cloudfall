@@ -494,6 +494,12 @@ def _not_openssh_body() -> bytes:
     ).encode("ascii")
 
 
+def _truncated_key() -> bytes:
+    """Return a key file cut short: its header intact, the key itself missing."""
+    lines = _openssh_key().decode("ascii").splitlines()
+    return f"{lines[0]}\n{lines[1][:64]}\n{lines[-1]}\n".encode("ascii")
+
+
 # proves: S-026-2
 @pytest.mark.parametrize(
     "content",
@@ -503,6 +509,7 @@ def _not_openssh_body() -> bytes:
         pytest.param(lambda: _openssh_key() + _openssh_key(), id="two-keys"),
         pytest.param(_pkcs8_key, id="pkcs8-private-key"),
         pytest.param(_not_openssh_body, id="armor-around-another-body"),
+        pytest.param(_truncated_key, id="truncated-key"),
     ],
 )
 def test_s026_2_a_value_that_is_not_one_openssh_private_key_is_refused(
