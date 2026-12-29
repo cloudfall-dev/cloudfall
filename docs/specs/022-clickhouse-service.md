@@ -179,6 +179,23 @@ Keeper is part of the service and has no declaration of its own.
   registration of the server that is no longer declared, and the new server joins as above.
   The registration of a replica that is still declared, or that Keeper sees as active, is
   never removed
+- **A home whose server is lost** is replaced the same way, and in the same change
+  `spec.server` names the replica that survived, so the declaration never names a lost
+  server as the home. The converge starts on the new home, which already votes: it reads the
+  running ensemble there, which the other two voters keep in quorum. From there it moves the
+  vote, removes the lost server's registration and lets the new server join, as above. The
+  backup and restore-drill timers, the database and user converge and `cloudfall backup run`
+  move with `spec.server`. The backups on the lost home's volume are lost with it: S-026's
+  off-host copies leave out the ClickHouse `BACKUP`, so nothing else holds them. So the new
+  home's first backup run starts its history, and its drill fails with no backup until then
+- **The empty server can't be the home.** Naming the new, empty server as `spec.server`
+  would start a second ensemble beside the running one, so the converge refuses it before
+  any host changes (S-022-10)
+- **A home that doesn't answer** while the other voters keep a quorum stops the converge
+  before any host changes. The message names the home and both ways on: bring it back, or
+  name the replica that survived as `spec.server` and replace the lost home as above. This
+  replaces today's refusal, which names only the first ("Bring the home back and converge
+  again")
 - **A declared replica that comes back empty** (same server id, new volume) is detected:
   its data directory holds no table while Keeper holds its registration. The role removes
   that registration and lets it join as a new replica. A replica that holds any table is
@@ -323,8 +340,8 @@ of the data, and every restart stops the service.
 
 `docs/clickhouse-service-guide.md` covers declaring one replica, growing to two with the
 third voter, what an application lists in its client, `insert_quorum`, backups and the
-drill, a version change inside a series and to the next one, replacing a lost replica and a
-lost third voter, what a team sees while Keeper has no quorum, and moving tables from a
+drill, a version change inside a series and to the next one, replacing a lost replica, a
+lost home and a lost third voter, what a team sees while Keeper has no quorum, and moving tables from a
 database that is not replicated.
 
 Touches `config/schemas/v1/service.schema.json`, `config/examples/services/`,
@@ -424,6 +441,16 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
   of the third voter holds one scrape of its ClickHouse or Keeper endpoint, labelled with
   the service id, and none without it; the services dashboard shows the replication delay
   of each replica and the Keeper quorum
+- S-022-23: With `h1`, the home, destroyed, changing `spec.server` to `h2`, replacing `h1`
+  by an empty `h4` in `replicas` and `keeper.servers` and converging gives a pair of `h2`
+  and `h4` with every row, three voters, and no registration of `h1` left in Keeper. `h2`
+  took inserts throughout, its backup and restore-drill timers are enabled, and
+  `cloudfall backup run clickhouse-main` then writes its backup on `h2`. A second converge
+  changes nothing
+- S-022-24: With `h1`, the home, stopped and the declaration unchanged, a converge stops
+  before any host changes, with a message that names `h1` and both ways on. With `h1`
+  destroyed, declaring the empty `h4` as `spec.server` stops the converge before any host
+  changes and names the running ensemble it would have doubled
 
 ## Out of scope
 
@@ -467,6 +494,7 @@ ROADMAP.md, ARCHITECTURE.md, and the guide.
 - cloudfall-dev/cloudfall#577: S-022-15, S-022-16
 - cloudfall-dev/cloudfall#578: S-022-17, S-022-18
 - cloudfall-dev/cloudfall#581: S-022-21, S-022-22
+- cloudfall-dev/cloudfall#803: S-022-23, S-022-24
 
 ## Verification
 
