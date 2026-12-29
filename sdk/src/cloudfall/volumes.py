@@ -305,8 +305,13 @@ def _field(row: dict[str, object], key: str, name: str) -> str:
     return value
 
 
+_BYTE_COUNT_DIGITS = 20
+"""Digits in the largest byte count LVM reports (2**64 - 1)."""
+
+
 def _bytes(value: str, key: str, name: str) -> int:
-    if not (value.isascii() and value.isdigit()):
+    digits = value.isascii() and value.isdigit()
+    if not digits or len(value) > _BYTE_COUNT_DIGITS:
         message = f"{name} has a {key} that is not a byte count"
         raise VolumeReportError(message)
     return int(value)
@@ -325,9 +330,15 @@ def _lvm_json(text: str, name: str) -> object:
 
 
 def _devices(
-    group: str, name: str, rows: dict[tuple[str, str], dict[str, object]]
+    group: str,
+    name: str,
+    rows: dict[tuple[str, str], dict[str, object]],
+    through: frozenset[str] = frozenset(),
 ) -> set[str]:
     """Return the physical volumes an LV sits on, through raid1's hidden images."""
+    if name in through:
+        message = f"lvs output has {group}/{name} with devices that loop back to it"
+        raise VolumeReportError(message)
     found: set[str] = set()
     for part in str(rows[group, name].get("devices", "")).split(","):
         device = part.strip().rsplit("(", 1)[0]
@@ -338,7 +349,7 @@ def _devices(
             continue
         hidden = f"[{device}]"
         if (group, hidden) in rows:
-            found |= _devices(group, hidden, rows)
+            found |= _devices(group, hidden, rows, through | {name})
     return found
 
 
