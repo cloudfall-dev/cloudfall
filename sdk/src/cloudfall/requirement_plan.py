@@ -228,11 +228,15 @@ def _dns_name_state(
     """Compare the pin each collector's hosts file holds with the one it needs.
 
     The DNS provider pins the name on every collector that knows the
-    backend's address, replacing a line for it to another address. Each pin
-    in place is ``met``, any missing one ``will-create``. A collector with no
-    observation, or one taken before ``inspect`` read the hosts file, leaves
-    the name ``unchecked``, as does a name no collector pins: DNS resolves it,
-    which no observation reads.
+    backend's address, replacing a line for it to another address. Each
+    ``managedEntries`` entry holds a name a marked line pins, with the
+    address the resolver may use: read from every uncommented line naming it
+    (in any case, marked or not), the pin's address when all agree, else the
+    first that differs, so a stale unmarked line leaves the pin not held.
+    Each pin held is ``met``, any missing one ``will-create``. A collector
+    with no observation, or one taken before ``inspect`` read the hosts file,
+    leaves the name ``unchecked``, as does a name no collector pins: DNS
+    resolves it, which no observation reads.
     """
     inventory = sources.inventory
     stack = {
