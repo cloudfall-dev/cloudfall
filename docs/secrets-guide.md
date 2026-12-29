@@ -182,6 +182,24 @@ choose from; name the owner with its kind instead:
 uv run cloudfall secrets input github-issues-token --owner Application/crm
 ```
 
+### Off-host backups: a target's login key
+
+A server whose services copy backups to a `BackupTarget` needs the target's
+SSH login key. Pass the private key file with `--value-from-file`:
+
+```console
+ssh-keygen -t ed25519 -N "" -C "backups tenant-acme" -f tenant-acme
+uv run cloudfall secrets input backup-target-ssh-key --owner tenant-acme --value-from-file tenant-acme
+```
+
+The file must hold one OpenSSH private key, from `-----BEGIN OPENSSH PRIVATE
+KEY-----` to `-----END OPENSSH PRIVATE KEY-----`; anything else (a public key,
+two keys, a PEM key in another format) exits 4 with `secrets_value_invalid`
+and stores nothing. So does a key protected by a passphrase: unattended
+backups need a key without one (`-N ""`). The key is kept as `SSH_PRIVATE_KEY` in
+`secrets/<environment>/backup-targets/<id>.env`, base64-encoded on one line.
+Add `tenant-acme.pub` to the target's `authorized_keys`.
+
 ### Rotating a typed secret
 
 A second `secrets input` for the same name and owner exits 6 with `CONFLICT`

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import yaml
@@ -20,7 +22,12 @@ from cloudfall.lifecycle import EngineContext, ExecutionStep, converge_services
 from cloudfall.lifecycle_error import LifecycleError
 from cloudfall.secrets import SopsSecretProvider
 from cloudfall.validation import ConfigValidationError, validate_config
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from examples_project import copy_examples
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 ROOT = Path(__file__).parents[2]
 SCHEMAS = ROOT / "config" / "schemas" / "v1"
@@ -337,7 +344,10 @@ def _cli_project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
 
 
 def _cloudfall(
-    project: Path, environment: dict[str, str], *argv: str
+    project: Path,
+    environment: dict[str, str],
+    *argv: str,
+    hidden: tuple[str, ...] = (),
 ) -> tuple[int, dict[str, object]]:
     done = subprocess.run(  # noqa: S603 - the installed CLI, fixed arguments
         [str(CLOUDFALL), *argv, "--project", str(project)],
@@ -348,8 +358,49 @@ def _cloudfall(
         stdin=subprocess.DEVNULL,
         timeout=300,
     )
-    assert LOGIN_KEY not in done.stdout + done.stderr
+    for secret in (LOGIN_KEY, *hidden):
+        assert secret not in done.stdout + done.stderr
     return done.returncode, json.loads(done.stdout)
+
+
+def _openssh_key() -> bytes:
+    """Return a throwaway Ed25519 private key file, as ssh-keygen writes one."""
+    return Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.OpenSSH,
+        serialization.NoEncryption(),
+    )
+
+
+def _key_lines(content: bytes) -> tuple[str, ...]:
+    """Return the lines of a key file that are its secret, not its armor."""
+    return tuple(
+        line
+        for line in content.decode("utf-8").splitlines()
+        if line.strip() and not line.startswith("-----")
+    )
+
+
+def _input_key(
+    project: Path, environment: dict[str, str], key_file: Path
+) -> tuple[int, dict[str, object]]:
+    return _cloudfall(
+        project,
+        environment,
+        "secrets",
+        "input",
+        "backup-target-ssh-key",
+        "--owner",
+        TARGET,
+        "--value-from-file",
+        str(key_file),
+        hidden=_key_lines(key_file.read_bytes()),
+    )
+
+
+def _stored(project: Path, path: Path) -> dict[str, str]:
+    lines = (project / path).read_text(encoding="utf-8").splitlines()
+    return dict(line.split("=", 1) for line in lines)
 
 
 def _key_states(
@@ -380,17 +431,9 @@ def test_s026_2_every_copying_server_needs_the_key_until_it_is_input(
         "h2": [("BackupTarget", TARGET, "needs-input")],
     }
 
-    code, envelope = _cloudfall(
-        project,
-        environment,
-        "secrets",
-        "input",
-        "backup-target-ssh-key",
-        "--owner",
-        TARGET,
-        "--value-from-env",
-        "CLOUDFALL_TEST_KEY",
-    )
+    key_file = tmp_path / "id_ed25519"
+    key_file.write_bytes(_openssh_key())
+    code, envelope = _input_key(project, environment, key_file)
 
     assert code == 0, envelope
     assert (project / KEY_FILE).is_file()
@@ -398,6 +441,139 @@ def test_s026_2_every_copying_server_needs_the_key_until_it_is_input(
         "h1": [("BackupTarget", TARGET, "met")],
         "h2": [("BackupTarget", TARGET, "met")],
     }
+
+
+# proves: S-026-2
+@pytest.mark.parametrize(
+    "written",
+    [
+        pytest.param(lambda key: key, id="as-ssh-keygen-writes-it"),
+        pytest.param(lambda key: key.replace(b"\n", b"\r\n"), id="crlf"),
+        pytest.param(lambda key: key.removesuffix(b"\n"), id="no-final-newline"),
+    ],
+)
+def test_s026_2_the_key_file_is_stored_base64_on_one_line_byte_for_byte(
+    tmp_path: Path, written: Callable[[bytes], bytes]
+) -> None:
+    project, environment = _cli_project(tmp_path)
+    key = _openssh_key()
+    key_file = tmp_path / "id_ed25519"
+    key_file.write_bytes(written(key))
+
+    code, envelope = _input_key(project, environment, key_file)
+
+    assert code == 0, envelope
+    stored = _stored(project, KEY_FILE)["SSH_PRIVATE_KEY"]
+    assert "\n" not in stored
+    assert base64.b64decode(stored, validate=True) == key
+    for line in _key_lines(key):
+        assert line not in json.dumps(envelope)
+
+
+def _public_key() -> bytes:
+    public = Ed25519PrivateKey.generate().public_key()
+    return public.public_bytes(
+        serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
+    )
+
+
+def _pkcs8_key() -> bytes:
+    return Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+
+
+def _not_openssh_body() -> bytes:
+    body = base64.b64encode(b"not-an-openssh-key-v1-body").decode("ascii")
+    return (
+        "-----BEGIN OPENSSH PRIVATE KEY-----\n"
+        f"{body}\n"
+        "-----END OPENSSH PRIVATE KEY-----\n"
+    ).encode("ascii")
+
+
+def _truncated_key() -> bytes:
+    """Return a key file cut short: its header intact, the key itself missing."""
+    lines = _openssh_key().decode("ascii").splitlines()
+    return f"{lines[0]}\n{lines[1][:64]}\n{lines[-1]}\n".encode("ascii")
+
+
+# proves: S-026-2
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(f"{LOGIN_KEY}\n".encode, id="one-word"),
+        pytest.param(_public_key, id="public-key"),
+        pytest.param(lambda: _openssh_key() + _openssh_key(), id="two-keys"),
+        pytest.param(_pkcs8_key, id="pkcs8-private-key"),
+        pytest.param(_not_openssh_body, id="armor-around-another-body"),
+        pytest.param(_truncated_key, id="truncated-key"),
+    ],
+)
+def test_s026_2_a_value_that_is_not_one_openssh_private_key_is_refused(
+    tmp_path: Path, content: Callable[[], bytes]
+) -> None:
+    project, environment = _cli_project(tmp_path)
+    key_file = tmp_path / "id_ed25519"
+    key_file.write_bytes(content())
+
+    code, envelope = _input_key(project, environment, key_file)
+
+    assert code == 4, envelope
+    error = envelope["error"]
+    assert isinstance(error, dict)
+    assert error["context"]["code"] == "secrets_value_invalid"
+    assert "backup-target-ssh-key" in error["message"]
+    assert "OPENSSH PRIVATE KEY" in error["message"]
+    assert not (project / KEY_FILE).exists()
+
+
+# proves: S-026-2
+def test_s026_2_a_passphrase_protected_key_is_refused(tmp_path: Path) -> None:
+    project, environment = _cli_project(tmp_path)
+    key_file = tmp_path / "id_ed25519"
+    key_file.write_bytes(
+        Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.OpenSSH,
+            serialization.BestAvailableEncryption(b"synthetic-passphrase"),
+        )
+    )
+
+    code, envelope = _input_key(project, environment, key_file)
+
+    assert code == 4, envelope
+    error = envelope["error"]
+    assert isinstance(error, dict)
+    assert error["context"]["code"] == "secrets_value_invalid"
+    assert "backup-target-ssh-key" in error["message"]
+    assert "without a passphrase" in error["message"]
+    assert not (project / KEY_FILE).exists()
+
+
+def test_s026_2_another_input_secret_is_stored_as_typed(tmp_path: Path) -> None:
+    project, environment = _cli_project(tmp_path)
+    typed = "c3NoLWtleS1sb29raW5nLXZhbHVl"
+    environment["CLOUDFALL_TEST_SMTP"] = typed
+
+    code, envelope = _cloudfall(
+        project,
+        environment,
+        "secrets",
+        "input",
+        "smtp-password-operations-email",
+        "--owner",
+        "operations",
+        "--value-from-env",
+        "CLOUDFALL_TEST_SMTP",
+    )
+
+    assert code == 0, envelope
+    stack = Path("secrets") / "production" / "logging-stacks" / "operations.env"
+    stored = _stored(project, stack)
+    assert stored["SMTP_PASSWORD_OPERATIONS_EMAIL"] == typed
 
 
 # proves: S-026-2
