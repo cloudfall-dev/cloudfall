@@ -1,7 +1,7 @@
 """S-026-7: a failed backup or restore-drill run alerts the server's channel.
 
 On a server whose baseline names an alert channel (the inventory's
-``cloudfall_alert_channel``), every backup and restore-drill unit of the four
+``cloudfall_alert_channel``), every backup and restore-drill unit of the five
 kinds sets ``OnFailure=cloudfall-unit-failed@%n.service``; the alerting role
 installs that template unit and the reporter it runs, which sends one message
 through ``cloudfall-alert``. Without a channel the units render as before.
@@ -23,7 +23,7 @@ from role_templates import role_environment
 ROOT = Path(__file__).parents[2]
 ROLES = ROOT / "engine" / "ansible" / "roles"
 ANSIBLE_PLAYBOOK = Path(sys.executable).with_name("ansible-playbook")
-KINDS = ("postgresql", "redis", "mariadb", "rabbitmq")
+KINDS = ("postgresql", "redis", "mariadb", "rabbitmq", "clickhouse")
 UNITS = ("backup.service.j2", "restore-check.service.j2")
 ON_FAILURE = (
     "# The baseline names an alert channel: a failed run alerts it (S-026)\n"
@@ -34,6 +34,7 @@ SERVICES: dict[str, dict[str, object]] = {
     "redis": {"id": "redis-main"},
     "mariadb": {"id": "mariadb-main"},
     "rabbitmq": {"id": "rabbitmq-main"},
+    "clickhouse": {"id": "clickhouse-main"},
 }
 _POSTGRESQL_REQUIRES = (
     "After=postgresql@17-main.service\nRequires=postgresql@17-main.service\n"
@@ -48,6 +49,15 @@ _MARIADB_SERVICE = (
     "User=root\nGroup=root\nUMask=0077\n"
 )
 _RABBITMQ_REQUIRES = "After=rabbitmq-server.service\nRequires=rabbitmq-server.service\n"
+_CLICKHOUSE_REQUIRES = (
+    "After=clickhouse-server.service\nRequires=clickhouse-server.service\n"
+)
+_CLICKHOUSE_SERVICE = (
+    "\n[Service]\nType=oneshot\n"
+    "# clickhouse: the owner of the backup directory and of the cloudfall client\n"
+    "# configuration it logs in with (S-022)\n"
+    "User=clickhouse\nGroup=clickhouse\nUMask=0077\n"
+)
 _HEAD = "# Managed by Cloudfall. Local changes will be overwritten.\n[Unit]\n"
 # What each unit rendered before S-026, split where OnFailure= goes: the
 # [Unit] lines, then the rest
@@ -105,6 +115,17 @@ BEFORE: dict[tuple[str, str], tuple[str, str]] = {
             "ExecStart=/usr/local/sbin/cloudfall-rabbitmq-restore-check\n"
         ),
     ),
+    ("clickhouse", "backup.service.j2"): (
+        f"{_HEAD}Description=Cloudfall ClickHouse backup for clickhouse-main\n"
+        + _CLICKHOUSE_REQUIRES,
+        _CLICKHOUSE_SERVICE + "ExecStart=/usr/local/sbin/cloudfall-clickhouse-backup\n",
+    ),
+    ("clickhouse", "restore-check.service.j2"): (
+        f"{_HEAD}Description=Cloudfall ClickHouse restore drill for clickhouse-main\n"
+        + _CLICKHOUSE_REQUIRES,
+        _CLICKHOUSE_SERVICE
+        + "ExecStart=/usr/local/sbin/cloudfall-clickhouse-restore-check\n",
+    ),
 }
 CASES = sorted(BEFORE)
 
@@ -119,7 +140,7 @@ def _render(kind: str, unit: str, **variables: object) -> str:
 
 # proves: S-026-7
 def test_s026_7_every_backup_and_restore_drill_unit_is_covered() -> None:
-    """A unit template added to one of the four roles must be added here too."""
+    """A unit template added to one of the five roles must be added here too."""
     found = {
         (kind, path.name)
         for kind in KINDS
