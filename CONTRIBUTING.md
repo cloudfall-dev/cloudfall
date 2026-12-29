@@ -23,7 +23,7 @@ uv run ruff check .
 uv run mypy
 uv run pytest
 uv run cloudfall config validate --project config/examples
-uv run ansible-lint engine/ansible
+ANSIBLE_CONFIG=engine/ansible/ansible.cfg uv run ansible-lint engine/ansible
 ```
 
 ## Ground rules
