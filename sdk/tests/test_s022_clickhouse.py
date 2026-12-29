@@ -11,6 +11,7 @@ import yaml
 from clickhouse_project import (
     EVENTS_PASSWORD_REF,
     REPLICAS,
+    ROOT,
     SCHEMAS,
     VOTERS,
     clickhouse_service,
@@ -33,6 +34,15 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 ONE_SERVER = ("h1",)
+CLICKHOUSE_DEFAULTS = (
+    ROOT
+    / "engine"
+    / "ansible"
+    / "roles"
+    / "cloudfall_clickhouse"
+    / "defaults"
+    / "main.yml"
+)
 
 
 def _validate(
@@ -630,6 +640,48 @@ def test_another_service_on_one_replica_s_keeper_port_is_refused(
 
     assert exit_code == 80, document
     assert f"the {role} port of Service/clickhouse-main" in document["error"]["message"]
+
+
+def _interserver_port() -> int:
+    """Return the replication port one replica listens on, as the role sets it."""
+    defaults = yaml.safe_load(CLICKHOUSE_DEFAULTS.read_text(encoding="utf-8"))
+    port: int = defaults["cloudfall_clickhouse_interserver_port"]
+    return port
+
+
+def test_another_service_on_one_replica_s_replication_port_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # One replica keeps the package's interserver port, on loopback (#892)
+    project = write_project(
+        tmp_path / "project",
+        _one_replica(),
+        _redis("h1", _interserver_port()),
+        servers=ONE_SERVER,
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 80, document
+    assert document["error"]["context"]["code"] == "service_port_conflict"
+    message = document["error"]["message"]
+    assert "the replication port of Service/clickhouse-main" in message
+    assert "Service/redis-cache" in message
+
+
+def test_a_pair_leaves_the_package_s_interserver_port_free(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A pair removes it and replicates over TLS on its own port instead
+    project = write_project(
+        tmp_path / "project",
+        clickhouse_service(),
+        _redis("h2", _interserver_port()),
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 0, document
 
 
 def test_one_replica_takes_no_pair_port(
