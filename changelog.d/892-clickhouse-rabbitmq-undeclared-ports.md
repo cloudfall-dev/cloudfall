@@ -1,0 +1,3 @@
+### Breaking
+
+- A one-replica ClickHouse `Service` no longer listens on the package's MySQL and PostgreSQL ports (usually 9004 and 9005), and sets its interserver replication port explicitly to 9009 on loopback. `cloudfall config validate` now counts that port on a one-replica ClickHouse server, and the RabbitMQ restore drill's scratch ports 45672, 45673 and 45674 on loopback on the home server (`spec.server`) of every RabbitMQ `Service`, where the drill runs. It refuses another listener on loopback or every address on one of those ports with `service_port_conflict`. Before, these projects passed validation, and then the second listener or the drill failed on the server. If your project is refused after upgrading, move the other listener's port (#892)

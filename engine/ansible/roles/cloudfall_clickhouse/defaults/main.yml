@@ -274,6 +274,11 @@ cloudfall_clickhouse_managed_users_files:
 cloudfall_clickhouse_client_config_path: /etc/clickhouse-server/cloudfall-client.xml
 cloudfall_clickhouse_client: /usr/bin/clickhouse-client
 cloudfall_clickhouse_http_port: 8123
+# One replica keeps the package's interserver port, on loopback: a replicated
+# table registers its replica at it in Keeper, even with no other replica. A
+# pair replaces it with replicationPort over TLS. The package's MySQL and
+# PostgreSQL ports are removed (#892).
+cloudfall_clickhouse_interserver_port: 9009
 # Keeper runs inside the server on a replica: its client port and its Raft
 # port, both on loopback with one replica.
 cloudfall_clickhouse_keeper_port: 9181

@@ -341,7 +341,7 @@ def test_s022_4_one_replica_renders_only_loopback_listeners(tmp_path: Path) -> N
     one = _service(replicas=["h1"], keeper={"servers": ["h1"]})
     variables = _variables(tmp_path, service=one, cloudfall_clickhouse_cluster={})
 
-    # Every listener is on loopback
+    # Every listener is on loopback, and none the package adds stays (#892)
     assert _render("90-cloudfall-listeners.xml.j2", variables) == (
         '<?xml version="1.0"?>\n'
         "<!-- Managed by Cloudfall: service clickhouse-main (S-022).\n"
@@ -352,6 +352,9 @@ def test_s022_4_one_replica_renders_only_loopback_listeners(tmp_path: Path) -> N
         "    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"
         "    <tcp_port>9000</tcp_port>\n"
         "    <http_port>8123</http_port>\n"
+        '    <mysql_port remove="remove"/>\n'
+        '    <postgresql_port remove="remove"/>\n'
+        "    <interserver_http_port>9009</interserver_http_port>\n"
         "</clickhouse>\n"
     )
     assert _render("92-cloudfall-keeper.xml.j2", variables) == (

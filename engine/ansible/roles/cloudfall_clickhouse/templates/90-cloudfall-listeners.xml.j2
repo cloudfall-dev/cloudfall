@@ -62,6 +62,9 @@
     <interserver_listen_host>127.0.0.1</interserver_listen_host>
     <tcp_port>{{ cloudfall_clickhouse_service.bind.port }}</tcp_port>
     <http_port>{{ cloudfall_clickhouse_http_port }}</http_port>
+    <mysql_port remove="remove"/>
+    <postgresql_port remove="remove"/>
+    <interserver_http_port>{{ cloudfall_clickhouse_interserver_port }}</interserver_http_port>
     <protocols>
         <tcp>
             <type>tcp</type>
@@ -90,5 +93,8 @@
     <interserver_listen_host>127.0.0.1</interserver_listen_host>
     <tcp_port>{{ cloudfall_clickhouse_service.bind.port }}</tcp_port>
     <http_port>{{ cloudfall_clickhouse_http_port }}</http_port>
+    <mysql_port remove="remove"/>
+    <postgresql_port remove="remove"/>
+    <interserver_http_port>{{ cloudfall_clickhouse_interserver_port }}</interserver_http_port>
 </clickhouse>
 {% endif %}

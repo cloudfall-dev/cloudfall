@@ -2592,6 +2592,9 @@ class _PortRole(StrEnum):
     EPMD = "epmd"
     DISTRIBUTION = "distribution"
     METRICS = "metrics"
+    DRILL_AMQP = "restore drill AMQP"
+    DRILL_DISTRIBUTION = "restore drill distribution"
+    DRILL_EPMD = "restore drill epmd"
     CLIENT_TLS = "client TLS"
     HTTP = "HTTP"
     REPLICATION = "replication"
@@ -2617,6 +2620,14 @@ _CLICKHOUSE_HTTP_PORT = TcpPort(8123)
 """cloudfall_clickhouse_http_port: HTTP on loopback, on every replica."""
 _CLICKHOUSE_SINGLE_KEEPER_PORT = TcpPort(9181)
 """cloudfall_clickhouse_keeper_port: Keeper's client port with one replica."""
+_CLICKHOUSE_SINGLE_INTERSERVER_PORT = TcpPort(9009)
+"""cloudfall_clickhouse_interserver_port: replication with one replica (#892)."""
+_RABBITMQ_SCRATCH_PORTS = (
+    (TcpPort(45672), _PortRole.DRILL_AMQP),
+    (TcpPort(45673), _PortRole.DRILL_DISTRIBUTION),
+    (TcpPort(45674), _PortRole.DRILL_EPMD),
+)
+"""cloudfall_rabbitmq_scratch_ports: the drill's scratch node, on loopback (#892)."""
 _LOKI_GRPC_PORT = TcpPort(9096)
 """loki.yaml.j2's grpc_listen_port, on the logging backend."""
 _ALLOY_HTTP_PORT = TcpPort(12345)
@@ -4371,10 +4382,12 @@ def _claim_rabbitmq_nodes(
     loopback on the service's port, epmd and the metrics port; on the
     inter-node port on loopback with one node and at the server's IPv4 alone
     in a cluster; and with ``clientAccess`` on the TLS client port at the
-    server's IPv4 alone.
+    server's IPv4 alone. The service's home, its ``server``, runs the restore
+    drill too, whose scratch node listens on loopback on ports of its own.
     """
     rabbitmq = _required_mapping(spec, "rabbitmq", document.source)
     nodes = _rabbitmq_nodes(document, spec)
+    home = _resource_id_value(spec, "server", document.source)
     distribution = _ListenAddress.SERVER if len(nodes) > 1 else _ListenAddress.LOOPBACK
     for position, node in enumerate(nodes):
         if node in nodes_taken:
@@ -4412,6 +4425,11 @@ def _claim_rabbitmq_nodes(
                     _ListenAddress.SERVER,
                 )
             )
+        if node == home:
+            listeners += [
+                (scratch, role, ("spec", "backup"), loopback)
+                for scratch, role in _RABBITMQ_SCRATCH_PORTS
+            ]
         for listened, role, field, address in listeners:
             _claim_port(
                 ports, node, listened, _Listener(document, role, field, address)
@@ -5101,7 +5119,8 @@ def _clickhouse_member_listeners(
     in a pair the server's IPv4 too; the third voter replaces one with its
     IPv4, and the package's own may stay, so it counts loopback as well. Raft
     on ``interserver_listen_host``: loopback with one replica, the server's
-    IPv4 alone in a pair, as the replication port.
+    IPv4 alone in a pair, as the replication port: the package's interserver
+    port with one replica, ``replicationPort`` in a pair.
     """
     member_field = (
         (*_CLICKHOUSE_PATH, *member.field) if member.field else ("spec", "server")
@@ -5118,15 +5137,16 @@ def _clickhouse_member_listeners(
             (port, _PortRole.CLIENT, _BIND_PORT_FIELD, loopback),
             (_CLICKHOUSE_HTTP_PORT, _PortRole.HTTP, member_field, loopback),
         ]
-        if pair:
-            found.append(
-                (
-                    CLICKHOUSE_REPLICATION_PORT,
-                    _PortRole.REPLICATION,
-                    member_field,
-                    server,
-                )
+        found.append(
+            (
+                CLICKHOUSE_REPLICATION_PORT
+                if pair
+                else _CLICKHOUSE_SINGLE_INTERSERVER_PORT,
+                _PortRole.REPLICATION,
+                member_field,
+                interserver,
             )
+        )
         if "clientAccess" in clickhouse:
             access_field = (*_CLICKHOUSE_PATH, "clientAccess")
             found += [

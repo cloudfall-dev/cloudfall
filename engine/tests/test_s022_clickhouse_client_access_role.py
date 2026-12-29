@@ -258,7 +258,8 @@ def test_s022_20_only_the_tls_ports_may_listen_outside_loopback() -> None:
 def test_s022_4_without_client_access_the_files_render_as_before() -> None:
     variables = _variables(_service())
 
-    # A converge after this release changes no file and restarts no server
+    # Without clientAccess the file holds no TLS listener; the package's MySQL
+    # and PostgreSQL ports are removed and its interserver port set (#892)
     assert _render("90-cloudfall-listeners.xml.j2", variables) == (
         '<?xml version="1.0"?>\n'
         "<!-- Managed by Cloudfall: service clickhouse-main (S-022).\n"
@@ -269,6 +270,9 @@ def test_s022_4_without_client_access_the_files_render_as_before() -> None:
         "    <interserver_listen_host>127.0.0.1</interserver_listen_host>\n"
         "    <tcp_port>9000</tcp_port>\n"
         "    <http_port>8123</http_port>\n"
+        '    <mysql_port remove="remove"/>\n'
+        '    <postgresql_port remove="remove"/>\n'
+        "    <interserver_http_port>9009</interserver_http_port>\n"
         "</clickhouse>\n"
     )
     assert _template("{{ cloudfall_clickhouse_allowed_listeners }}", variables) == []
@@ -280,6 +284,24 @@ def test_s022_4_without_client_access_the_files_render_as_before() -> None:
     certificate = _task("Install the server's certificate", _tasks("main.yml"))
     assert certificate["when"] == "cloudfall_clickhouse_needs_certificate | bool"
     assert _template("{{ cloudfall_clickhouse_needs_certificate }}", variables) is False
+
+
+@pytest.mark.parametrize("service", [_service(), REACHABLE], ids=["plain", "reachable"])
+def test_one_replica_listens_on_no_port_the_package_adds(
+    service: dict[str, object],
+) -> None:
+    # The package's config.xml opens MySQL, PostgreSQL and interserver ports;
+    # one replica removes the first two and sets the third on loopback (#892)
+    listeners = _xml("90-cloudfall-listeners.xml.j2", _variables(service))
+
+    for port in ("mysql_port", "postgresql_port"):
+        item = listeners.find(port)
+        assert item is not None, port
+        assert item.get("remove") == "remove", port
+    assert _texts(listeners, "interserver_http_port") == [
+        str(_defaults()["cloudfall_clickhouse_interserver_port"])
+    ]
+    assert _texts(listeners, "interserver_listen_host") == ["127.0.0.1"]
 
 
 def test_client_access_needs_the_address_the_inventory_renders() -> None:
@@ -350,9 +372,7 @@ def _pair_sockets(*extra: str) -> str:
     return "\n".join(f"LISTEN 0 4096 {local} 0.0.0.0:* {server}" for local in locals_)
 
 
-def _converge_pair(
-    tmp_path: Path, **extra: object
-) -> subprocess.CompletedProcess[str]:
+def _converge_pair(tmp_path: Path, **extra: object) -> subprocess.CompletedProcess[str]:
     """Run the role's own tasks of PAIR_TASKS on localhost for h1 of PAIR.
 
     The role is copied as it is but for its main.yml, which keeps those
@@ -397,9 +417,7 @@ def _converge_pair(
                 "cloudfall_clickhouse_service": PAIR,
                 "cloudfall_clickhouse_cluster": {"clickhouse-main": _pair_node()},
                 "cloudfall_clickhouse_client_access": {"clickhouse-main": ACCESS},
-                "cloudfall_clickhouse_files": {
-                    "interserverPassword": str(interserver)
-                },
+                "cloudfall_clickhouse_files": {"interserverPassword": str(interserver)},
                 "cloudfall_clickhouse_config_directory": str(config),
                 "cloudfall_clickhouse_sockets": {"stdout": _pair_sockets()},
                 **extra,
@@ -459,9 +477,7 @@ def test_s022_20_a_pair_with_client_access_converges_both_listeners(
         (["tls"], ["http"], [ADDRESS], ["8443"]),
     ]
     # The pair's replication stays as it was
-    assert _texts(listeners, "interserver_https_port") == [
-        str(REPLICATION_PORT.value)
-    ]
+    assert _texts(listeners, "interserver_https_port") == [str(REPLICATION_PORT.value)]
     # One certificate serves both
     tls = ET.fromstring(  # noqa: S314 - the role's own file
         (settings / "96-cloudfall-tls.xml").read_text(encoding="utf-8")

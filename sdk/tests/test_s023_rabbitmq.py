@@ -22,6 +22,7 @@ from cloudfall.validation import rabbitmq_warnings, validate_config
 from rabbitmq_project import (
     CLUSTER,
     JOBS_PASSWORD_REF,
+    ROOT,
     SCHEMAS,
     edit_baseline,
     edit_server,
@@ -33,6 +34,15 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 ONE_NODE = ("h1",)
+RABBITMQ_DEFAULTS = (
+    ROOT
+    / "engine"
+    / "ansible"
+    / "roles"
+    / "cloudfall_rabbitmq"
+    / "defaults"
+    / "main.yml"
+)
 
 
 def _validate(
@@ -588,6 +598,48 @@ def test_a_loopback_service_on_one_node_s_loopback_port_is_refused(
     assert exit_code == 80, document
     assert document["error"]["context"]["code"] == "service_port_conflict"
     assert f"the {role} port of Service/rabbitmq-main" in document["error"]["message"]
+
+
+def _scratch_ports() -> dict[str, int]:
+    """Return the restore drill's scratch ports as the role configures them."""
+    defaults = yaml.safe_load(RABBITMQ_DEFAULTS.read_text(encoding="utf-8"))
+    ports: dict[str, int] = defaults["cloudfall_rabbitmq_scratch_ports"]
+    return ports
+
+
+@pytest.mark.parametrize("name", ["amqp", "distribution", "epmd"])
+def test_a_loopback_service_on_a_restore_drill_port_of_the_home_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    # The drill runs on the service's home, h1, whose scratch node listens
+    # on loopback on the ports the role configures (#892)
+    port = _scratch_ports()[name]
+    project = write_project(
+        tmp_path / "project", rabbitmq_service(), _redis("h1", port)
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 80, document
+    assert document["error"]["context"]["code"] == "service_port_conflict"
+    message = document["error"]["message"]
+    assert "restore drill" in message
+    assert "Service/rabbitmq-main" in message
+    assert "Service/redis-cache" in message
+
+
+def test_a_restore_drill_port_is_free_on_a_node_other_than_the_home(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = write_project(
+        tmp_path / "project",
+        rabbitmq_service(),
+        _redis("h3", _scratch_ports()["amqp"]),
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 0, document
 
 
 # S-023-18: the warnings
