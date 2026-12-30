@@ -160,7 +160,7 @@ The kind yields S-011 requirements per node, so nothing below is prepared by han
 |---|---|
 | `package` | `elasticsearch=<version>` from the declared major's repository |
 | `volume` | `elasticsearch`, 10G unless overridden, `mirrored` for one node and `expendable` for two or more (the replica is on another server), mounted at `/var/lib/elasticsearch`, needed by `elasticsearch.service`. A node that was a cluster of one keeps its mirrored volume when the cluster grows: a mirror meets the expendable requirement (D-18) |
-| `port` | 9300/tcp from the other node servers only; with `remoteAccess`, `bind.port` from `allowedSources` only |
+| `port` | 9300/tcp from the other node servers only; with `remoteAccess`, which a service of one node only declares, `bind.port` from `allowedSources` only |
 | `certificate` | one per node from the project CA, usage server and client, names: the server's hostname and addresses; used for transport TLS with `verification_mode: full`, and for HTTP when `remoteAccess` is declared |
 | `secret` | `generate`: the password of Cloudfall's own account (below) |
 
@@ -259,6 +259,9 @@ project CA.
   (`service_elasticsearch_pattern`)
 - `remoteAccess` under the S-006 rules: no firewall in the baseline, the port already open
   to everyone, a source of every address
+- `remoteAccess` on a service whose `nodes` names two or more servers: its one
+  `listenAddress` belongs to one node, so every other node could not bind it
+  (`service_elasticsearch_remote_access`)
 
 ### Audit and metrics
 
