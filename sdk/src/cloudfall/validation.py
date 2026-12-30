@@ -2185,6 +2185,7 @@ ERROR_ELASTICSEARCH_NODE_UNADDRESSED = "service_elasticsearch_node_unaddressed"
 ERROR_ELASTICSEARCH_CLUSTER_FIREWALL_MISSING = (
     "service_elasticsearch_cluster_firewall_missing"
 )
+ERROR_ELASTICSEARCH_REMOTE_ACCESS = "service_elasticsearch_remote_access"
 _ELASTICSEARCH_PATH = ("spec", "elasticsearch")
 _IPV4 = 4
 
@@ -2260,18 +2261,24 @@ def _validate_elasticsearch_service(
         document, nodes, index, joins="existingCluster" in elasticsearch
     )
     if "remoteAccess" in elasticsearch:
-        remote_access = _required_mapping(
-            elasticsearch, "remoteAccess", document.source
-        )
-        for node in nodes:
-            _validate_remote_access_rules(
+        if len(nodes) > 1:
+            raise _elasticsearch_refusal(
                 document,
-                spec,
-                remote_access,
-                index[ResourceKey(kind=ResourceKind.SERVER, resource_id=node)],
-                index,
-                field_path=(*_ELASTICSEARCH_PATH, "remoteAccess"),
+                ERROR_ELASTICSEARCH_REMOTE_ACCESS,
+                "remoteAccess names one listen address, and every Elasticsearch "
+                "node listens on its own; declare remoteAccess on a service of "
+                "one node only",
+                "remoteAccess",
             )
+        (node,) = nodes
+        _validate_remote_access_rules(
+            document,
+            spec,
+            _required_mapping(elasticsearch, "remoteAccess", document.source),
+            index[ResourceKey(kind=ResourceKind.SERVER, resource_id=node)],
+            index,
+            field_path=(*_ELASTICSEARCH_PATH, "remoteAccess"),
+        )
 
 
 def _validate_elasticsearch_node_hosts(
