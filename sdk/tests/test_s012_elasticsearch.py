@@ -757,6 +757,39 @@ def test_s012_12_remote_access_from_every_address_is_refused(
     _refused_with(project, capsys, "service_remote_access_open")
 
 
+# proves: S-012-12
+def test_s012_12_remote_access_on_a_cluster_of_two_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One listenAddress can't be every node's HTTP host (#932)."""
+    project = write_project(
+        tmp_path / "project",
+        elasticsearch_service(
+            nodes=["h1", "h2"],
+            snapshotRepository=SNAPSHOT_REPOSITORY,
+            remoteAccess=REMOTE_ACCESS,
+        ),
+        servers=("h1", "h2"),
+    )
+
+    context = _refused_with(project, capsys, "service_elasticsearch_remote_access")
+    assert context["field"] == "spec.elasticsearch.remoteAccess"
+
+
+# proves: S-012-12
+def test_s012_12_remote_access_on_one_declared_node_validates(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = write_project(
+        tmp_path / "project",
+        elasticsearch_service(nodes=["h1"], remoteAccess=REMOTE_ACCESS),
+    )
+
+    exit_code, document = _validate(project, capsys)
+
+    assert exit_code == 0, document
+
+
 def test_elasticsearch_node_port_taken_by_another_service_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
