@@ -12,6 +12,7 @@ are left for the proving run.
 from __future__ import annotations
 
 import datetime as dt
+import ipaddress
 import json
 import shutil
 import subprocess
@@ -617,7 +618,11 @@ def test_s012_14_the_node_certificate_comes_from_the_project_ca(
         "caPath": "/etc/elasticsearch/certs/ca.crt",
     }
     assert _host(opened)["cloudfall_certificates"] == [
-        {"name": "elasticsearch-transport", "path": TRANSPORT_CERTIFICATE_PATH.value}
+        {
+            "name": "elasticsearch-transport",
+            "path": TRANSPORT_CERTIFICATE_PATH.value,
+            "caPath": TRANSPORT_CA_PATH.value,
+        }
     ]
     assert certificates(closed) == []
     assert "cloudfall_certificates" not in _host(closed)
@@ -693,6 +698,86 @@ def test_the_project_ca_signs_the_node_certificate_for_both_sides(
         "10.0.0.2",
     }
     assert ca.state(signed, requirement, now) is CertificateState.MET
+
+
+def _node_certificate_check(
+    tmp_path: Path, signer: x509.Certificate, key: ec.EllipticCurvePrivateKey, ca: str
+) -> AuditCheck:
+    """Audit the node's transport certificate, signed by ``signer``, next to ``ca``."""
+    observed_at = dt.datetime(2026, 11, 14, 10, 0, tzinfo=dt.UTC)
+    project = _project(tmp_path, remote_access=REMOTE_ACCESS)
+    names = ["h1.example.internal", "203.0.113.11", "10.0.0.2"]
+    held = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])]))
+        .issuer_name(signer.subject)
+        .public_key(ec.generate_private_key(ec.SECP256R1()).public_key())
+        .serial_number(3)
+        .not_valid_before(observed_at - dt.timedelta(days=1))
+        .not_valid_after(observed_at + dt.timedelta(days=200))
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [
+                    x509.DNSName(names[0]),
+                    x509.IPAddress(ipaddress.ip_address(names[1])),
+                    x509.IPAddress(ipaddress.ip_address(names[2])),
+                ]
+            ),
+            critical=False,
+        )
+        .sign(key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.PEM)
+        .decode()
+    )
+    snapshot = _snapshot(_service(_host(_inventory(project))))
+    spec = cast("dict[str, object]", snapshot["spec"])
+    spec["certificates"] = [
+        {
+            "name": "elasticsearch-transport",
+            "path": TRANSPORT_CERTIFICATE_PATH.value,
+            "exists": True,
+            "certificate": held,
+            "caPath": TRANSPORT_CA_PATH.value,
+            "ca": ca,
+        }
+    ]
+    return _audit(tmp_path, project, snapshot)["certificate.elasticsearch-transport"]
+
+
+def _self_signed_ca(name: str) -> tuple[x509.Certificate, ec.EllipticCurvePrivateKey]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(dt.datetime(2026, 1, 1, tzinfo=dt.UTC))
+        .not_valid_after(dt.datetime(2036, 1, 1, tzinfo=dt.UTC))
+        .sign(key, hashes.SHA256())
+    )
+    return certificate, key
+
+
+def test_the_node_certificate_is_checked_against_the_ca_file_beside_it(
+    tmp_path: Path,
+) -> None:
+    project_ca, project_key = _self_signed_ca("Cloudfall production CA")
+    other_ca, other_key = _self_signed_ca("Unrelated CA")
+    ca_file = project_ca.public_bytes(serialization.Encoding.PEM).decode()
+
+    trusted = _node_certificate_check(
+        tmp_path / "trusted", project_ca, project_key, ca_file
+    )
+    foreign = _node_certificate_check(
+        tmp_path / "foreign", other_ca, other_key, ca_file
+    )
+
+    assert trusted.status.value == "compliant", trusted.message
+    assert foreign.status.value == "drift"
+    assert "CN=Unrelated CA" in foreign.message
+    assert TRANSPORT_CA_PATH.value in foreign.message
 
 
 # proves: S-012-14
