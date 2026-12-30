@@ -3,23 +3,22 @@
 # cloudfall-backup-copy, which uploads the run's files to the target over
 # SFTP. Each target's login key arrives staged by the controller, from the
 # project's secret store, base64-encoded on one line: it is decoded here,
-# never rendered into a template, argv or log, and written 0600 for the user
-# the backup unit runs as. The target's host key is pinned in a known_hosts
-# file of its own, the only one a connection reads.
+# never rendered into a template, argv or log. Each user a backup unit of the
+# target's services runs as gets a copy of its own, <target>/<user>/ssh-key,
+# 0600 in a 0700 directory of that user's, so no backup user reads another's
+# (D-10). The target's host key is pinned in a known_hosts file of its own,
+# the only one a connection reads.
 
-# One key file per target: its services' backup units must run as one user,
-# or as root, which reads any file
-- name: Refuse a target copied to by services of different backup users
-  ansible.builtin.assert:
-    that:
-      - item.value.services.values() | reject('equalto', 'root') | unique | list | length <= 1
-    fail_msg: >-
-      Backup target {{ item.key }} is copied to by services whose backup units
-      run as different users ({{ item.value.services.values() | unique | join(', ') }}),
-      and its login key can be one user's only: declare a target per user
-  loop: "{{ cloudfall_backup_copy_targets | dict2items }}"
-  loop_control:
-    label: "{{ item.key }}"
+- name: List the backup users of each target, who each hold its login key
+  ansible.builtin.set_fact:
+    cloudfall_backup_copy_key_holders: >-
+      {%- set holders = [] -%}
+      {%- for target, settings in cloudfall_backup_copy_targets | dictsort -%}
+      {%- for user in settings.services.values() | unique | sort -%}
+      {%- set _ = holders.append({'target': target, 'user': user}) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ holders }}
 
 - name: Install the copy step's tools
   ansible.builtin.apt:
@@ -91,29 +90,39 @@
   loop_control:
     label: "{{ item.key }}"
 
+# Only the backup user (and root) can look inside: no other backup user
+# reaches the key, whatever the file's own mode
+- name: Create each backup user's directory of each target
+  ansible.builtin.file:
+    path: "{{ cloudfall_backup_copy_config_root }}/{{ item.target }}/{{ item.user }}"
+    state: directory
+    owner: "{{ item.user }}"
+    mode: "0700"
+  loop: "{{ cloudfall_backup_copy_key_holders }}"
+  loop_control:
+    label: "{{ item.target }}/{{ item.user }}"
+
 - name: Deliver each backup target's login key
   ansible.builtin.copy:
-    content: "{{ lookup('ansible.builtin.file', cloudfall_backup_copy_key_sources[item.key]) | b64decode }}"
-    dest: "{{ cloudfall_backup_copy_config_root }}/{{ item.key }}/ssh-key"
-    owner: "{{ cloudfall_backup_copy_key_owner }}"
+    content: "{{ lookup('ansible.builtin.file', cloudfall_backup_copy_key_sources[item.target]) | b64decode }}"
+    dest: "{{ cloudfall_backup_copy_config_root }}/{{ item.target }}/{{ item.user }}/ssh-key"
+    owner: "{{ item.user }}"
     mode: "0600"
-  vars:
-    cloudfall_backup_copy_key_owner: >-
-      {{ item.value.services.values() | reject('equalto', 'root') | first | default('root') }}
-  loop: "{{ cloudfall_backup_copy_targets | dict2items }}"
+  loop: "{{ cloudfall_backup_copy_key_holders }}"
   loop_control:
-    label: "{{ item.key }}"
-  when: item.key in cloudfall_backup_copy_key_sources
+    label: "{{ item.target }}/{{ item.user }}"
+  when: item.target in cloudfall_backup_copy_key_sources
   no_log: true
 
-# A converge that stages no key (cloudfall-engine playbook run) keeps the one
-# on the host, owned by the user who reads it
-- name: Look for each login key on the host
+# A converge that stages no key (cloudfall-engine playbook run) keeps the
+# ones on the host, each owned by the user who reads it
+- name: Look for each backup user's login key on the host
   ansible.builtin.stat:
-    path: "{{ cloudfall_backup_copy_config_root }}/{{ item.key }}/ssh-key"
-  loop: "{{ cloudfall_backup_copy_targets | dict2items }}"
+    path: "{{ cloudfall_backup_copy_config_root }}/{{ item.target }}/{{ item.user }}/ssh-key"
+    get_checksum: false
+  loop: "{{ cloudfall_backup_copy_key_holders }}"
   loop_control:
-    label: "{{ item.key }}"
+    label: "{{ item.target }}/{{ item.user }}"
   register: cloudfall_backup_copy_keys
 
 - name: Stop when a login key was neither delivered nor already here
@@ -121,25 +130,22 @@
     that:
       - item.stat.exists
     fail_msg: >-
-      The login key of backup target {{ item.item.key }} is not on this host;
-      converge through cloudfall services converge, which delivers it from
-      the secret store
+      The login key of backup target {{ item.item.target }} is not on this
+      host for backup user {{ item.item.user }}; converge through cloudfall
+      services converge, which delivers it from the secret store
   loop: "{{ cloudfall_backup_copy_keys.results }}"
   loop_control:
-    label: "{{ item.item.key }}"
+    label: "{{ item.item.target }}/{{ item.item.user }}"
 
 - name: Keep each login key readable by its backup user alone
   ansible.builtin.file:
-    path: "{{ cloudfall_backup_copy_config_root }}/{{ item.key }}/ssh-key"
+    path: "{{ cloudfall_backup_copy_config_root }}/{{ item.target }}/{{ item.user }}/ssh-key"
     state: file
-    owner: "{{ cloudfall_backup_copy_key_owner }}"
+    owner: "{{ item.user }}"
     mode: "0600"
-  vars:
-    cloudfall_backup_copy_key_owner: >-
-      {{ item.value.services.values() | reject('equalto', 'root') | first | default('root') }}
-  loop: "{{ cloudfall_backup_copy_targets | dict2items }}"
+  loop: "{{ cloudfall_backup_copy_key_holders }}"
   loop_control:
-    label: "{{ item.key }}"
+    label: "{{ item.target }}/{{ item.user }}"
 
 - name: Create the off-host records' directory
   ansible.builtin.file:

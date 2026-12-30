@@ -110,8 +110,11 @@ the end of the backup script (`templates/backup.sh.j2`), after the local backup 
    size and SHA-256 as uploaded (the ciphertext when encrypted)
 
 A failed step exits non-zero, so the backup unit fails; the local backup stays as it was written.
-The login key reaches the server at `/etc/cloudfall/backup-targets/<id>/ssh-key` (`0600`, owned by
-the backup unit's user), through the S-011 provider: `services` converge stops before any change
+The login key reaches the server once per backup user, at
+`/etc/cloudfall/backup-targets/<id>/<user>/ssh-key` (`0600`, owned by that user, in a `0700`
+directory of that user's), so services whose backup units run as different users share one target
+and one stored key, and no backup user reads another's copy (D-10). It comes through the S-011
+provider: `services` converge stops before any change
 with exit 4 and `INPUT_REQUIRED` when it isn't in the store. The key, its path's content and the
 staged plaintext appear in no `argv` of another user, journal line, rendered inventory, command
 answer, receipt or observation. The staging directory is removed when the step ends.
@@ -145,8 +148,8 @@ service declares `offHost`.
 - S-026-2: `requirements show` lists `backup-target-ssh-key` as `needs-input` on every server
   with a service whose `offHost` names the target, once per server, and `met` after `secrets
   input`; `services` converge without it stored exits 4 with `INPUT_REQUIRED` and changes nothing
-- S-026-3: `services` converge with the key stored installs `cloudfall-backup-copy`, the key file
-  (`0600`, the backup unit's user) and a backup script that calls the copy step after the local
+- S-026-3: `services` converge with the key stored installs `cloudfall-backup-copy`, a key file
+  per backup user of the target (`<id>/<user>/ssh-key`, `0600`, that user's) and a backup script that calls the copy step after the local
   backup, and a second run changes nothing; a service with no `offHost` gets the same backup
   script as before
 - S-026-4: A backup run against an SFTP server with the declared host key uploads that run's files

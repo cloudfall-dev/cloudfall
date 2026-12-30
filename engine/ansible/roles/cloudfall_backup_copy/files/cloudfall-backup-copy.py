@@ -11,8 +11,9 @@ succeeded, as the backup unit's own user::
         [--recipient <age1...>]... [--config-root <dir>] [--state-root <dir>]
 
 The target's settings are ``<config-root>/<target>/target.json``, its pinned
-host key ``known_hosts`` and its login key ``ssh-key`` beside it, all written
-by the ``cloudfall_backup_copy`` role. The run's files are the regular files
+host key ``known_hosts`` beside it, and the login key of the user the program
+runs as ``<user>/ssh-key`` under it, all written by the
+``cloudfall_backup_copy`` role. The run's files are the regular files
 of ``--directory`` named ``*-<timestamp>.*``. In order, the program:
 
 1. Stages each file in a private directory under the service's state
@@ -43,6 +44,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -240,7 +242,7 @@ def _load_target(config_root: Path, identifier: str) -> Target:
             f"backup target {identifier}: {directory / 'target.json'} is malformed"
         )
         raise CopyError(message)
-    return Target(
+    target = Target(
         identifier=identifier,
         host=fields[0],
         port=fields[1],
@@ -248,8 +250,15 @@ def _load_target(config_root: Path, identifier: str) -> Target:
         path=path.rstrip("/") or "/",
         quota_gb=quota,
         known_hosts=directory / "known_hosts",
-        key=directory / "ssh-key",
+        # Each backup user's own copy of the key, readable by that user alone
+        key=directory / pwd.getpwuid(os.geteuid()).pw_name / "ssh-key",
     )
+    try:
+        target.key.open("rb").close()
+    except OSError as error:
+        message = f"{target.name}: no login key readable at {target.key}: {error}"
+        raise CopyError(message) from error
+    return target
 
 
 def _sftp_word(value: str) -> str:

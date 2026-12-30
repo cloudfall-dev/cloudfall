@@ -52,7 +52,7 @@ BACKUP_USERS: dict[ServiceKind, str] = {
     ServiceKind.MARIADB: "root",
     ServiceKind.RABBITMQ: "root",
 }
-"""The user each kind's backup unit runs as, who reads the target's key file."""
+"""The user each kind's backup unit runs as, who reads its own copy of the key."""
 _STAGED_MODE = 0o600
 
 

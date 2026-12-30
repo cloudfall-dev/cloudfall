@@ -1,7 +1,8 @@
 ---
 # What a backup script runs last when its service declares backup.offHost
 cloudfall_backup_copy_program: /usr/local/sbin/cloudfall-backup-copy
-# Each target's target.json, known_hosts and ssh-key; the program's default
+# Each target's target.json, known_hosts and <backup user>/ssh-key; the
+# program's default
 cloudfall_backup_copy_config_root: /etc/cloudfall/backup-targets
 # Each copying service's off-host.json and staging; the program's default
 cloudfall_backup_copy_state_root: /var/lib/cloudfall/backups
