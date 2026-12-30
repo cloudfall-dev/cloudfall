@@ -795,6 +795,71 @@ def test_drift_pass_routes_a_service_role_check_to_converge_services(
     assert _routed(tmp_path, check) == ("converge-services",)
 
 
+def _bootstrap_packages() -> list[str]:
+    """Return the packages baseline.yml's bootstrap role installs, as it lists them."""
+    defaults = ENGINE / "ansible/roles/cloudfall_bootstrap/defaults/main.yml"
+    document = yaml.safe_load(defaults.read_text(encoding="utf-8"))
+    return list(document["cloudfall_bootstrap_packages"])
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "firewall.managedTable",
+        "firewall.inputPolicy",
+        "firewall.allowedInbound",
+        "alerting.channel",
+        *(f"packages.required[{package}]" for package in _bootstrap_packages()),
+    ],
+)
+def test_drift_pass_routes_what_baseline_yml_repairs_to_converge_baseline(
+    tmp_path: Path, check: str
+) -> None:
+    """baseline.yml runs the firewall, alerting and bootstrap roles (#888)."""
+    assert _routed(tmp_path, check) == ("converge-baseline",)
+
+
+def _manual(tmp_path: Path, check: AuditCheck) -> object:
+    """Return the manual entries of a drift pass over one drifted check.
+
+    The pass must propose nothing for it.
+    """
+    store = _store(tmp_path)
+    audit = _audit_report()
+    server = replace(audit.servers[0], checks=(check,), status=AuditStatus.DRIFT)
+
+    report = drift_pass(lambda: replace(audit, servers=(server,)), store)
+
+    assert report.proposed == ()
+    assert store.list().records == ()
+    return report.as_dict()["manual"]
+
+
+def _drifted(check: str, desired: object = None) -> AuditCheck:
+    return AuditCheck(
+        check=check,
+        status=AuditStatus.DRIFT,
+        desired={"declared": True} if desired is None else desired,
+        observed=None,
+        message="synthetic",
+    )
+
+
+@pytest.mark.parametrize("check", ["logging.packages[alloy]", "logging.dashboards"])
+def test_drift_pass_reports_logging_stack_drift_for_a_logging_deploy(
+    tmp_path: Path, check: str
+) -> None:
+    """The logging roles install them, and baseline.yml runs neither (#888)."""
+    assert _manual(tmp_path, _drifted(check)) == [
+        {
+            "server": "h1",
+            "checks": [check],
+            "repair": "logging-deploy",
+            "command": "cloudfall logging deploy",
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     "check",
     [
@@ -806,25 +871,68 @@ def test_drift_pass_routes_a_service_role_check_to_converge_services(
         "storage.softwareRaid.activeDevices",
         "storage.softwareRaid.usableBytes",
         "storage.mounts[/srv]",
-        "packages.required[curl]",
         "packages.forbidden[telnetd]",
-        "logging.packages[alloy]",
-        "logging.dashboards",
-        "services.required[ssh.service]",
-        "firewall.managedTable",
-        "firewall.inputPolicy",
-        "firewall.allowedInbound",
         "certificate.web",
         "volume.data",
-        "alerting.channel",
         "environment.file[api]",
         "configuration.files[/etc/motd]",
+        "services.required[ssh.service]",
+        "services.required[apt-daily.timer]",
+        "packages.required[nginx]",
+        "packages.required[unattended-upgrades]",
     ],
 )
-def test_drift_pass_keeps_routing_a_baseline_check_to_converge_baseline(
+def test_drift_pass_reports_what_no_operator_playbook_repairs_for_a_person(
     tmp_path: Path, check: str
 ) -> None:
-    assert _routed(tmp_path, check) == ("converge-baseline",)
+    """A converge-baseline would leave it drifted and be proposed again (#888)."""
+    assert _manual(tmp_path, _drifted(check)) == [
+        {"server": "h1", "checks": [check], "repair": "person", "command": None}
+    ]
+
+
+def test_drift_pass_reports_a_pinned_bootstrap_package_for_a_person(
+    tmp_path: Path,
+) -> None:
+    """The bootstrap role installs a package at any version, never at the pin (#888)."""
+    check = _drifted("packages.required[curl]", {"version": "7.88.1-10"})
+
+    assert _manual(tmp_path, check) == [
+        {
+            "server": "h1",
+            "checks": ["packages.required[curl]"],
+            "repair": "person",
+            "command": None,
+        }
+    ]
+
+
+def test_drift_pass_splits_required_packages_by_what_baseline_yml_installs(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+
+    report = drift_pass(
+        lambda: _audit_report(
+            ("packages.required[curl]", AuditStatus.DRIFT),
+            ("packages.required[nginx]", AuditStatus.DRIFT),
+        ),
+        store,
+    )
+
+    assert [
+        (proposal.operation_kind.value, proposal.drift.checks)
+        for proposal in store.list().records
+        if proposal.drift is not None
+    ] == [("converge-baseline", ("packages.required[curl]",))]
+    assert report.as_dict()["manual"] == [
+        {
+            "server": "h1",
+            "checks": ["packages.required[nginx]"],
+            "repair": "person",
+            "command": None,
+        }
+    ]
 
 
 def test_drift_pass_reports_a_check_of_an_unknown_family_under_manual(
@@ -2166,15 +2274,20 @@ def test_a_proposal_naming_server_type_id_verifies_on_baseline_id(
 def test_a_proposal_naming_server_type_id_blocks_its_baseline_id_twin(
     tmp_path: Path,
 ) -> None:
-    """The drift pass proposes nothing new for drift an old proposal covers."""
+    """An old proposal's checks under their current ids are blocked (D-11).
+
+    ``baseline.id`` is a person's repair since #888, so no pass proposes the
+    twin any more; the store still reports it as covered.
+    """
     _record_pre_baseline_proposal(tmp_path)
 
-    report = drift_pass(
-        lambda: _audit_report(
-            ("baseline.id", AuditStatus.DRIFT),
-            ("packages.required[curl]", AuditStatus.DRIFT),
-        ),
-        _store(tmp_path),
-    )
+    blocking = _store(tmp_path).blocking_fingerprints()
 
-    assert report.proposed == ()
+    twin = fingerprint_of(
+        {
+            "server": "h1",
+            "operation": "converge-baseline",
+            "checks": "baseline.id,packages.required[curl]",
+        }
+    )
+    assert twin in blocking

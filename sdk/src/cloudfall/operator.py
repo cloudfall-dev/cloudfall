@@ -21,26 +21,29 @@ import urllib.request
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
+from functools import cache
+from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, cast
 
+import yaml
 from jsonschema.exceptions import ValidationError
 
 from cloudfall import record_files
 from cloudfall.audit import WATCHDOG_SILENCED, AuditStatus, audit_inventory
 from cloudfall.decision import ApprovalChannel, Interruption
-from cloudfall.domain import AlertSeverity, ResourceId
+from cloudfall.domain import AlertSeverity, PackageName, ResourceId
 from cloudfall.lifecycle import (
     LifecycleError,
     converge_services,
     run_engine_playbook,
 )
 from cloudfall.observation import load_observations
+from cloudfall.resources import default_engine_directory
 from cloudfall.secrets import OwnedRoleRecord
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
-    from pathlib import Path
 
     from cloudfall.audit import AuditCheck, AuditReport
     from cloudfall.inventory import (
@@ -94,10 +97,15 @@ ERROR_GATEWAY_UNDECLARED = "operator_gateway_undeclared"
 ERROR_AGENT_PROPOSAL_UNSUPPORTED = "operator_agent_proposal_unsupported"
 """Code of the refusal to run an agent proposal through an operator executor."""
 _LOGGING_DEPLOY_CHECKS = frozenset(
-    {"alerting.bridge", "alerting.heartbeats", "alerting.outsideWatch"}
+    {
+        "alerting.bridge",
+        "alerting.heartbeats",
+        "alerting.outsideWatch",
+        "logging.dashboards",
+    }
 )
-"""Checks of the logging backend's role, which no converge playbook runs (#855)."""
-_LOGGING_DEPLOY_CHECK_PREFIXES = ("alerting.rules[",)
+"""Checks of the logging roles, which no converge playbook runs (#855, #888)."""
+_LOGGING_DEPLOY_CHECK_PREFIXES = ("alerting.rules[", "logging.packages[")
 _OUTSIDE_WATCH_CHECK = "alerting.outsideWatch"
 _OUTCOME_DETAIL_MAX = 1000
 """``spec.outcome.detail`` ``maxLength`` in the proposal schema."""
@@ -197,28 +205,28 @@ _DRIFT_OPERATIONS: Mapping[str, OperationKind] = MappingProxyType(
         "mariadb.": OperationKind.CONVERGE_SERVICES,
         "rabbitmq.": OperationKind.CONVERGE_SERVICES,
         "clickhouse.": OperationKind.CONVERGE_SERVICES,
-        # The baseline's checks, proposed as converge-baseline as before #873.
-        "baseline.id": OperationKind.CONVERGE_BASELINE,
-        "os.": OperationKind.CONVERGE_BASELINE,
-        "storage.": OperationKind.CONVERGE_BASELINE,
-        "packages.required[": OperationKind.CONVERGE_BASELINE,
-        "packages.forbidden[": OperationKind.CONVERGE_BASELINE,
-        "logging.packages[": OperationKind.CONVERGE_BASELINE,
-        "logging.dashboards": OperationKind.CONVERGE_BASELINE,
-        "services.required[": OperationKind.CONVERGE_BASELINE,
+        # baseline.yml runs the firewall and alerting roles (#888).
         "firewall.": OperationKind.CONVERGE_BASELINE,
-        "certificate.": OperationKind.CONVERGE_BASELINE,
-        "volume.": OperationKind.CONVERGE_BASELINE,
         "alerting.channel": OperationKind.CONVERGE_BASELINE,
-        "environment.file[": OperationKind.CONVERGE_BASELINE,
-        "configuration.files[": OperationKind.CONVERGE_BASELINE,
     }
 )
 """The operation proposed for a drifted check, by the prefix of its name.
 
 A check no prefix names is reported under ``manual`` for a person, never
-proposed: no playbook is known to repair it.
+proposed: no playbook the operator runs repairs it. That is the case of
+``baseline.id``, ``os.*``, ``storage.*``, ``packages.forbidden[...]``,
+``certificate.*``, ``volume.*``, ``environment.file[...]``,
+``configuration.files[...]`` and ``services.required[...]`` (#888). A
+required package is proposed apart, by ``_required_package_repair``.
 """
+
+_REQUIRED_PACKAGE_PREFIX = "packages.required["
+_BOOTSTRAP_DEFAULTS = Path(
+    "ansible", "roles", "cloudfall_bootstrap", "defaults", "main.yml"
+)
+"""The bootstrap role's defaults, under the engine directory."""
+_BOOTSTRAP_PACKAGES_VARIABLE = "cloudfall_bootstrap_packages"
+_ERROR_ENGINE_INVALID = "operator_engine_invalid"
 
 _BLOCKING_STATUSES = frozenset(
     {
@@ -1241,6 +1249,8 @@ def _drift_repair(check: AuditCheck) -> ManualRepair | OperationKind:
     manual = _manual_repair(check)
     if manual is not None:
         return manual
+    if check.check.startswith(_REQUIRED_PACKAGE_PREFIX):
+        return _required_package_repair(check)
     return next(
         (
             operation
@@ -1251,10 +1261,46 @@ def _drift_repair(check: AuditCheck) -> ManualRepair | OperationKind:
     )
 
 
+def _required_package_repair(check: AuditCheck) -> ManualRepair | OperationKind:
+    """Return what repairs a drifted ``packages.required[...]`` check.
+
+    baseline.yml installs the bootstrap role's packages, at whatever version
+    APT offers: converge-baseline repairs one of them the Baseline pins no
+    version of. Any other required package needs a person (#888).
+    """
+    package = PackageName.from_boundary(
+        check.check.removeprefix(_REQUIRED_PACKAGE_PREFIX).removesuffix("]")
+    )
+    pinned = isinstance(check.desired, dict) and "version" in check.desired
+    if package in _bootstrap_packages() and not pinned:
+        return OperationKind.CONVERGE_BASELINE
+    return ManualRepair.PERSON
+
+
+@cache
+def _bootstrap_packages() -> frozenset[PackageName]:
+    """Return the packages the bootstrap role installs, from its defaults."""
+    path = default_engine_directory() / _BOOTSTRAP_DEFAULTS
+    document: object = yaml.safe_load(path.read_text(encoding="utf-8"))
+    packages = (
+        document.get(_BOOTSTRAP_PACKAGES_VARIABLE)
+        if isinstance(document, dict)
+        else None
+    )
+    if not isinstance(packages, list) or not packages:
+        message = f"{path} lists no {_BOOTSTRAP_PACKAGES_VARIABLE}"
+        raise OperatorError(_ERROR_ENGINE_INVALID, message)
+    return frozenset(
+        PackageName.from_boundary(package) for package in cast("list[object]", packages)
+    )
+
+
 def _manual_repair(check: AuditCheck) -> ManualRepair | None:
     """How a drifted check is repaired when no operator operation does; else None.
 
-    A silenced watchdog needs a person: a deploy keeps Alertmanager's silences.
+    The logging roles, which only a logging deploy runs, install the stack's
+    pinned packages and its dashboards and own its alerting (#855, #888). A
+    silenced watchdog needs a person: a deploy keeps Alertmanager's silences.
     """
     name = check.check
     if name not in _LOGGING_DEPLOY_CHECKS and not name.startswith(
