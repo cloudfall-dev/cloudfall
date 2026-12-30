@@ -1,7 +1,9 @@
-"""ServerType became Baseline (#198, D-11).
+"""ServerType became Baseline (#198, D-11), and the old names went in 0.9.0 (#918).
 
-The old kind, folder and Server field keep working for one minor release with
-a warning, and ``cloudfall config upgrade`` rewrites them.
+The old kind, folder and Server field kept working through 0.8.x with a
+warning. From 0.9.0 config validation refuses them, naming
+``cloudfall config upgrade``, which still rewrites them. Records keep their
+old field: an observed snapshot's ``spec.serverType`` is still read.
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ from cloudfall.cli import main
 from cloudfall.domain import ResourceId, ResourceKind
 from cloudfall.inventory import PlatformInventory
 from cloudfall.observation import load_observations
+from cloudfall.project_format import ProjectFormat
+from cloudfall.upgrade import former_names
 from cloudfall.validation import ConfigValidationError, validate_config
 from examples_project import copy_examples
 
@@ -47,63 +51,79 @@ def _copy(tmp_path: Path) -> Path:
     return project
 
 
-def test_the_old_names_read_as_a_baseline_and_record_each_use() -> None:
-    state = validate_config(DEPRECATED, SCHEMAS)
+def _refusal(project: Path) -> ConfigValidationError:
+    with pytest.raises(ConfigValidationError) as error:
+        validate_config(project, SCHEMAS)
+    return error.value
 
-    assert state.counts_by_kind() == {"Baseline": 1, "Server": 1}
-    inventory = PlatformInventory.from_state(state)
-    assert inventory.servers[0].baseline_id == ResourceId("debian-application")
-    assert inventory.baseline(ResourceId("debian-application")).resource_id == (
-        ResourceId("debian-application")
+
+def test_the_old_folder_is_refused_naming_the_rewrite() -> None:
+    issue = _refusal(DEPRECATED).issue
+
+    assert issue.code == "name_removed"
+    assert "server-types/ was removed in 0.9.0" in issue.message
+    assert "baselines/" in issue.message
+    assert "`cloudfall config upgrade`" in issue.message
+
+
+def test_the_old_kind_is_refused_in_the_current_folder(tmp_path: Path) -> None:
+    project = _copy(tmp_path)
+    (project / "server-types").rename(project / "baselines")
+    (project / SERVER).write_text(
+        (project / SERVER)
+        .read_text(encoding="utf-8")
+        .replace("  serverType: ", "  baseline: "),
+        encoding="utf-8",
     )
-    assert [
-        (use.path.relative_to(DEPRECATED), use.old, use.new)
-        for use in state.deprecations
-    ] == [
-        (SERVER, "spec.serverType", "spec.baseline"),
-        (OLD_BASELINE, "server-types/", "baselines/"),
-        (OLD_BASELINE, "kind: ServerType", "kind: Baseline"),
-    ]
+
+    issue = _refusal(project).issue
+
+    assert issue.code == "name_removed"
+    assert issue.field_path == ("kind",)
+    assert "kind: ServerType was removed in 0.9.0" in issue.message
+    assert "`cloudfall config upgrade`" in issue.message
 
 
-def test_the_current_names_record_no_deprecation() -> None:
-    state = validate_config(ROOT / "config" / "examples", SCHEMAS)
+def test_the_old_server_field_is_refused(tmp_path: Path) -> None:
+    project = _copy(tmp_path)
+    (project / "server-types").rename(project / "baselines")
+    baseline = project / NEW_BASELINE
+    baseline.write_text(
+        baseline.read_text(encoding="utf-8").replace(
+            "kind: ServerType", "kind: Baseline"
+        ),
+        encoding="utf-8",
+    )
 
-    assert state.deprecations == ()
+    issue = _refusal(project).issue
+
+    assert issue.code == "name_removed"
+    assert issue.field_path == ("spec", "serverType")
+    assert "spec.serverType was removed in 0.9.0" in issue.message
+    assert "spec.baseline" in issue.message
 
 
-def test_config_validate_warns_once_per_file_and_names_the_rewrite(
+def test_config_validate_refuses_the_old_names_with_config_invalid(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     exit_code, payload = _run(
         capsys, "config", "validate", "--project", str(DEPRECATED)
     )
 
-    assert exit_code == 0
-    every_warning = payload["warnings"]
-    assert isinstance(every_warning, list)
-    # A project with the old names has no [tool.cloudfall] table: format 0.
-    assert [warning["code"] for warning in every_warning] == [
-        "PROJECT_FORMAT_OLD",
-        *["DEPRECATED_NAME"] * 2,
-    ]
-    warnings = every_warning[1:]
-    by_path = {warning["context"]["path"]: warning for warning in warnings}
-    assert set(by_path) == {SERVER.as_posix(), OLD_BASELINE.as_posix()}
-    baseline = by_path[OLD_BASELINE.as_posix()]
-    assert baseline["context"]["names"] == [
-        {"old": "server-types/", "new": "baselines/"},
-        {"old": "kind: ServerType", "new": "kind: Baseline"},
-    ]
-    assert "cloudfall config upgrade" in baseline["message"]
-    assert baseline["context"]["fix"] == "cloudfall config upgrade"
+    assert exit_code == 80
+    error_body = payload["error"]
+    assert isinstance(error_body, dict)
+    assert error_body["code"] == "CONFIG_INVALID"
+    assert error_body["context"]["code"] == "name_removed"
+    assert "cloudfall config upgrade" in error_body["message"]
 
 
-def test_a_server_naming_both_fields_is_config_invalid(
+def test_a_server_naming_both_fields_is_refused_by_validate_and_upgrade(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    assert _refusal(BOTH_FIELDS).issue.code == "name_removed"
     with pytest.raises(ConfigValidationError) as error:
-        validate_config(BOTH_FIELDS, SCHEMAS)
+        validate_config(BOTH_FIELDS, SCHEMAS, former_names(ProjectFormat(0)))
     assert error.value.issue.code == "server_baseline_conflict"
     assert error.value.issue.field_path == ("spec", "serverType")
 
@@ -115,7 +135,7 @@ def test_a_server_naming_both_fields_is_config_invalid(
     error_body = payload["error"]
     assert isinstance(error_body, dict)
     assert error_body["code"] == "CONFIG_INVALID"
-    assert error_body["context"]["code"] == "server_baseline_conflict"
+    assert error_body["context"]["code"] == "name_removed"
 
 
 def test_one_baseline_id_in_both_folders_is_a_duplicate(tmp_path: Path) -> None:
@@ -124,10 +144,19 @@ def test_one_baseline_id_in_both_folders_is_a_duplicate(tmp_path: Path) -> None:
     shutil.copy(project / OLD_BASELINE, project / NEW_BASELINE)
 
     with pytest.raises(ConfigValidationError) as error:
-        validate_config(project, SCHEMAS)
+        validate_config(project, SCHEMAS, former_names(ProjectFormat(0)))
 
     assert error.value.issue.code == "resource_duplicate"
     assert "Baseline/debian-application" in error.value.issue.message
+
+
+def test_only_a_format_0_project_is_read_under_the_old_names() -> None:
+    assert former_names(ProjectFormat(1)) is None
+    state = validate_config(DEPRECATED, SCHEMAS, former_names(ProjectFormat(0)))
+
+    assert state.counts_by_kind() == {"Baseline": 1, "Server": 1}
+    inventory = PlatformInventory.from_state(state)
+    assert inventory.servers[0].baseline_id == ResourceId("debian-application")
 
 
 def test_config_upgrade_rewrites_only_the_old_names_and_a_second_run_is_a_noop(
@@ -164,7 +193,6 @@ def test_config_upgrade_rewrites_only_the_old_names_and_a_second_run_is_a_noop(
         "  serverType: debian-application", "  baseline: debian-application"
     )
     state = validate_config(project, SCHEMAS)
-    assert state.deprecations == ()
     assert state.get(ResourceKind.BASELINE, ResourceId("debian-application"))
 
     exit_code, payload = _run(capsys, "config", "upgrade", "--project", str(project))
@@ -287,10 +315,13 @@ def test_config_upgrade_refuses_a_project_that_does_not_validate(
 
     assert exit_code == 80
     assert payload["ok"] is False
+    error_body = payload["error"]
+    assert isinstance(error_body, dict)
+    assert error_body["context"]["code"] == "server_baseline_conflict"
     assert (project / SERVER).read_text(encoding="utf-8") == before
 
 
-def test_add_server_type_is_a_deprecated_name_of_add_baseline(
+def test_add_server_type_is_gone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     project = tmp_path / "project"
@@ -300,23 +331,12 @@ def test_add_server_type_is_a_deprecated_name_of_add_baseline(
         capsys, "add", "server-type", "debian-minimal", "--project", str(project)
     )
 
-    assert exit_code == 0
-    data = payload["data"]
-    assert isinstance(data, dict)
-    assert data["added"] == [
-        {
-            "kind": "Baseline",
-            "id": "debian-minimal",
-            "path": "baselines/debian-minimal.yaml",
-        }
-    ]
-    warnings = payload["warnings"]
-    assert isinstance(warnings, list)
-    # PROJECT_FORMAT_OLD alone would make the list non-empty (S-017).
-    assert "DEPRECATED" in [warning["code"] for warning in warnings]
+    assert exit_code == 2
+    assert payload["ok"] is False
+    assert not (project / "baselines" / "debian-minimal.yaml").exists()
 
 
-def test_add_server_reuses_a_baseline_still_in_the_old_folder(
+def test_add_server_refuses_a_project_still_in_the_old_folder(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     project = _copy(tmp_path)
@@ -332,16 +352,17 @@ def test_add_server_reuses_a_baseline_still_in_the_old_folder(
         str(project),
     )
 
-    assert exit_code == 0
-    data = payload["data"]
-    assert isinstance(data, dict)
-    assert [added["kind"] for added in data["added"]] == ["Server"]
-    assert not (project / "baselines").exists()
+    assert exit_code == 80
+    error_body = payload["error"]
+    assert isinstance(error_body, dict)
+    assert error_body["context"]["code"] == "name_removed"
+    assert not (project / "servers" / "h2.yaml").exists()
 
 
-def test_add_server_takes_type_as_a_deprecated_name_of_baseline(
+def test_s017_14_add_server_type_flag_is_gone_in_0_9_0(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """S-017-14's deprecated ``--type`` held through 0.8.x; 0.9.0 removed it."""
     project = tmp_path / "project"
     copy_examples(project)
     server = ("add", "server", "h3", "--address", "192.0.2.30")
@@ -350,59 +371,17 @@ def test_add_server_takes_type_as_a_deprecated_name_of_baseline(
         capsys, *server, "--type", "debian-minimal", "--project", str(project)
     )
 
-    assert exit_code == 0
-    warnings = payload["warnings"]
-    assert isinstance(warnings, list)
-    # PROJECT_FORMAT_OLD alone would make the list non-empty (S-017).
-    assert "DEPRECATED_FLAG" in [warning["code"] for warning in warnings]
-    text = (project / "servers" / "h3.yaml").read_text(encoding="utf-8")
-    assert "baseline: debian-minimal" in text
-    assert "serverType" not in text
-
-    exit_code, payload = _run(
-        capsys,
-        *server,
-        "--type",
-        "debian-minimal",
-        "--baseline",
-        "debian-minimal",
-        "--project",
-        str(project),
-    )
-
     assert exit_code == 2
     assert payload["ok"] is False
+    assert not (project / "servers" / "h3.yaml").exists()
 
+    exit_code, payload = _run(
+        capsys, *server, "--baseline", "debian-minimal", "--project", str(project)
+    )
 
-def test_s017_14_add_server_type_writes_what_baseline_writes_and_names_0_9_0(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    written: dict[str, str] = {}
-    answers: dict[str, dict[str, object]] = {}
-    for flag in ("--type", "--baseline"):
-        project = tmp_path / flag.removeprefix("--")
-        shutil.copytree(DEPRECATED, project)
-
-        exit_code, answers[flag] = _run(
-            capsys,
-            *("add", "server", "h2", "--address", "10.0.0.2"),
-            *(flag, "debian-application", "--project", str(project)),
-        )
-
-        assert exit_code == 0, answers[flag]
-        written[flag] = (project / "servers" / "h2.yaml").read_text(encoding="utf-8")
-
-    assert written["--type"] == written["--baseline"]
-    # The project is format 0, so both runs carry PROJECT_FORMAT_OLD (S-017).
-    shared = answers["--baseline"]["warnings"]
-    assert isinstance(shared, list)
-    assert [warning["code"] for warning in shared] == ["PROJECT_FORMAT_OLD"]
-    every_warning = answers["--type"]["warnings"]
-    assert isinstance(every_warning, list)
-    warnings = [warning for warning in every_warning if warning not in shared]
-    assert [warning["code"] for warning in warnings] == ["DEPRECATED_FLAG"]
-    assert warnings[0]["context"]["replacement"] == "--baseline"
-    assert warnings[0]["context"]["removed_in"] == "0.9.0"
+    assert exit_code == 0, payload
+    text = (project / "servers" / "h3.yaml").read_text(encoding="utf-8")
+    assert "baseline: debian-minimal" in text
 
 
 def _old_observations(tmp_path: Path) -> Path:
@@ -446,7 +425,7 @@ def test_a_snapshot_naming_both_fields_is_refused(tmp_path: Path) -> None:
     assert error.value.issue.field_path == ("spec", "serverType")
 
 
-def test_json_answers_keep_the_old_keys_beside_the_new_until_0_9_0(
+def test_json_answers_carry_only_the_new_keys_from_0_9_0(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     examples = str(ROOT / "config" / "examples")
@@ -455,22 +434,25 @@ def test_json_answers_keep_the_old_keys_beside_the_new_until_0_9_0(
     assert exit_code == 0
     data = payload["data"]
     assert isinstance(data, dict)
-    assert data["by_kind"]["ServerType"] == data["by_kind"]["Baseline"] == 1
+    assert data["by_kind"]["Baseline"] == 1
+    assert "ServerType" not in data["by_kind"]
 
     exit_code, payload = _run(capsys, "inventory", "show", "--project", examples)
     assert exit_code == 0
     inventory = payload["data"]["inventory"]  # type: ignore[index]
-    assert inventory["server_types"] == inventory["baselines"]
+    assert "server_types" not in inventory
     assert inventory["baselines"][0]["id"] == "debian-application"
     for server in inventory["servers"]:
-        assert server["server_type"] == server["baseline"] == "debian-application"
+        assert server["baseline"] == "debian-application"
+        assert "server_type" not in server
 
 
-def test_the_audit_report_keeps_server_type_beside_baseline() -> None:
+def test_the_audit_report_carries_baseline_alone() -> None:
     inventory = PlatformInventory.from_state(
         validate_config(ROOT / "config" / "examples", SCHEMAS)
     )
     report = audit_inventory(inventory, load_observations(COMPLIANT, SCHEMAS))
 
     for server in report.as_dict()["servers"]:  # type: ignore[attr-defined]
-        assert server["serverType"] == server["baseline"] == "debian-application"
+        assert server["baseline"] == "debian-application"
+        assert "serverType" not in server

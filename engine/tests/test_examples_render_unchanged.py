@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, cast
 
 import yaml
 from cloudfall.ansible_data import unmarked
+from cloudfall.cli import main as cloudfall_main
 from cloudfall_engine.cli import main
 from examples_project import copy_examples
 from role_templates import role_environment
@@ -174,10 +175,10 @@ def test_s006_12_examples_render_byte_identical(
         assert text == golden[name], name
 
 
-def test_examples_under_the_deprecated_server_type_names_render_the_same(
+def test_examples_under_the_removed_server_type_names_render_once_upgraded(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A project still on ServerType converges exactly as it would on Baseline."""
+    """ServerType went in 0.9.0: refused, then rendered the same once upgraded."""
     project = tmp_path / "project"
     copy_examples(project)
     (project / "baselines").rename(project / "server-types")
@@ -194,7 +195,17 @@ def test_examples_under_the_deprecated_server_type_names_render_the_same(
         )
     output = tmp_path / "output"
     output.mkdir()
+    render = ["inventory", "render", "--project", str(project)]
+    render += ["--schemas", str(SCHEMAS), "--output", str(output / "refused.json")]
 
+    assert main(render) == 80
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["error"]["context"]["code"] == "name_removed"
+    assert not (output / "refused.json").exists()
+
+    upgrade = ["config", "upgrade", "--project", str(project)]
+    assert cloudfall_main([*upgrade, "--schemas", str(SCHEMAS)]) == 0
+    capsys.readouterr()
     rendered = render_examples(output, project)
     capsys.readouterr()
 

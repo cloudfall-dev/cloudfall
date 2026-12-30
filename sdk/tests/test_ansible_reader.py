@@ -171,7 +171,6 @@ def test_the_reader_builds_servers_from_ansible_and_the_declaration(
         "address": "10.0.0.1",
         "environment": "production",
         "baseline": "web",
-        "serverType": "web",
         "lifecycle": "active",
         "ssh": {"user": "ansible", "port": 22},
         "labels": {"workload": "web"},
@@ -261,22 +260,35 @@ def test_two_hosts_may_not_see_different_catalogs(tmp_path: Path) -> None:
     assert error.value.code == "ansible_catalog_conflict"
 
 
-def test_the_deprecated_server_type_names_still_read_as_a_baseline(
+def test_the_removed_catalog_variable_is_refused_naming_its_new_name(
     tmp_path: Path,
 ) -> None:
-    """`cloudfall_server_types` and `server_type` are read until 0.9.0 (D-11)."""
+    """`cloudfall_server_types` was read until 0.9.0, which removed it (D-11)."""
     group_vars = GROUP_VARS.replace("cloudfall_baselines:", "cloudfall_server_types:")
+    source = _inventory(tmp_path, group_vars=group_vars)
+
+    with pytest.raises(AnsibleReadError) as error:
+        read_fleet(read_inventory(source), SCHEMAS)
+
+    assert error.value.code == "ansible_catalog_invalid"
+    assert "`cloudfall_server_types`" in str(error.value)
+    assert "removed in 0.9.0" in str(error.value)
+    assert "`cloudfall_baselines`" in str(error.value)
+
+
+def test_a_host_s_removed_server_type_is_refused_naming_baseline(
+    tmp_path: Path,
+) -> None:
+    """A host's `server_type` was read until 0.9.0, which removed it (D-11)."""
     web_1 = WEB_1.replace("  baseline: web", "  server_type: web")
-    source = _inventory(tmp_path, group_vars=group_vars, web_1=web_1)
+    source = _inventory(tmp_path, web_1=web_1)
 
-    read = read_fleet(read_inventory(source), SCHEMAS)
+    with pytest.raises(AnsibleReadError) as error:
+        read_fleet(read_inventory(source), SCHEMAS)
 
-    inventory = PlatformInventory.from_state(read.config)
-    assert [baseline.resource_id.value for baseline in inventory.baselines] == ["web"]
-    assert [server.baseline_id.value for server in inventory.servers] == ["web", "web"]
-    assert [(use.old, use.new) for use in read.config.deprecations] == [
-        ("spec.serverType", "spec.baseline")
-    ]
+    assert error.value.code == "ansible_declaration_invalid"
+    assert "`cloudfall.server_type` of host web-1" in str(error.value)
+    assert "`baseline`" in str(error.value)
 
 
 def test_a_bad_declaration_reports_the_host_vars_file(tmp_path: Path) -> None:

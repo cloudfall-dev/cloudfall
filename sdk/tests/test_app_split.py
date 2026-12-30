@@ -30,8 +30,9 @@ if TYPE_CHECKING:
 # a command's interface changes its digest here in the same pull request.
 BEFORE_THE_SPLIT = {
     "add.baseline": "24b5b4f5e4592b1e",
-    "add.server": "8b4538f06fdd5240",
-    "add.server-type": "e890af04e9e86eaf",
+    # --type, the deprecated name of --baseline, went in 0.9.0 (#918), and
+    # with it `add server-type`.
+    "add.server": "3d41db68573def5b",
     "add.ssh-key": "0cd38aa4ec5c29a6",
     "agent.investigate": "8a1f9589505ff121",
     "alerts.test": "0a7f7eae9013b71d",
