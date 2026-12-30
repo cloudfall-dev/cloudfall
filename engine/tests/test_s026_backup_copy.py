@@ -131,8 +131,11 @@ def _write_settings(  # noqa: PLR0913 - one target's every setting
     (directory / "known_hosts").write_text(
         f"[{host}]:{port} {pinned}\n", encoding="utf-8"
     )
-    (directory / "ssh-key").write_bytes(key)
-    (directory / "ssh-key").chmod(0o600)
+    # The key of the user the step runs as, in that user's own directory
+    holder = directory / _identity()[0]
+    holder.mkdir(mode=0o700)
+    (holder / "ssh-key").write_bytes(key)
+    (holder / "ssh-key").chmod(0o600)
 
 
 def _host(
@@ -393,10 +396,13 @@ def test_s026_3_converge_installs_the_copy_step_and_the_key_and_changes_nothing_
     assert program.read_bytes() == PROGRAM.read_bytes()
     assert program.stat().st_mode & 0o777 == 0o755
     directory = root / "etc" / "backup-targets" / TARGET
-    installed = directory / "ssh-key"
+    installed = directory / owner / "ssh-key"
     assert installed.read_bytes() == key
     assert installed.stat().st_mode & 0o777 == 0o600
     assert installed.stat().st_uid == os.getuid()
+    assert (directory / owner).stat().st_mode & 0o777 == 0o700
+    assert (directory / owner).stat().st_uid == os.getuid()
+    assert not (directory / "ssh-key").exists()
     assert (directory / "known_hosts").read_text(encoding="utf-8") == (
         f"[{HOST}]:{PORT} {server_key}\n"
     )
@@ -472,21 +478,66 @@ def test_s026_3_converge_stops_when_no_key_was_delivered_or_is_on_the_host(
     )
 
 
-def test_s026_3_one_target_of_two_backup_users_is_refused_before_any_change(
+# proves: S-026-3
+def test_s026_3_two_backup_users_sharing_a_target_get_a_key_file_each(
     tmp_path: Path,
 ) -> None:
+    """One stored key, one file per backup user, in a directory of that user's.
+
+    A test run is not root, so it can't own a file as postgres or redis:
+    the second backup user is the same account named by its numeric id,
+    which ansible's owner takes as another user name would be taken.
+    """
+    owner, _ = _identity()
+    other = str(os.getuid())
+    key = _private_key()
     targets = _targets(
-        {SERVICE: "postgres", "redis-cache": "redis", "mariadb-main": "root"},
+        {SERVICE: owner, "redis-cache": other, "postgresql-replica": owner},
         _public_key(),
     )
+    key_sources = {TARGET: _staged_key(tmp_path, key)}
 
-    done = _converge_role(
-        tmp_path, targets, {TARGET: _staged_key(tmp_path, b"unused")}, check=False
+    first = _converge_role(tmp_path, targets, key_sources, check=False)
+    second = _converge_role(tmp_path, targets, key_sources, check=False)
+
+    assert first.returncode == 0, first.stdout
+    assert "changed=0" in second.stdout, second.stdout
+    directory = tmp_path / "host" / "etc" / "backup-targets" / TARGET
+    assert sorted(path.name for path in directory.iterdir()) == sorted(
+        ["known_hosts", "target.json", owner, other]
     )
+    for user in (owner, other):
+        holder = directory / user
+        assert holder.stat().st_mode & 0o777 == 0o700
+        assert holder.stat().st_uid == os.getuid()
+        assert [path.name for path in holder.iterdir()] == ["ssh-key"]
+        installed = holder / "ssh-key"
+        assert installed.read_bytes() == key
+        assert installed.stat().st_mode & 0o777 == 0o600
+        assert installed.stat().st_uid == os.getuid()
+    # proves: S-026-8 - neither form of the key is in the play's log
+    for log in (first.stdout + first.stderr, second.stdout + second.stderr):
+        assert base64.b64encode(key).decode("ascii") not in log
+        for line in key.decode("ascii").splitlines()[1:-1]:
+            assert line not in log
 
-    assert done.returncode != 0
-    assert "run as different users" in done.stdout
-    assert not (tmp_path / "host" / "etc").exists()
+
+# proves: S-026-3
+def test_s026_3_the_step_reads_the_key_of_the_user_it_runs_as(
+    tmp_path: Path,
+) -> None:
+    host = _host(tmp_path)
+    directory = host.config_root / TARGET
+    (directory / _identity()[0]).rename(directory / "postgres")
+
+    done = _copy(host)
+
+    assert done.returncode == 1
+    holder = directory / _identity()[0] / "ssh-key"
+    assert f"backup target {TARGET} ({USER}@{HOST}:{PORT})" in done.stderr
+    assert f"no login key readable at {holder}" in done.stderr
+    assert host.target.calls() == []
+    assert _staging_left(host) == []
 
 
 def test_s026_3_the_key_task_logs_nothing() -> None:
