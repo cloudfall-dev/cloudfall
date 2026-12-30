@@ -183,13 +183,35 @@ _RATE_LIMITED_MODES = frozenset({ApprovalMode.AUTONOMOUS, ApprovalMode.AGENT})
 """Approvals a policy's ``maxAutonomousPerHour`` counts: those no person gave."""
 
 
+class ManualRepair(StrEnum):
+    """How drift the operator has no operation for is repaired."""
+
+    LOGGING_DEPLOY = "logging-deploy"
+    """``cloudfall logging deploy`` reinstalls the logging backend's role."""
+    PERSON = "person"
+    """A person acts, such as removing an Alertmanager silence a deploy keeps."""
+
+    @property
+    def command(self) -> str | None:
+        """The command that repairs the drift, when one does."""
+        if self is ManualRepair.LOGGING_DEPLOY:
+            return "cloudfall logging deploy"
+        return None
+
+
 _OPERATION_PLAYBOOKS: Mapping[OperationKind, str] = {
     OperationKind.CONVERGE_SERVICES: "services.yml",
     OperationKind.CONVERGE_BASELINE: "baseline.yml",
 }
 
-_DRIFT_OPERATIONS: Mapping[str, OperationKind] = MappingProxyType(
+_DRIFT_OPERATIONS: Mapping[str, OperationKind | ManualRepair] = MappingProxyType(
     {
+        # No playbook catches a replica up or moves a declared version to a
+        # maintained series or line: a person acts (#904). These come ahead of
+        # their family's prefix, since the first prefix that matches wins.
+        "mariadb.lag[": ManualRepair.PERSON,
+        "mariadb.series[": ManualRepair.PERSON,
+        "elasticsearch.line[": ManualRepair.PERSON,
         # services.yml runs the service roles (#873).
         "services.bind[": OperationKind.CONVERGE_SERVICES,
         "elasticsearch.": OperationKind.CONVERGE_SERVICES,
@@ -216,8 +238,8 @@ _DRIFT_OPERATIONS: Mapping[str, OperationKind] = MappingProxyType(
 )
 """The operation proposed for a drifted check, by the prefix of its name.
 
-A check no prefix names is reported under ``manual`` for a person, never
-proposed: no playbook is known to repair it.
+A check whose prefix maps to a ``ManualRepair``, or that no prefix names, is
+reported under ``manual``, never proposed: no playbook is known to repair it.
 """
 
 _BLOCKING_STATUSES = frozenset(
@@ -1096,22 +1118,6 @@ def _proposal_from_document(document: Mapping[str, object]) -> OperatorProposal:
         ),
         binding=binding,
     )
-
-
-class ManualRepair(StrEnum):
-    """How drift the operator has no operation for is repaired."""
-
-    LOGGING_DEPLOY = "logging-deploy"
-    """``cloudfall logging deploy`` reinstalls the logging backend's role."""
-    PERSON = "person"
-    """A person acts, such as removing an Alertmanager silence a deploy keeps."""
-
-    @property
-    def command(self) -> str | None:
-        """The command that repairs the drift, when one does."""
-        if self is ManualRepair.LOGGING_DEPLOY:
-            return "cloudfall logging deploy"
-        return None
 
 
 @dataclass(frozen=True, slots=True)

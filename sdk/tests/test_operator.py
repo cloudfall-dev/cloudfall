@@ -765,7 +765,6 @@ def _routed(tmp_path: Path, check: str) -> tuple[str, ...]:
         "services.bind[postgresql-main]",
         "elasticsearch.version[search]",
         "elasticsearch.unit[search]",
-        "elasticsearch.line[search]",
         "elasticsearch.configuration[search]",
         "elasticsearch.users[search]",
         "kibana.version[board]",
@@ -777,10 +776,8 @@ def _routed(tmp_path: Path, check: str) -> tuple[str, ...]:
         "kibana.keystore[board]",
         "mariadb.version[shop-db]",
         "mariadb.unit[shop-db]",
-        "mariadb.series[shop-db]",
         "mariadb.configuration[shop-db]",
         "mariadb.role[shop-db]",
-        "mariadb.lag[shop-db]",
         "mariadb.accounts[shop-db]",
         "rabbitmq.accounts[queue]",
         "rabbitmq.cluster[queue]",
@@ -843,6 +840,56 @@ def test_drift_pass_reports_a_check_of_an_unknown_family_under_manual(
         {
             "server": "h1",
             "checks": ["unheard.of[thing]"],
+            "repair": "person",
+            "command": None,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "mariadb.lag[shop-db]",
+        "mariadb.series[shop-db]",
+        "elasticsearch.line[search]",
+    ],
+)
+def test_drift_pass_reports_drift_no_converge_repairs_for_a_person(
+    tmp_path: Path, check: str
+) -> None:
+    """A converge neither catches a replica up nor moves a series (#904)."""
+    store = _store(tmp_path)
+
+    report = drift_pass(lambda: _audit_report((check, AuditStatus.DRIFT)), store)
+
+    assert report.proposed == ()
+    assert store.list().records == ()
+    assert report.as_dict()["manual"] == [
+        {"server": "h1", "checks": [check], "repair": "person", "command": None}
+    ]
+
+
+def test_drift_pass_still_proposes_a_mariadb_converge_beside_its_lag(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+
+    report = drift_pass(
+        lambda: _audit_report(
+            ("mariadb.lag[shop-db]", AuditStatus.DRIFT),
+            ("mariadb.configuration[shop-db]", AuditStatus.DRIFT),
+        ),
+        store,
+    )
+
+    (proposal,) = store.list().records
+    assert proposal.operation_kind.value == "converge-services"
+    assert proposal.drift is not None
+    assert proposal.drift.checks == ("mariadb.configuration[shop-db]",)
+    assert report.as_dict()["manual"] == [
+        {
+            "server": "h1",
+            "checks": ["mariadb.lag[shop-db]"],
             "repair": "person",
             "command": None,
         }

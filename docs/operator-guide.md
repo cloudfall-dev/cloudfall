@@ -76,7 +76,9 @@ proposals split by remediation: the service roles' checks
 (`services.bind[...]`, `elasticsearch.*`, `kibana.*`, `mariadb.*`,
 `rabbitmq.*`, `clickhouse.*`) propose `services.yml`, the baseline's
 checks propose `baseline.yml`, and a check of a family neither is known
-to repair gets no proposal. No playbook the operator runs installs the
+to repair gets no proposal. A converge neither catches a replica up nor
+moves a declared version to a maintained release, so `mariadb.lag[...]`,
+`mariadb.series[...]` and `elasticsearch.line[...]` get no proposal. No playbook the operator runs installs the
 receivers bridge, the alert rules or Alertmanager's configuration, so
 drift of `alerting.bridge`, `alerting.heartbeats`, `alerting.outsideWatch`
 and `alerting.rules[...]` gets no proposal either. The drift pass's line
@@ -90,7 +92,9 @@ repair:
 `repair` is `logging-deploy` when `cloudfall logging deploy` repairs the
 checks, and `person` with a `null` command when a deploy does not: a
 watchdog silenced in Alertmanager stays silenced until a person removes
-the silence, and a check of an unknown family needs a person too. A line
+the silence, a replica behind its primary or a series or line past its end
+of life needs a person to act on the server or the declaration, and a
+check of an unknown family needs a person too. A line
 with nothing to list has no `manual` key.
 
 Each pass is one JSON line on stdout, written as the pass ends:
