@@ -19,6 +19,30 @@
   when: cloudfall_inspect_certificate_file.stat.exists
   register: cloudfall_inspect_certificate_contents
 
+# The CA file beside each certificate, which audit checks its chain against
+# (#798). Only the certificates it holds are recorded, never a key in it.
+- name: Inspect the CA file beside each certificate
+  ansible.builtin.stat:
+    path: "{{ cloudfall_inspect_certificate_item.caPath }}"
+  loop: "{{ cloudfall_inspect_certificates }}"
+  loop_control:
+    loop_var: cloudfall_inspect_certificate_item
+    label: "{{ cloudfall_inspect_certificate_item.caPath | default('') }}"
+  when: cloudfall_inspect_certificate_item.caPath is defined
+  register: cloudfall_inspect_certificate_ca_files
+
+- name: Read the CA files in place
+  ansible.builtin.slurp:
+    src: "{{ cloudfall_inspect_certificate_ca_file.stat.path }}"
+  loop: "{{ cloudfall_inspect_certificate_ca_files.results | default([]) }}"
+  loop_control:
+    loop_var: cloudfall_inspect_certificate_ca_file
+    label: "{{ cloudfall_inspect_certificate_ca_file.cloudfall_inspect_certificate_item.caPath | default('') }}"
+  when:
+    - cloudfall_inspect_certificate_ca_file.stat is defined
+    - cloudfall_inspect_certificate_ca_file.stat.exists
+  register: cloudfall_inspect_certificate_ca_contents
+
 - name: Attach certificate evidence
   ansible.builtin.set_fact:
     cloudfall_inspect_snapshot: >-
@@ -31,14 +55,26 @@
   vars:
     cloudfall_inspect_certificate_evidence: >-
       {%- set evidence = [] -%}
+      {%- set ca_reads = cloudfall_inspect_certificate_ca_contents.results | default([]) -%}
       {%- for read in cloudfall_inspect_certificate_contents.results | default([]) -%}
       {%- set item = read.cloudfall_inspect_certificate_file
                        .cloudfall_inspect_certificate_item -%}
-      {%- set _ = evidence.append({
+      {%- set entry = {
             'name': item.name,
             'path': item.path,
             'exists': read.content is defined,
             'certificate': (read.content | b64decode) if read.content is defined
-                           else none}) -%}
+                           else none} -%}
+      {%- if item.caPath is defined -%}
+      {%- set ca_read = ca_reads[loop.index0] -%}
+      {%- set blocks = (ca_read.content | b64decode)
+            | regex_findall('(?s)-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----')
+            if ca_read.content is defined else none -%}
+      {%- set entry = entry | combine({
+            'caPath': item.caPath,
+            'ca': none if blocks is none
+                  else (((blocks | join('\n')) ~ '\n') if blocks else '')}) -%}
+      {%- endif -%}
+      {%- set _ = evidence.append(entry) -%}
       {%- endfor -%}
       {{ evidence }}
