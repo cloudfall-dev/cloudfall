@@ -10,13 +10,14 @@ it refuses a project written by a newer Cloudfall, and a format it cannot
 read, before anything is changed. A project at the current format runs no
 step and is left as it is.
 
-The step from format 0 rewrites the deprecated names. A ``Baseline`` was a
+The step from format 0 rewrites the former names. A ``Baseline`` was a
 ``ServerType`` before 0.8.0 (D-11): its files lived in ``server-types/``
-and a ``Server`` named it as ``spec.serverType``. Config validation still
-reads those names and warns about each file. The step moves the files to
-``baselines/`` and rewrites only the scalars that carry an old name, found
-through the YAML parser's positions, so every other byte of a file,
-comments and formatting included, stays as it was.
+and a ``Server`` named it as ``spec.serverType``. Those names were removed
+in 0.9.0, so config validation refuses them; the upgrade alone reads them,
+to check the project validates before rewriting it. The step moves the
+files to ``baselines/`` and rewrites only the scalars that carry an old
+name, found through the YAML parser's positions, so every other byte of a
+file, comments and formatting included, stays as it was.
 
 Receipts and operator proposals lay under ``tmp/`` before 0.8.0, which git
 ignores, so the record did not survive losing the management host. They
@@ -53,15 +54,21 @@ from cloudfall.project_format import (
 )
 from cloudfall.validation import (
     BASELINE_FIELD,
-    LEGACY_BASELINE_DIRECTORY,
-    LEGACY_BASELINE_FIELD,
-    LEGACY_BASELINE_KIND,
+    REMOVED_BASELINE_DIRECTORY,
+    REMOVED_BASELINE_FIELD,
+    REMOVED_BASELINE_KIND,
+    ConfigValidationError,
+    FormerNames,
+    ValidationIssue,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
     from pathlib import Path
 
+    from cloudfall.domain import SourceLocation
+
+ERROR_BASELINE_CONFLICT = "server_baseline_conflict"
 ERROR_UPGRADE_TARGET_EXISTS = "upgrade_target_exists"
 ERROR_UPGRADE_SYMLINK = "upgrade_symlink"
 ERROR_UPGRADE_RECORD_INVALID = "upgrade_record_invalid"
@@ -171,6 +178,18 @@ class _Step:
     """The files the step moves or rewrites, planned before its first write."""
     emptied: Callable[[Path], tuple[Path, ...]]
     """Folders the step leaves behind, removed once they are empty."""
+    former: FormerNames
+    """How a project at the step's format is read, to validate it first."""
+
+
+def former_names(project_format: ProjectFormat) -> FormerNames | None:
+    """Return how a project at ``project_format`` is read before its upgrade.
+
+    None for a project no step starts from, the current format: it is read
+    as every other command reads it.
+    """
+    step = UPGRADE_STEPS.get(project_format)
+    return None if step is None else step.former
 
 
 def upgradable_format(project: Path, supported: FormatRange) -> ProjectFormat:
@@ -362,9 +381,50 @@ def _plan_from_format_0(project: Path) -> tuple[_Planned, ...]:
 
 def _emptied_from_format_0(project: Path) -> tuple[Path, ...]:
     return (
-        project / LEGACY_BASELINE_DIRECTORY,
+        project / REMOVED_BASELINE_DIRECTORY,
         *(project / store.legacy_directory for store in RecordStore),
     )
+
+
+def _current_from_format_0(
+    content: Mapping[str, object], source: SourceLocation
+) -> Mapping[str, object]:
+    """Return a format 0 document under the current names, as the step writes it."""
+    kind = content.get("kind")
+    if kind == REMOVED_BASELINE_KIND:
+        return {**content, "kind": ResourceKind.BASELINE.value}
+    spec = content.get("spec")
+    if not (
+        kind == ResourceKind.SERVER.value
+        and isinstance(spec, dict)
+        and REMOVED_BASELINE_FIELD in spec
+    ):
+        return content
+    named = cast("Mapping[str, object]", spec)
+    if BASELINE_FIELD in named:
+        issue = ValidationIssue(
+            code=ERROR_BASELINE_CONFLICT,
+            message=(
+                f"spec sets both {BASELINE_FIELD} and {REMOVED_BASELINE_FIELD}, "
+                f"its former name; keep {BASELINE_FIELD} only"
+            ),
+            source=source,
+            field_path=("spec", REMOVED_BASELINE_FIELD),
+        )
+        raise ConfigValidationError(issue)
+    return {
+        **content,
+        "spec": {
+            (BASELINE_FIELD if key == REMOVED_BASELINE_FIELD else key): value
+            for key, value in named.items()
+        },
+    }
+
+
+_FORMAT_0_NAMES = FormerNames(
+    directories={REMOVED_BASELINE_DIRECTORY: ResourceKind.BASELINE},
+    current=_current_from_format_0,
+)
 
 
 def _record_moves(project: Path) -> Iterator[_Planned]:
@@ -493,7 +553,7 @@ def _occupied(step: _Planned) -> bool:
 
 
 def _plan(project: Path) -> Iterator[_Planned]:
-    legacy = project / LEGACY_BASELINE_DIRECTORY
+    legacy = project / REMOVED_BASELINE_DIRECTORY
     directories = [project / kind.directory for kind in ResourceKind]
     directories.append(legacy)
     for directory in directories:
@@ -530,10 +590,10 @@ def _rewritten(text: str) -> tuple[str, tuple[str, ...]]:
         kind = _value(document, "kind")
         if not isinstance(kind, yaml.ScalarNode):
             continue
-        if kind.value == LEGACY_BASELINE_KIND:
+        if kind.value == REMOVED_BASELINE_KIND:
             edits.append(_replacement(kind, ResourceKind.BASELINE.value))
             renamed.append(
-                f"kind: {LEGACY_BASELINE_KIND} -> kind: {ResourceKind.BASELINE.value}"
+                f"kind: {REMOVED_BASELINE_KIND} -> kind: {ResourceKind.BASELINE.value}"
             )
             continue
         if kind.value != ResourceKind.SERVER.value:
@@ -541,10 +601,10 @@ def _rewritten(text: str) -> tuple[str, tuple[str, ...]]:
         spec = _value(document, "spec")
         if not isinstance(spec, yaml.MappingNode):
             continue
-        key = _key(spec, LEGACY_BASELINE_FIELD)
+        key = _key(spec, REMOVED_BASELINE_FIELD)
         if key is not None:
             edits.append(_replacement(key, BASELINE_FIELD))
-            renamed.append(f"spec.{LEGACY_BASELINE_FIELD} -> spec.{BASELINE_FIELD}")
+            renamed.append(f"spec.{REMOVED_BASELINE_FIELD} -> spec.{BASELINE_FIELD}")
     for start, end, replacement in sorted(edits, reverse=True):
         text = text[:start] + replacement + text[end:]
     return text, tuple(renamed)
@@ -594,7 +654,7 @@ def _refuse_symlink(project: Path, path: Path) -> None:
 
 
 def _remove_empty(directory: Path) -> None:
-    """Remove the deprecated folder once the upgrade emptied it."""
+    """Remove the former folder once the upgrade emptied it."""
     if directory.is_symlink() or not directory.is_dir():
         return
     for child in sorted(directory.rglob("*"), reverse=True):
@@ -605,7 +665,11 @@ def _remove_empty(directory: Path) -> None:
 
 
 UPGRADE_STEPS: Mapping[ProjectFormat, _Step] = {
-    ProjectFormat(0): _Step(plan=_plan_from_format_0, emptied=_emptied_from_format_0),
+    ProjectFormat(0): _Step(
+        plan=_plan_from_format_0,
+        emptied=_emptied_from_format_0,
+        former=_FORMAT_0_NAMES,
+    ),
 }
 """Each rewrite, keyed by the format it starts from; it leads to the next one.
 

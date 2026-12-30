@@ -302,13 +302,12 @@ def test_s015_8_a_channel_adds_one_host_variable_and_nothing_else(
     for variables in before.values():
         assert "cloudfall_alert_channel" not in variables
         assert "alerting" not in variables["cloudfall_baseline"]  # type: ignore[operator]
-        assert "alerting" not in variables["cloudfall_server_type"]  # type: ignore[operator]
+        assert "cloudfall_server_type" not in variables
     for server, variables in after.items():
         assert variables.pop("cloudfall_alert_channel") == "operations"
-        for key in ("cloudfall_baseline", "cloudfall_server_type"):
-            declared = variables[key]
-            assert isinstance(declared, dict)
-            assert declared.pop("alerting") == {"channel": "operations"}
+        declared = variables["cloudfall_baseline"]
+        assert isinstance(declared, dict)
+        assert declared.pop("alerting") == {"channel": "operations"}
         assert variables == before[server]
 
 

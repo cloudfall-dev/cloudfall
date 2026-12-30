@@ -57,8 +57,8 @@ def test_inventory_renders_ansible_host_variables() -> None:
     alert_rules = h1["cloudfall_alert_rules"]
     log_rules = h1["cloudfall_log_rules"]
     telemetry = h1["cloudfall_logging_telemetry"]
-    # The deprecated name carries the same baseline until 0.9.0 (D-11).
-    assert h1.pop("cloudfall_server_type") == h1["cloudfall_baseline"]
+    # The deprecated name went in 0.9.0 (D-11, #918).
+    assert "cloudfall_server_type" not in h1
     del h1["cloudfall_logging_backend"]
     del h1["cloudfall_logging_collector"]
     del h1["cloudfall_ssh_public_keys"]

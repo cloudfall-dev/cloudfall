@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from ipaddress import IPv4Address, IPv6Network, ip_address, ip_network
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NoReturn, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -152,37 +152,33 @@ _SCHEMA_FILES: Mapping[ResourceKind, str] = {
 _YAML_SUFFIXES = frozenset({".yaml", ".yml"})
 
 # A Baseline was a ServerType before 0.8.0 (D-11). The old kind, folder and
-# Server field are read for one minor release, each use recorded as a
-# DeprecatedName, and `cloudfall config upgrade` rewrites them.
-LEGACY_BASELINE_KIND = "ServerType"
-"""Deprecated spelling of the ``Baseline`` kind."""
-LEGACY_BASELINE_DIRECTORY = "server-types"
-"""Deprecated folder of ``Baseline`` resources."""
-LEGACY_BASELINE_FIELD = "serverType"
-"""Deprecated name of ``Server.spec.baseline``."""
-DEPRECATED_NAMES_REMOVED_IN: Mapping[str, str] = {
-    LEGACY_BASELINE_KIND: "0.9.0",
-    LEGACY_BASELINE_DIRECTORY: "0.9.0",
-    LEGACY_BASELINE_FIELD: "0.9.0",
-}
-"""The release that stops reading each deprecated name above (S-017-13)."""
+# Server field were deprecated in 0.8.0 and removed in 0.9.0 (S-017): a
+# project that still uses one is refused, naming the command that rewrites it.
+REMOVED_BASELINE_KIND = "ServerType"
+"""Removed spelling of the ``Baseline`` kind."""
+REMOVED_BASELINE_DIRECTORY = "server-types"
+"""Removed folder of ``Baseline`` resources."""
+REMOVED_BASELINE_FIELD = "serverType"
+"""Removed name of ``Server.spec.baseline``."""
 BASELINE_FIELD = "baseline"
 """The ``Server`` spec field naming the server's ``Baseline``."""
 UPGRADE_COMMAND = "cloudfall config upgrade"
-"""The command that rewrites a project's deprecated names."""
-ERROR_BASELINE_CONFLICT = "server_baseline_conflict"
-_LEGACY_DIRECTORIES: Mapping[str, ResourceKind] = {
-    LEGACY_BASELINE_DIRECTORY: ResourceKind.BASELINE,
-}
+"""The command that rewrites a project's removed names."""
+ERROR_NAME_REMOVED = "name_removed"
 
 
 @dataclass(frozen=True, slots=True)
-class DeprecatedName:
-    """One deprecated name a resource file still uses, and its replacement."""
+class FormerNames:
+    """How a project written under former names is read before its upgrade.
 
-    path: Path
-    old: str
-    new: str
+    Only ``cloudfall config upgrade`` reads a project this way, to check it
+    validates before rewriting it; every other reader refuses those names.
+    """
+
+    directories: Mapping[str, ResourceKind]
+    """Each former folder, and the kind its files hold."""
+    current: Callable[[Mapping[str, object], SourceLocation], Mapping[str, object]]
+    """Return a document under the current names."""
 
 
 # The schema enums keep node, pm2, npm, pnpm and yarn as reserved values; the
@@ -240,8 +236,6 @@ class ValidatedConfig:
 
     documents: tuple[ResourceDocument, ...]
     _index: Mapping[ResourceKey, ResourceDocument]
-    deprecations: tuple[DeprecatedName, ...] = ()
-    """Deprecated names the documents were read under, in reading order."""
 
     @classmethod
     def empty(cls) -> ValidatedConfig:
@@ -260,17 +254,6 @@ class ValidatedConfig:
     def counts_by_kind(self) -> dict[str, int]:
         """Return deterministic resource counts grouped by kind."""
         counts = Counter(document.key.kind.value for document in self.documents)
-        return dict(sorted(counts.items()))
-
-    def reported_counts_by_kind(self) -> dict[str, int]:
-        """Return the counts a command answers with, deprecated kinds included.
-
-        ``ServerType`` repeats the ``Baseline`` count until 0.9.0 (D-11), so
-        a caller reading ``by_kind.ServerType`` keeps working.
-        """
-        counts = self.counts_by_kind()
-        if ResourceKind.BASELINE.value in counts:
-            counts[LEGACY_BASELINE_KIND] = counts[ResourceKind.BASELINE.value]
         return dict(sorted(counts.items()))
 
     def get(self, kind: ResourceKind, resource_id: ResourceId) -> ResourceDocument:
@@ -296,7 +279,7 @@ class ValidatedConfig:
         return {
             "status": "ok",
             "resources": self.resource_count,
-            "byKind": self.reported_counts_by_kind(),
+            "byKind": self.counts_by_kind(),
         }
 
 
@@ -420,17 +403,17 @@ class SchemaCatalog:
 
 
 def _resource_files(
-    project_directory: Path,
+    project_directory: Path, former: Mapping[str, ResourceKind]
 ) -> Iterable[tuple[ResourceKind, str, Path]]:
     """Yield each kind directory's YAML files in deterministic order.
 
     Resources live in their kind's directory (``servers/``, ``components/``,
-    ...), or in a kind's deprecated directory (``server-types/``). Nothing
-    else in a project is read as a resource: not ``tmp/``, not playbooks,
-    not secrets, not tooling files.
+    ...), or, read for an upgrade alone, in a ``former`` one. Nothing else
+    in a project is read as a resource: not ``tmp/``, not playbooks, not
+    secrets, not tooling files.
     """
     directories = [(kind, kind.directory) for kind in ResourceKind]
-    directories += [(kind, name) for name, kind in _LEGACY_DIRECTORIES.items()]
+    directories += [(kind, name) for name, kind in former.items()]
     for kind, name in directories:
         kind_directory = project_directory / name
         if not kind_directory.is_dir():
@@ -440,61 +423,61 @@ def _resource_files(
                 yield kind, name, path
 
 
-def _current_names(
-    content: Mapping[str, object],
-    source: SourceLocation,
-    deprecations: list[DeprecatedName],
-) -> Mapping[str, object]:
-    """Return ``content`` under the current names, recording each old one."""
-    if content.get("kind") != LEGACY_BASELINE_KIND and not (
-        content.get("kind") == ResourceKind.SERVER.value
-        and isinstance(content.get("spec"), dict)
-        and LEGACY_BASELINE_FIELD in cast("Mapping[str, object]", content["spec"])
-    ):
-        return content
-    current = dict(content)
-    if current.get("kind") == LEGACY_BASELINE_KIND:
-        current["kind"] = ResourceKind.BASELINE.value
-        deprecations.append(
-            DeprecatedName(
-                source.path,
-                f"kind: {LEGACY_BASELINE_KIND}",
-                f"kind: {ResourceKind.BASELINE.value}",
-            )
-        )
-        return current
-    spec = cast("Mapping[str, object]", current["spec"])
-    if BASELINE_FIELD in spec:
-        issue = ValidationIssue(
-            code=ERROR_BASELINE_CONFLICT,
-            message=(
-                f"spec sets both {BASELINE_FIELD} and {LEGACY_BASELINE_FIELD}, "
-                f"its deprecated name; keep {BASELINE_FIELD} only"
-            ),
-            source=source,
-            field_path=("spec", LEGACY_BASELINE_FIELD),
-        )
-        raise ConfigValidationError(issue)
-    current["spec"] = {
-        (BASELINE_FIELD if key == LEGACY_BASELINE_FIELD else key): value
-        for key, value in spec.items()
-    }
-    deprecations.append(
-        DeprecatedName(
-            source.path,
-            f"spec.{LEGACY_BASELINE_FIELD}",
-            f"spec.{BASELINE_FIELD}",
-        )
+def _refuse_removed_name(
+    old: str, new: str, source: SourceLocation, field: tuple[str, ...]
+) -> NoReturn:
+    """Refuse a name 0.9.0 removed, naming its replacement and the rewrite."""
+    issue = ValidationIssue(
+        code=ERROR_NAME_REMOVED,
+        message=(
+            f"{old} was removed in 0.9.0; it is {new} now, and "
+            f"`{UPGRADE_COMMAND}` rewrites a project's files to it"
+        ),
+        source=source,
+        field_path=field,
     )
-    return current
+    raise ConfigValidationError(issue)
+
+
+def _refuse_removed_names(
+    content: Mapping[str, object], source: SourceLocation
+) -> None:
+    """Refuse a document that still uses a name 0.9.0 removed (D-11)."""
+    kind = content.get("kind")
+    if kind == REMOVED_BASELINE_KIND:
+        _refuse_removed_name(
+            f"kind: {REMOVED_BASELINE_KIND}",
+            f"kind: {ResourceKind.BASELINE.value}",
+            source,
+            ("kind",),
+        )
+    spec = content.get("spec")
+    if (
+        kind == ResourceKind.SERVER.value
+        and isinstance(spec, dict)
+        and REMOVED_BASELINE_FIELD in spec
+    ):
+        _refuse_removed_name(
+            f"spec.{REMOVED_BASELINE_FIELD}",
+            f"spec.{BASELINE_FIELD}",
+            source,
+            ("spec", REMOVED_BASELINE_FIELD),
+        )
 
 
 class StateValidator:
     """Schema and semantic validator for a project directory."""
 
-    def __init__(self, schemas: SchemaCatalog) -> None:
-        """Create a state validator backed by a validated schema catalog."""
+    def __init__(
+        self, schemas: SchemaCatalog, former: FormerNames | None = None
+    ) -> None:
+        """Create a state validator backed by a validated schema catalog.
+
+        ``former`` reads a project under the names it had before an upgrade;
+        without it, those names are refused.
+        """
         self._schemas = schemas
+        self._former = former
 
     def validate_directory(self, project_directory: Path) -> ValidatedConfig:
         """Validate every YAML resource in a project's kind directories."""
@@ -505,7 +488,21 @@ class StateValidator:
             )
             raise ConfigValidationError(issue)
 
-        paths = tuple(_resource_files(project_directory))
+        former = {} if self._former is None else self._former.directories
+        if (
+            REMOVED_BASELINE_DIRECTORY not in former
+            and (project_directory / REMOVED_BASELINE_DIRECTORY).is_dir()
+        ):
+            _refuse_removed_name(
+                f"the folder {REMOVED_BASELINE_DIRECTORY}/",
+                f"{ResourceKind.BASELINE.directory}/",
+                SourceLocation(
+                    path=project_directory / REMOVED_BASELINE_DIRECTORY,
+                    document_number=0,
+                ),
+                (),
+            )
+        paths = tuple(_resource_files(project_directory, former))
         if not paths:
             issue = ValidationIssue(
                 code="project_empty",
@@ -515,13 +512,8 @@ class StateValidator:
 
         documents: list[ResourceDocument] = []
         index: dict[ResourceKey, ResourceDocument] = {}
-        deprecations: list[DeprecatedName] = []
         for kind, directory, path in paths:
-            if directory != kind.directory:
-                deprecations.append(
-                    DeprecatedName(path, f"{directory}/", f"{kind.directory}/")
-                )
-            for document in self._load_file(path, deprecations):
+            for document in self._load_file(path):
                 if document.key.kind is not kind:
                     issue = ValidationIssue(
                         code="resource_misplaced",
@@ -548,11 +540,7 @@ class StateValidator:
                 documents.append(document)
 
         self._validate_references(documents, index, project_directory)
-        return ValidatedConfig(
-            documents=tuple(documents),
-            _index=index,
-            deprecations=tuple(deprecations),
-        )
+        return ValidatedConfig(documents=tuple(documents), _index=index)
 
     def validate_documents(
         self, raw_documents: Iterable[RawDocument]
@@ -565,9 +553,8 @@ class StateValidator:
         """
         documents: list[ResourceDocument] = []
         index: dict[ResourceKey, ResourceDocument] = {}
-        deprecations: list[DeprecatedName] = []
         for raw in raw_documents:
-            document = self._validate_document(raw.content, raw.source, deprecations)
+            document = self._validate_document(raw.content, raw.source)
             if document.key in index:
                 first = index[document.key]
                 issue = ValidationIssue(
@@ -583,15 +570,9 @@ class StateValidator:
             documents.append(document)
 
         self._validate_references(documents, index, None)
-        return ValidatedConfig(
-            documents=tuple(documents),
-            _index=index,
-            deprecations=tuple(deprecations),
-        )
+        return ValidatedConfig(documents=tuple(documents), _index=index)
 
-    def _load_file(
-        self, path: Path, deprecations: list[DeprecatedName]
-    ) -> Iterable[ResourceDocument]:
+    def _load_file(self, path: Path) -> Iterable[ResourceDocument]:
         try:
             with path.open(encoding="utf-8") as stream:
                 raw_documents = tuple(
@@ -624,15 +605,14 @@ class StateValidator:
                 )
                 raise ConfigValidationError(issue)
             content = cast("Mapping[str, object]", raw)
-            yield self._validate_document(content, source, deprecations)
+            yield self._validate_document(content, source)
 
     def _validate_document(
-        self,
-        content: Mapping[str, object],
-        source: SourceLocation,
-        deprecations: list[DeprecatedName],
+        self, content: Mapping[str, object], source: SourceLocation
     ) -> ResourceDocument:
-        content = _current_names(content, source, deprecations)
+        if self._former is not None:
+            content = self._former.current(content, source)
+        _refuse_removed_names(content, source)
         kind = self._resource_kind(content, source)
         try:
             self._schemas.validate(kind, content)
@@ -6392,10 +6372,18 @@ def _validate_operator_policy_references(
         raise ConfigValidationError(issue)
 
 
-def validate_config(project_directory: Path, schema_directory: Path) -> ValidatedConfig:
-    """Load and validate a directory of Cloudfall YAML resources."""
+def validate_config(
+    project_directory: Path,
+    schema_directory: Path,
+    former: FormerNames | None = None,
+) -> ValidatedConfig:
+    """Load and validate a directory of Cloudfall YAML resources.
+
+    ``former`` reads the project under the names it had before an upgrade,
+    for ``cloudfall config upgrade`` alone.
+    """
     catalog = SchemaCatalog(schema_directory)
-    return StateValidator(catalog).validate_directory(project_directory)
+    return StateValidator(catalog, former).validate_directory(project_directory)
 
 
 _REFERENCE_VALIDATORS: Mapping[

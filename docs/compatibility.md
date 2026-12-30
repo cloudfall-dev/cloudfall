@@ -114,13 +114,19 @@ A stable name is deprecated in a minor release. From that release:
 - **Removal is enforced.** Once the package version reaches a declared removal release, CI
   fails until the old name is gone, so a window cannot quietly stretch
 
-The first names through this window are D-11's: the kind `ServerType`, the folder
+The first names through this window were D-11's: the kind `ServerType`, the folder
 `server-types/`, the field `serverType`, the inventory variable `cloudfall_server_types`,
 `cloudfall add server-type` and `cloudfall add server --type`. They were deprecated in 0.8.0
 for `Baseline`, `baselines/`, `baseline`, `cloudfall_baselines`, `cloudfall add baseline` and
-`--baseline`, and they are removed in 0.9.0. `cloudfall config upgrade` rewrites the three
-names a project file holds; a team's own Ansible inventory is not rewritten, so rename its
-`cloudfall_server_types` variable by hand.
+`--baseline`, and removed in 0.9.0. Since 0.9.0 `cloudfall config validate` refuses a project
+file that uses one of the three names a project file holds, with `name_removed` naming
+`cloudfall config upgrade`, which still rewrites them; a team's own Ansible inventory is not
+rewritten, so rename its `cloudfall_server_types` variable and a host's `server_type` by hand.
+The old output names kept beside the new ones through 0.8.x went in 0.9.0 too: the rendered
+inventory's `cloudfall_server_type`, `inventory show`'s `server_types` and each server's
+`server_type`, `config validate`'s `by_kind.ServerType` and `audit`'s per-server
+`server_type`. Records keep theirs: an observed server snapshot's `spec.serverType` and an
+operator proposal's `server_type.id` are still read.
 
 ## Project format version
 
@@ -188,7 +194,7 @@ Upgrading a pin, then:
    a project must do
 2. Raise the `cloudfall==` pin and run `uv sync`
 3. Run `cloudfall config validate`; on a `PROJECT_FORMAT_OLD` or `DEPRECATED_NAME` warning,
-   run `cloudfall config upgrade` and commit what it changed
+   or a `name_removed` refusal, run `cloudfall config upgrade` and commit what it changed
 
 ## The interface changelog
 

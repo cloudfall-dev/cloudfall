@@ -32,12 +32,12 @@ default-deny inbound firewall contract, and an explicit allowlist of
 configuration files whose metadata or hash may be inspected.
 
 Before 0.8.0 a `Baseline` was a `ServerType` under `server-types/`, named
-from a `Server` as `spec.serverType`. Until 0.9.0 those names still
-validate and converge, and `cloudfall config validate` warns about each file
-that uses one; `cloudfall config upgrade` rewrites a project to the current
-names, keeping comments, and a second run changes nothing. A server that sets
-both `spec.serverType` and `spec.baseline` is refused with
-`server_baseline_conflict`.
+from a `Server` as `spec.serverType`. Those names were removed in 0.9.0:
+`cloudfall config validate` refuses a project that still uses one with
+`name_removed`, naming `cloudfall config upgrade`, which rewrites the project
+to the current names, keeping comments, and a second run changes nothing. The
+upgrade refuses a server that sets both `spec.serverType` and `spec.baseline`
+with `server_baseline_conflict`.
 
 `observed-server.schema.json` defines the normalized, read-only evidence emitted
 by the engine. Observations are runtime evidence, not desired state, and belong

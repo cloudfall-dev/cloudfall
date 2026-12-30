@@ -18,6 +18,7 @@ import sys
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -28,7 +29,6 @@ from cloudfall_engine.cli import app as engine_app
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from types import ModuleType
 
     from treaty import App
 
@@ -245,8 +245,13 @@ def deprecation_marks(source: Path) -> list[Removal]:
 
 
 def deprecated_names(module: ModuleType) -> list[Removal]:
-    """Every ``LEGACY_*`` name ``module`` still reads, with its ``removed_in``."""
-    removals = cast("Mapping[str, str]", module.DEPRECATED_NAMES_REMOVED_IN)
+    """Every ``LEGACY_*`` name ``module`` still reads, with its ``removed_in``.
+
+    A module reading no deprecated name declares no ``DEPRECATED_NAMES_REMOVED_IN``.
+    """
+    removals = cast(
+        "Mapping[str, str]", vars(module).get("DEPRECATED_NAMES_REMOVED_IN", {})
+    )
     return [
         Removal(f"{module.__name__}.{constant} ({value})", removals.get(value))
         for constant, value in vars(module).items()
@@ -276,20 +281,32 @@ def _every_removal() -> list[Removal]:
 
 
 def test_s017_13_no_deprecation_outlives_its_removed_in() -> None:
-    removals = _every_removal()
-
-    # D-11's marks and names are found: the scan is not looking elsewhere.
-    assert len(removals) >= 6  # two marks, four names
-    assert overdue(PACKAGE_VERSION, removals) == []
+    assert overdue(PACKAGE_VERSION, _every_removal()) == []
 
 
-def test_s017_13_the_d11_names_fail_once_0_9_0_is_reached() -> None:
-    problems = overdue("0.9.0", _every_removal())
+def test_s017_13_the_d11_names_are_gone_in_0_9_0() -> None:
+    """D-11's marks and names declared ``removed_in`` 0.9.0, and went in it (#918)."""
+    assert overdue("0.9.0", _every_removal()) == []
+    assert not hasattr(validation, "DEPRECATED_NAMES_REMOVED_IN")
+    assert not hasattr(ansible_reader, "DEPRECATED_NAMES_REMOVED_IN")
 
-    assert len(problems) == len(_every_removal())
-    assert any("app.py" in problem for problem in problems)
-    assert any("cloudfall_server_types" in problem for problem in problems)
-    assert any("serverType" in problem for problem in problems)
+
+def test_s017_13_a_deprecated_name_a_module_reads_is_found() -> None:
+    reader = ModuleType("reader")
+    reader.LEGACY_KIND = "OldKind"  # type: ignore[attr-defined]
+    reader.LEGACY_FIELD = "oldField"  # type: ignore[attr-defined]
+    reader.DEPRECATED_NAMES_REMOVED_IN = {"OldKind": "0.9.0"}  # type: ignore[attr-defined]
+
+    problems = overdue("0.9.0rc1", deprecated_names(reader))
+
+    still_declared = (
+        "reader.LEGACY_KIND (OldKind) is still declared though 0.9.0rc1 reached "
+        "its removed_in 0.9.0; remove it"
+    )
+    assert problems == [
+        still_declared,
+        "reader.LEGACY_FIELD (oldField) has no literal removed_in",
+    ]
 
 
 def test_s017_13_a_mark_without_removed_in_fails(tmp_path: Path) -> None:

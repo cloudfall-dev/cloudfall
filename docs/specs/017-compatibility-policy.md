@@ -77,11 +77,13 @@ project uses, and it has no rewrite.
 
 ### How long a deprecated name stays
 
-This generalises D-11 and does not supersede it: D-11 is the first name to go through it, with
+This generalises D-11 and does not supersede it: D-11 was the first name to go through it, with
 the window it already set (`ServerType`, `server-types/`, `serverType`, the
-`cloudfall_server_types` variable, `add server-type` and `add server --type`, deprecated in 0.8.0 and
-gone in 0.9.0, as the `Deprecated(since="0.8.0", removed_in="0.9.0")` marks in
-`sdk/src/cloudfall/app.py` say).
+`cloudfall_server_types` variable, `add server-type` and `add server --type`, deprecated in 0.8.0
+and removed in 0.9.0, as the `Deprecated(since="0.8.0", removed_in="0.9.0")` marks in
+`sdk/src/cloudfall/app.py` said; cloudfall-dev/cloudfall#918 removed them). Since 0.9.0
+`config validate` refuses the three project-file names with `name_removed`, naming
+`cloudfall config upgrade`, which keeps rewriting them.
 
 A stable name is deprecated in a minor release, and from that release:
 
@@ -261,7 +263,8 @@ Each needs the maintainer; the recommendation is what the text above assumes.
 - S-017-14: A deprecated flag (`cloudfall add server h2 --address 10.0.0.2 --type
   debian-application`) exits 0, writes the same `servers/h2.yaml` as `--baseline
   debian-application` does in a copy of the same project, and answers with a warning naming
-  the replacement and `0.9.0`
+  the replacement and `0.9.0`. It held through 0.8.x; 0.9.0 removed `--type`, which is now
+  refused as an unknown flag
 - S-017-15: The release flow writes the interface changelog: in the first release built after
   this spec, `sdk/src/cloudfall/schema-changelog.json` is in the release commit and the
   published wheel, and `cloudfall changelog` from that wheel lists an entry for the release's
@@ -341,9 +344,13 @@ here passed (`uv run pytest` over the `s017` tests, 77 passed, and
 - S-017-13: `test_s017_13_no_deprecation_outlives_its_removed_in`,
   `test_s017_13_the_d11_names_fail_once_0_9_0_is_reached` and
   `test_s017_13_a_mark_without_removed_in_fails`; every mark in `app.py` and name in
-  `validation.py` and `ansible_reader.py` declares `removed_in` 0.9.0, holds
+  `validation.py` and `ansible_reader.py` declares `removed_in` 0.9.0, holds. The check
+  failed the 0.9.0rc1 release run as it should; cloudfall-dev/cloudfall#918 removed D-11's
+  names, and `test_s017_13_the_d11_names_are_gone_in_0_9_0` and
+  `test_s017_13_a_deprecated_name_a_module_reads_is_found` replaced the 0.9.0 test
 - S-017-14: `test_s017_14_add_server_type_writes_what_baseline_writes_and_names_0_9_0`
-  (`sdk/tests/test_baseline_rename.py`), holds
+  (`sdk/tests/test_baseline_rename.py`), holds; since cloudfall-dev/cloudfall#918,
+  `test_s017_14_add_server_type_flag_is_gone_in_0_9_0` checks the flag is refused
 - S-017-15: the release commits of v0.8.0rc48, the first release after
   cloudfall-dev/cloudfall#384 (v0.8.0rc47's has none), and of v0.8.0rc58 add `sdk/src/cloudfall/schema-changelog.json`;
   `uvx --from cloudfall==0.8.0rc58 cloudfall changelog` from the published wheel lists an

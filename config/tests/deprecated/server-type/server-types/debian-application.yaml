@@ -1,7 +1,7 @@
 ---
 # A project written before 0.8.0: the Baseline kind under its old name.
 apiVersion: cloudfall/v1
-kind: ServerType  # deprecated, read until 0.9.0
+kind: ServerType  # removed in 0.9.0; config upgrade rewrites it
 metadata:
   id: debian-application
 spec:
