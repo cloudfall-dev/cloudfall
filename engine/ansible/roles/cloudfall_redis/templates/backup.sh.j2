@@ -13,3 +13,17 @@ redis-cli -p "${port}" --rdb "${backup_directory}/redis-${timestamp}.rdb" \
 
 find "${backup_directory}" -name 'redis-*.rdb' -type f \
   -mtime "+${retention_days}" -delete
+{% if cloudfall_redis_service.backup.offHost is defined %}
+{% set off_host = cloudfall_redis_service.backup.offHost %}
+
+# S-026: this run's files go to the off-host target, after the local backup
+/usr/local/sbin/cloudfall-backup-copy \
+{% for recipient in off_host.recipients %}
+  --recipient {{ recipient | quote }} \
+{% endfor %}
+  --service {{ cloudfall_redis_service.id | quote }} \
+  --target {{ off_host.target | quote }} \
+  --directory "${backup_directory}" \
+  --timestamp "${timestamp}" \
+  --retention-days {{ off_host.retentionDays | quote }}
+{% endif %}

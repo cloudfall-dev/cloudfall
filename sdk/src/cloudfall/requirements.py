@@ -1286,8 +1286,12 @@ BACKUP_TARGET_KEY_KEY = SecretKeyName("SSH_PRIVATE_KEY")
 
 
 def backup_target_key_path(target: ResourceId) -> AbsolutePath:
-    """Return where a host keeps a backup target's login key (S-026)."""
-    return AbsolutePath(f"/etc/cloudfall/backup-targets/{target.value}/ssh-key")
+    """Return where a host keeps a backup target's login key (S-026).
+
+    The directory holds one copy per backup user, ``<user>/ssh-key``, each
+    readable by that user alone; one stored key serves every one of them.
+    """
+    return AbsolutePath(f"/etc/cloudfall/backup-targets/{target.value}")
 
 
 def backup_target_key_requirements(

@@ -92,3 +92,17 @@ done
 
 echo "no message is in this backup: a message is kept only by its copies on the other nodes"
 echo "backed up the definitions of ${service}: ${export_path} (${summary})"
+{% if cloudfall_rabbitmq_service.backup.offHost is defined %}
+{% set off_host = cloudfall_rabbitmq_service.backup.offHost %}
+
+# S-026: this run's files go to the off-host target, after the local backup
+/usr/local/sbin/cloudfall-backup-copy \
+{% for recipient in off_host.recipients %}
+  --recipient {{ recipient | quote }} \
+{% endfor %}
+  --service "${service}" \
+  --target {{ off_host.target | quote }} \
+  --directory "${backup_directory}" \
+  --timestamp "${timestamp}" \
+  --retention-days {{ off_host.retentionDays | quote }}
+{% endif %}

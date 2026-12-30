@@ -1,0 +1,19 @@
+---
+# What a backup script runs last when its service declares backup.offHost
+cloudfall_backup_copy_program: /usr/local/sbin/cloudfall-backup-copy
+# Each target's target.json, known_hosts and <backup user>/ssh-key; the
+# program's default
+cloudfall_backup_copy_config_root: /etc/cloudfall/backup-targets
+# Each copying service's off-host.json and staging; the program's default
+cloudfall_backup_copy_state_root: /var/lib/cloudfall/backups
+# age encrypts, rsync and sftp (openssh-client) upload, list and prune
+cloudfall_backup_copy_packages:
+  - age
+  - openssh-client
+  - rsync
+# The owner of the program, the directories and the settings files
+cloudfall_backup_copy_owner: root
+cloudfall_backup_copy_group: root
+# The server's staged key file of each target, by target id; a key already
+# on the host is kept when its target has none
+cloudfall_backup_copy_key_sources: {}

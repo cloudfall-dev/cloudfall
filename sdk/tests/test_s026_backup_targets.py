@@ -597,7 +597,8 @@ def test_s026_2_two_services_on_one_server_need_the_key_once(
     assert keys == [
         (
             "h1",
-            f"/etc/cloudfall/backup-targets/{TARGET}/ssh-key",
+            # one key file per backup user under it: postgres and redis here
+            f"/etc/cloudfall/backup-targets/{TARGET}",
             {
                 "environment": "production",
                 "path": f"/backup-targets/{TARGET}",

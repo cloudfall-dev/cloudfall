@@ -317,8 +317,7 @@ class FirewallRequirement:
             identity = (rule.port.value, rule.protocol)
             if identity in seen:
                 message = (
-                    "duplicate firewall rule: "
-                    f"{rule.port.value}/{rule.protocol.value}"
+                    f"duplicate firewall rule: {rule.port.value}/{rule.protocol.value}"
                 )
                 raise ValueError(message)
             seen.add(identity)
@@ -404,15 +403,23 @@ class OffHostEncryption:
 
 @dataclass(frozen=True, slots=True)
 class ServiceOffHost:
-    """A service's copy of its backups to a ``BackupTarget`` (S-026).
-
-    ``ServiceBackup.as_dict`` leaves it out: no role takes it yet, and each
-    role's argument spec refuses a field it doesn't know.
-    """
+    """A service's copy of its backups to a ``BackupTarget`` (S-026)."""
 
     target: ResourceId
     retention_days: PositiveCount
     encryption: OffHostEncryption
+
+    def as_dict(self) -> dict[str, object]:
+        """Serialize what the backup script's copy step takes.
+
+        ``recipients`` is empty for ``encryption: none``. The target's
+        address is the server's ``cloudfall_backup_targets``, its key a file.
+        """
+        return {
+            "target": self.target.value,
+            "retentionDays": self.retention_days.value,
+            "recipients": [recipient.value for recipient in self.encryption.recipients],
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -1739,6 +1746,8 @@ class ServiceBackup:
         }
         if self.restore_check_on_calendar is not None:
             result["restoreCheckOnCalendar"] = self.restore_check_on_calendar.value
+        if self.off_host is not None:
+            result["offHost"] = self.off_host.as_dict()
         return result
 
 
@@ -1807,18 +1816,13 @@ class ServiceInventory:
             postgresql: dict[str, object] = {
                 "majorVersion": self.postgresql.major_version.value,
                 "databases": [
-                    database.as_dict()
-                    for database in self.postgresql.databases
+                    database.as_dict() for database in self.postgresql.databases
                 ],
             }
             if self.postgresql.package_version is not None:
-                postgresql["packageVersion"] = (
-                    self.postgresql.package_version.value
-                )
+                postgresql["packageVersion"] = self.postgresql.package_version.value
             if self.postgresql.remote_access is not None:
-                postgresql["remoteAccess"] = (
-                    self.postgresql.remote_access.as_dict()
-                )
+                postgresql["remoteAccess"] = self.postgresql.remote_access.as_dict()
             result["postgresql"] = postgresql
         if self.redis is not None:
             redis: dict[str, object] = {
@@ -1961,11 +1965,7 @@ class OperatorPolicyInventory:
     def grant_for(self, operation_kind: str) -> AutonomyGrant | None:
         """Return the declared grant for one operation kind, if any."""
         return next(
-            (
-                grant
-                for grant in self.grants
-                if grant.operation_kind == operation_kind
-            ),
+            (grant for grant in self.grants if grant.operation_kind == operation_kind),
             None,
         )
 
@@ -2304,9 +2304,7 @@ class LoggingAlerting:
             "port": self.alertmanager.port.value,
         }
         if self.alertmanager.package_version is not None:
-            alertmanager["packageVersion"] = (
-                self.alertmanager.package_version.value
-            )
+            alertmanager["packageVersion"] = self.alertmanager.package_version.value
         result: dict[str, object] = {
             "alertmanager": alertmanager,
             "receivers": [receiver.as_dict() for receiver in self.receivers],
@@ -2387,14 +2385,10 @@ class LoggingStackInventory:
                     "listenAddress": self.metrics.backend.listen_address.value,
                     "port": self.metrics.backend.port.value,
                     "storagePath": self.metrics.backend.storage_path.value,
-                    "retentionHours": (
-                        self.metrics.backend.retention_hours.value
-                    ),
+                    "retentionHours": (self.metrics.backend.retention_hours.value),
                 },
                 "collection": {
-                    "intervalSeconds": (
-                        self.metrics.collection.interval_seconds.value
-                    ),
+                    "intervalSeconds": (self.metrics.collection.interval_seconds.value),
                 },
             },
             "backend": {
@@ -2599,9 +2593,7 @@ class PlatformInventory:
             "sshPublicKeys": [key.as_dict() for key in self.ssh_public_keys],
             "loggingStacks": [stack.as_dict() for stack in self.logging_stacks],
             "alertRules": [rule.as_dict() for rule in self.alert_rules],
-            "operatorPolicies": [
-                policy.as_dict() for policy in self.operator_policies
-            ],
+            "operatorPolicies": [policy.as_dict() for policy in self.operator_policies],
         }
 
 
@@ -2890,9 +2882,7 @@ def _component_inventory(document: ResourceDocument) -> ComponentInventory:
         retain_until_cleanup=_boolean(
             deployment.get("retainUntilCleanup"), "retain until cleanup"
         ),
-        retain_releases=RetainReleases.from_boundary(
-            deployment.get("retainReleases")
-        ),
+        retain_releases=RetainReleases.from_boundary(deployment.get("retainReleases")),
         repository=ComponentRepository(
             url=RepositoryUrl.from_boundary(repository.get("url")),
             subdirectory=raw_subdirectory,
@@ -2925,18 +2915,26 @@ def _component_build(spec: Mapping[str, object]) -> ComponentBuild | None:
             raise ValueError(message)
         return None
     raw_tools = spec.get("buildTools")
-    tools = () if raw_tools is None else tuple(
-        ComponentBuildTool(
-            name=BuildToolName.from_boundary(name),
-            minimum_version=BuildToolVersion.from_boundary(version),
+    tools = (
+        ()
+        if raw_tools is None
+        else tuple(
+            ComponentBuildTool(
+                name=BuildToolName.from_boundary(name),
+                minimum_version=BuildToolVersion.from_boundary(version),
+            )
+            for name, version in _boundary_mapping(raw_tools, "build tools").items()
         )
-        for name, version in _boundary_mapping(raw_tools, "build tools").items()
     )
     raw_artifact = spec.get("artifact")
-    include = () if raw_artifact is None else tuple(
-        RelativeRepositoryPath.from_boundary(item)
-        for item in _list(
-            _mapping(spec, "artifact").get("include"), "artifact include paths"
+    include = (
+        ()
+        if raw_artifact is None
+        else tuple(
+            RelativeRepositoryPath.from_boundary(item)
+            for item in _list(
+                _mapping(spec, "artifact").get("include"), "artifact include paths"
+            )
         )
     )
     return ComponentBuild(
@@ -2990,8 +2988,7 @@ def _declared_environment(value: object) -> tuple[tuple[str, str], ...]:
     if value is None:
         return ()
     if not isinstance(value, dict) or not all(
-        isinstance(key, str) and isinstance(entry, str)
-        for key, entry in value.items()
+        isinstance(key, str) and isinstance(entry, str) for key, entry in value.items()
     ):
         message = "validated component environment is not a string mapping"
         raise TypeError(message)
@@ -3041,9 +3038,7 @@ def _component_health_check(
                     health.get("expectedStatuses"), "expected HTTP statuses"
                 )
             ),
-            timeout_seconds=PositiveCount.from_boundary(
-                health.get("timeoutSeconds")
-            ),
+            timeout_seconds=PositiveCount.from_boundary(health.get("timeoutSeconds")),
             attempts=PositiveCount.from_boundary(health.get("attempts")),
         ),
     )
@@ -3053,9 +3048,7 @@ def _domain_inventory(document: ResourceDocument) -> DomainInventory:
     spec = _mapping(document.content, "spec")
     proxy = _mapping(spec, "proxy")
     raw_proxy_upstream = proxy.get("upstream")
-    proxy_upstream = (
-        None if raw_proxy_upstream is None else _mapping(proxy, "upstream")
-    )
+    proxy_upstream = None if raw_proxy_upstream is None else _mapping(proxy, "upstream")
     origin = _mapping(spec, "origin")
     edge = _mapping(spec, "edge")
     tls = _mapping(spec, "tls")
@@ -3196,12 +3189,8 @@ def _service_inventory(
                 if raw_redis_package is not None
                 else None
             ),
-            maxmemory_mb=PositiveCount.from_boundary(
-                raw_redis.get("maxmemoryMb")
-            ),
-            append_only=_boolean(
-                raw_redis.get("appendOnly"), "redis append only"
-            ),
+            maxmemory_mb=PositiveCount.from_boundary(raw_redis.get("maxmemoryMb")),
+            append_only=_boolean(raw_redis.get("appendOnly"), "redis append only"),
         )
     elasticsearch = (
         _elasticsearch_service(
@@ -3301,9 +3290,7 @@ def _clickhouse_service(
             ClickhouseDatabase(
                 name=ClickhouseDatabaseName.from_boundary(database.get("name")),
                 owner=ClickhouseUserName.from_boundary(database.get("owner")),
-                password_ref=_secret_value_reference(
-                    _mapping(database, "passwordRef")
-                ),
+                password_ref=_secret_value_reference(_mapping(database, "passwordRef")),
             )
             for database in _mapping_list(
                 content.get("databases", []), "ClickHouse databases"
@@ -3435,9 +3422,7 @@ def _mariadb_service(
         ),
         databases=tuple(
             _mariadb_database(item, applications_by_id)
-            for item in _mapping_list(
-                content.get("databases", []), "MariaDB databases"
-            )
+            for item in _mapping_list(content.get("databases", []), "MariaDB databases")
         ),
         remote_access=(
             _postgres_remote_access(_mapping(content, "remoteAccess"))
@@ -3657,9 +3642,7 @@ def _operator_policy_inventory(
                     item.get("requiredVerifiedRuns")
                 ),
             )
-            for item in _mapping_list(
-                autonomy.get("operations"), "autonomy operations"
-            )
+            for item in _mapping_list(autonomy.get("operations"), "autonomy operations")
         ),
         max_autonomous_per_hour=PositiveCount.from_boundary(
             autonomy.get("maxAutonomousPerHour")
@@ -3767,9 +3750,7 @@ def _logging_stack_inventory(
         environment=ResourceId.from_boundary(spec.get("environment")),
         migration_mode=LoggingMigrationMode.from_boundary(migration.get("mode")),
         preserve_legacy_agents=(
-            _boolean(
-                migration.get("preserveLegacyAgents"), "preserve legacy agents"
-            )
+            _boolean(migration.get("preserveLegacyAgents"), "preserve legacy agents")
             if migration.get("mode") == LoggingMigrationMode.PARALLEL.value
             else None
         ),
@@ -3795,9 +3776,7 @@ def _logging_stack_inventory(
                 retention_hours=PositiveCount.from_boundary(
                     metrics_backend.get("retentionHours")
                 ),
-                storage_pool=_optional_resource_id(
-                    metrics_backend.get("storagePool")
-                ),
+                storage_pool=_optional_resource_id(metrics_backend.get("storagePool")),
             ),
             collection=MetricsCollection(
                 interval_seconds=PositiveCount.from_boundary(
@@ -3872,9 +3851,7 @@ def _logging_alerting(content: Mapping[str, object]) -> LoggingAlerting:
     raw_outside_watch = content.get("outsideWatch")
     return LoggingAlerting(
         alertmanager=AlertmanagerBackend(
-            listen_address=IpAddress.from_boundary(
-                alertmanager.get("listenAddress")
-            ),
+            listen_address=IpAddress.from_boundary(alertmanager.get("listenAddress")),
             port=TcpPort.from_boundary(alertmanager.get("port")),
             package_version=(
                 PackageVersion.from_boundary(raw_package_version)
@@ -3884,9 +3861,7 @@ def _logging_alerting(content: Mapping[str, object]) -> LoggingAlerting:
         ),
         receivers=tuple(
             _alert_receiver(item)
-            for item in _mapping_list(
-                content.get("receivers"), "alert receivers"
-            )
+            for item in _mapping_list(content.get("receivers"), "alert receivers")
         ),
         bridge=None if raw_bridge is None else _receivers_bridge(raw_bridge),
         host_down=None if raw_host_down is None else _host_down_alert(raw_host_down),
@@ -3959,9 +3934,7 @@ def _alert_receiver(content: Mapping[str, object]) -> AlertReceiverInventory:
         raw_auth_username = email_mapping.get("authUsername")
         raw_auth_password_file = email_mapping.get("authPasswordFile")
         email = EmailReceiverInventory(
-            smarthost=SmtpSmarthost.from_boundary(
-                email_mapping.get("smarthost")
-            ),
+            smarthost=SmtpSmarthost.from_boundary(email_mapping.get("smarthost")),
             sender=EmailAddress.from_boundary(email_mapping.get("from")),
             recipient=EmailAddress.from_boundary(email_mapping.get("to")),
             auth_username=(
@@ -4041,9 +4014,7 @@ def _firewall_requirement(value: object) -> FirewallRequirement | None:
         policy=FirewallPolicy.from_boundary(firewall.get("policy")),
         allowed_inbound=tuple(
             _firewall_rule(item)
-            for item in _mapping_list(
-                firewall.get("allowedInbound"), "firewall rules"
-            )
+            for item in _mapping_list(firewall.get("allowedInbound"), "firewall rules")
         ),
     )
 
@@ -4064,9 +4035,7 @@ def firewall_rules_for_server(
     firewall: FirewallRequirement, ssh_port: TcpPort
 ) -> tuple[FirewallRule, ...]:
     """Return effective inbound rules with the server's SSH port guaranteed."""
-    declared = {
-        (rule.port.value, rule.protocol) for rule in firewall.allowed_inbound
-    }
+    declared = {(rule.port.value, rule.protocol) for rule in firewall.allowed_inbound}
     if (ssh_port.value, NetworkProtocol.TCP) in declared:
         return firewall.allowed_inbound
     ssh_rule = FirewallRule(
