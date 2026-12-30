@@ -30,9 +30,7 @@ from cloudfall.mariadb import WARNING_VERSION_ENDING as MARIADB_WARNING_VERSION_
 from cloudfall.project_format import SUPPORTED_FORMATS, ProjectFormatError
 from cloudfall.upgrade import UpgradeError, upgrade_project
 from cloudfall.validation import (
-    UPGRADE_COMMAND,
     ConfigValidationError,
-    DeprecatedName,
     ServiceWarning,
     ValidatedConfig,
     alert_rule_warnings,
@@ -47,7 +45,6 @@ from cloudfall.validation import (
 
 if TYPE_CHECKING:
     from datetime import date
-    from pathlib import Path
 
 
 # config validate, inventory show
@@ -77,14 +74,12 @@ def config_validate(
 
     The project's format is checked first: one outside the formats this
     release reads exits ``PROJECT_FORMAT_UNSUPPORTED``, and one below the
-    current format gets one ``PROJECT_FORMAT_OLD`` warning. A file read
-    under a deprecated name still validates; each such file gets one
-    ``DEPRECATED_NAME`` warning naming its old names and the
-    command that rewrites them. An Elasticsearch service whose line ends
-    within 90 days, or has ended, gets one ``ELASTICSEARCH_VERSION_ENDING``
-    warning naming the date; a MariaDB service the same, as
-    ``MARIADB_VERSION_ENDING``. A MariaDB replica of an outside source
-    declared without a CA file gets ``MARIADB_REPLICATION_UNENCRYPTED``. A
+    current format gets one ``PROJECT_FORMAT_OLD`` warning. An
+    Elasticsearch service whose line ends within 90 days, or has ended, gets
+    one ``ELASTICSEARCH_VERSION_ENDING`` warning naming the date; a MariaDB
+    service the same, as ``MARIADB_VERSION_ENDING``. A MariaDB replica of an
+    outside source declared without a CA file gets
+    ``MARIADB_REPLICATION_UNENCRYPTED``. A
     RabbitMQ service gets ``RABBITMQ_VERSION_ENDING`` the same way, and
     ``RABBITMQ_SINGLE_NODE`` when it is one node of ``profile: cluster`` in
     production, and ``RABBITMQ_INTER_NODE_UNENCRYPTED`` in every environment
@@ -95,7 +90,6 @@ def config_validate(
     alert rule without ``measure`` and ``kind`` gets ``ALERT_RULE_UNLABELLED``.
     """
     today = datetime.now(UTC).date()
-    _warn_deprecated_names(ctx, fleet)
     _warn_elasticsearch_versions_ending(ctx, fleet.state, today)
     _warn_mariadb(ctx, fleet.state, today)
     _warn_services(ctx, rabbitmq_warnings(fleet.state, today))
@@ -145,27 +139,6 @@ def _warn_elasticsearch_versions_ending(
             version=ending.version.value,
             line=ending.line.label,
             endOfLife=ending.line.end_of_life.isoformat(),
-        )
-
-
-def _warn_deprecated_names(ctx: Ctx, fleet: Fleet) -> None:
-    by_file: dict[Path, list[DeprecatedName]] = {}
-    for use in fleet.state.deprecations:
-        by_file.setdefault(use.path, []).append(use)
-    for path, uses in by_file.items():
-        shown = (
-            path.relative_to(fleet.directory)
-            if path.is_relative_to(fleet.directory)
-            else path
-        )
-        names = ", ".join(f"{use.old} (now {use.new})" for use in uses)
-        ctx.warn(
-            "DEPRECATED_NAME",
-            f"{shown.as_posix()} uses deprecated names: {names}; "
-            f"`{UPGRADE_COMMAND}` rewrites them",
-            path=shown.as_posix(),
-            names=[{"old": use.old, "new": use.new} for use in uses],
-            fix=UPGRADE_COMMAND,
         )
 
 

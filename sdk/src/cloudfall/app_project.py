@@ -14,8 +14,6 @@ from treaty import Arg, Ctx, Exit, Flag, Out, ParseError, Subprocess, Timeout
 
 from cloudfall.app import (
     _NOT_WRITABLE,
-    _RENAMED_TO_BASELINE,
-    _RENAMED_TO_BASELINE_FLAG,
     GIT_TIMEOUT_SECONDS,
     ProjectArgs,
     ProjectDirectory,
@@ -220,11 +218,6 @@ class AddServerArgs(AddArgs):
             "Baseline id; created when missing (default: debian-application)"
         ),
     )
-    type: ResourceId | None = Flag(
-        default=None,
-        description="Deprecated name of --baseline",
-        deprecated=_RENAMED_TO_BASELINE_FLAG,
-    )
     environment: ResourceId = Flag(
         default=ResourceId.from_boundary("production"),
         description="Environment the server belongs to (default: production)",
@@ -247,13 +240,10 @@ class AddServerArgs(AddArgs):
 
     def options(self) -> ServerOptions:
         """Return the server to declare, as typed values."""
-        if self.baseline is not None and self.type is not None:
-            message = "pass --baseline only; --type is its deprecated name"
-            raise ValueError(message)
         return ServerOptions(
             resource_id=self.id,
             address=ConnectionAddress.from_boundary(self.address),
-            baseline=self.baseline or self.type or DEFAULT_BASELINE,
+            baseline=self.baseline or DEFAULT_BASELINE,
             environment=self.environment,
             ssh_user=LinuxUser.from_boundary(self.ssh_user),
             ssh_port=TcpPort.from_boundary(self.ssh_port),
@@ -366,23 +356,6 @@ def add_baseline_command(
         raise _authoring_failed(error) from error
     except ConfigValidationError as error:
         raise _config_invalid(error) from error
-
-
-@add.command(
-    "server-type",
-    description="Deprecated name of `add baseline`; writes a Baseline",
-    danger_level="mutating",
-    timeout=30,
-    supports_raw_payload=True,
-    exit_codes=_ADD_EXIT_CODES,
-    deprecated=_RENAMED_TO_BASELINE,
-    mcp=False,
-)
-def add_server_type_command(
-    args: AddBaselineArgs, ctx: Ctx, project: ProjectDirectory
-) -> Added:
-    """Write one Baseline resource, as ``add baseline`` does."""
-    return add_baseline_command(args, ctx, project)
 
 
 @add.command(

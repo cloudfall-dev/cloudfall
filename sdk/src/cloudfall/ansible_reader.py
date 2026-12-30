@@ -46,13 +46,8 @@ DEFAULTS_VARIABLE = "cloudfall_defaults"
 CATALOG_VARIABLE = "cloudfall_baselines"
 """Group variable holding the baseline catalog the hosts point into."""
 
-LEGACY_CATALOG_VARIABLE = "cloudfall_server_types"
-"""Deprecated name of ``cloudfall_baselines``, read until 0.9.0 (D-11).
-
-A baseline both variables hold must be defined the same way in each."""
-
-DEPRECATED_NAMES_REMOVED_IN: Mapping[str, str] = {LEGACY_CATALOG_VARIABLE: "0.9.0"}
-"""The release that stops reading each deprecated name above (S-017-13)."""
+REMOVED_CATALOG_VARIABLE = "cloudfall_server_types"
+"""Former name of ``cloudfall_baselines``, removed in 0.9.0 (D-11); refused."""
 
 _ADDRESS_VARIABLE = "ansible_host"
 _SSH_USER_VARIABLE = "ansible_user"
@@ -61,6 +56,8 @@ _DEFAULT_SSH_PORT = 22
 _DESCRIPTION_FIELD = "description"
 _LABELS_FIELD = "labels"
 _HOSTNAME_FIELD = "hostname"
+_BASELINE_KEY = "baseline"
+_REMOVED_BASELINE_KEY = "server_type"
 _SNAKE_BOUNDARY = re.compile(r"_([a-z0-9])")
 _HOST_VARS_SUFFIXES = (".yml", ".yaml")
 
@@ -95,7 +92,7 @@ class FleetRead:
             "inProcess": self.in_process,
             "managed": list(self.managed),
             "unmanaged": list(self.unmanaged),
-            "byKind": self.config.reported_counts_by_kind(),
+            "byKind": self.config.counts_by_kind(),
             "resources": self.config.resource_count,
         }
 
@@ -133,7 +130,14 @@ def _server_document(host: AnsibleHost, source: Path) -> RawDocument:
     if declaration is None:  # pragma: no cover - callers filter first
         message = f"host {host.name} declares no `{DECLARATION_VARIABLE}` block"
         raise AnsibleReadError(_ERROR_DECLARATION_INVALID, message)
-    declared = _camelized(_merged_declaration(host, declaration))
+    merged = _merged_declaration(host, declaration)
+    if _REMOVED_BASELINE_KEY in merged:
+        message = (
+            f"`{DECLARATION_VARIABLE}.{_REMOVED_BASELINE_KEY}` of host {host.name} "
+            f"was removed in 0.9.0; rename it to `{_BASELINE_KEY}` in your inventory"
+        )
+        raise AnsibleReadError(_ERROR_DECLARATION_INVALID, message)
+    declared = _camelized(merged)
     spec: dict[str, object] = {
         key: value
         for key, value in declared.items()
@@ -160,8 +164,13 @@ def _baseline_documents(
 ) -> tuple[RawDocument, ...]:
     catalog: dict[str, Mapping[str, object]] = {}
     for host in hosts:
-        for variable in (CATALOG_VARIABLE, LEGACY_CATALOG_VARIABLE):
-            _read_catalog(host, variable, catalog)
+        if host.variable(REMOVED_CATALOG_VARIABLE) is not None:
+            message = (
+                f"`{REMOVED_CATALOG_VARIABLE}` on host {host.name} was removed in "
+                f"0.9.0; rename it to `{CATALOG_VARIABLE}` in your inventory"
+            )
+            raise AnsibleReadError(_ERROR_CATALOG_INVALID, message)
+        _read_catalog(host, CATALOG_VARIABLE, catalog)
     return tuple(
         RawDocument(
             content=_baseline_content(identifier, catalog[identifier]),
@@ -195,8 +204,8 @@ def _read_catalog(
         if existing is not None and existing != definition:
             message = (
                 f"baseline {identifier} is defined differently for "
-                f"host {host.name} than for an earlier host or catalog "
-                "variable; one catalog must describe the fleet"
+                f"host {host.name} than for an earlier host; one catalog "
+                "must describe the fleet"
             )
             raise AnsibleReadError(_ERROR_CATALOG_CONFLICT, message)
         catalog[identifier] = definition

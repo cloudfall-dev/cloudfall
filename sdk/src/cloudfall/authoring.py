@@ -26,7 +26,6 @@ from cloudfall.domain import (
     TcpPort,
 )
 from cloudfall.validation import (
-    LEGACY_BASELINE_DIRECTORY,
     ConfigValidationError,
     SchemaCatalog,
     validate_config,
@@ -306,11 +305,9 @@ def _resource_path(project: Path, kind: ResourceKind, resource_id: ResourceId) -
 def _existing_path(
     project: Path, kind: ResourceKind, resource_id: ResourceId
 ) -> Path | None:
-    """Return the file already declaring the resource, deprecated folder included."""
-    candidates = [_resource_path(project, kind, resource_id)]
-    if kind is ResourceKind.BASELINE:
-        candidates.append(project / LEGACY_BASELINE_DIRECTORY / f"{resource_id}.yaml")
-    return next((path for path in candidates if path.exists()), None)
+    """Return the file already declaring the resource, if any."""
+    path = _resource_path(project, kind, resource_id)
+    return path if path.exists() else None
 
 
 def _commit(

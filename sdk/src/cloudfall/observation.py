@@ -11,7 +11,6 @@ from jsonschema.exceptions import ValidationError
 from cloudfall.domain import ResourceId, SourceLocation
 from cloudfall.validation import (
     BASELINE_FIELD,
-    LEGACY_BASELINE_FIELD,
     ConfigValidationError,
     SchemaCatalog,
     ValidationIssue,
@@ -22,6 +21,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 _OBSERVED_SERVER_SCHEMA = "observed-server.schema.json"
+RECORDED_BASELINE_FIELD = "serverType"
+"""The name a snapshot recorded before 0.8.0 gives ``spec.baseline``."""
 ERROR_OBSERVATION_BASELINE_CONFLICT = "observation_baseline_conflict"
 
 
@@ -136,26 +137,25 @@ def _current_names(
 
     This read has no ``removed_in`` and warns nothing: a snapshot is a
     record, and a record's fields are never deprecated within
-    ``cloudfall/v1`` (spec 017, S-017-11). The deprecated-name removal
-    checks cover project config in ``validation.py`` and
-    ``ansible_reader.py`` only; do not extend them to this function.
+    ``cloudfall/v1`` (spec 017, S-017-11). 0.9.0 removed ``serverType``
+    from project config only; do not extend that removal to this function.
     """
     spec = content.get("spec")
-    if not isinstance(spec, dict) or LEGACY_BASELINE_FIELD not in spec:
+    if not isinstance(spec, dict) or RECORDED_BASELINE_FIELD not in spec:
         return content
     if BASELINE_FIELD in spec:
         issue = ValidationIssue(
             code=ERROR_OBSERVATION_BASELINE_CONFLICT,
             message=(
-                f"spec sets both {BASELINE_FIELD} and {LEGACY_BASELINE_FIELD}, "
+                f"spec sets both {BASELINE_FIELD} and {RECORDED_BASELINE_FIELD}, "
                 "its name before 0.8.0; a snapshot carries one of the two"
             ),
             source=source,
-            field_path=("spec", LEGACY_BASELINE_FIELD),
+            field_path=("spec", RECORDED_BASELINE_FIELD),
         )
         raise ConfigValidationError(issue)
     renamed = {
-        (BASELINE_FIELD if key == LEGACY_BASELINE_FIELD else key): value
+        (BASELINE_FIELD if key == RECORDED_BASELINE_FIELD else key): value
         for key, value in cast("Mapping[str, object]", spec).items()
     }
     return {**content, "spec": renamed}

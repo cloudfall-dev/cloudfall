@@ -36,7 +36,6 @@ from treaty import (
     Arg,
     CliExit,
     Ctx,
-    Deprecated,
     Excludes,
     Exit,
     Flag,
@@ -163,9 +162,10 @@ from cloudfall.service_evidence import (
     load_domain_observations,
 )
 from cloudfall.tool_checks import ANSIBLE_PLAYBOOK
-from cloudfall.upgrade import upgradable_format
+from cloudfall.upgrade import former_names, upgradable_format
 from cloudfall.validation import (
     ConfigValidationError,
+    FormerNames,
     SchemaCatalog,
     ValidatedConfig,
     validate_config,
@@ -475,9 +475,11 @@ class Fleet:
         return cls._validated(_checked_project_directory(args, ctx), args)
 
     @classmethod
-    def _validated(cls, directory: Path, args: ProjectArgs) -> Self:
+    def _validated(
+        cls, directory: Path, args: ProjectArgs, former: FormerNames | None = None
+    ) -> Self:
         try:
-            return cls(directory, validate_config(directory, args.schemas))
+            return cls(directory, validate_config(directory, args.schemas, former))
         except ConfigValidationError as error:
             raise _config_invalid(error) from error
 
@@ -498,6 +500,8 @@ class UpgradableFleet(Fleet):
     Its format is checked before it is validated, like every other
     command's, but without the too-old refusal: the upgrade is the way
     forward for that project. A too-new or unreadable format still stops it.
+    It is validated under the names of its own format, which every other
+    command refuses once they are removed.
     """
 
     @classmethod
@@ -505,10 +509,10 @@ class UpgradableFleet(Fleet):
         """Resolve the project, check its format may be upgraded, validate it."""
         directory = _project_directory(args)
         try:
-            upgradable_format(directory, SUPPORTED_FORMATS)
+            project_format = upgradable_format(directory, SUPPORTED_FORMATS)
         except ProjectFormatError as error:
             raise project_format_unsupported(error) from error
-        return cls._validated(directory, args)
+        return cls._validated(directory, args, former_names(project_format))
 
 
 def _project_directory(args: ProjectArgs) -> Path:
@@ -764,13 +768,6 @@ class ProjectDirectory:
     def acquire(cls, args: ProjectArgs, ctx: Ctx) -> Self:
         """Resolve the project directory and check its format (S-017)."""
         return cls(_checked_project_directory(args, ctx))
-# ServerType became Baseline in 0.8.0 (D-11); the old names go in 0.9.0.
-_RENAMED_TO_BASELINE: Deprecated = Deprecated(
-    since="0.8.0", replacement="add.baseline", removed_in="0.9.0"
-)
-_RENAMED_TO_BASELINE_FLAG: Deprecated = Deprecated(
-    since="0.8.0", replacement="baseline", removed_in="0.9.0"
-)
 
 
 # Commands that change servers: health, backup run/verify, operations
@@ -2044,7 +2041,6 @@ from cloudfall.app_config import (  # noqa: E402
     InventoryPayload,
     UpgradedPayload,
     ValidatedPayload,
-    _warn_deprecated_names,
     _warn_elasticsearch_versions_ending,
     _warn_mariadb,
     _warn_services,
@@ -2258,7 +2254,6 @@ from cloudfall.app_project import (  # noqa: E402
     add,
     add_baseline_command,
     add_server_command,
-    add_server_type_command,
     add_ssh_key_command,
     init,
 )
@@ -2433,7 +2428,6 @@ __all__ = [
     "_stored_arguments",
     "_token_missing",
     "_tool_result",
-    "_warn_deprecated_names",
     "_warn_elasticsearch_versions_ending",
     "_warn_heartbeat_unavailable",
     "_warn_mariadb",
@@ -2443,7 +2437,6 @@ __all__ = [
     "add",
     "add_baseline_command",
     "add_server_command",
-    "add_server_type_command",
     "add_ssh_key_command",
     "agent",
     "agent_investigate",

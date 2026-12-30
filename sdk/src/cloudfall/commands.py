@@ -252,13 +252,6 @@ CLI_COMMANDS: tuple[CommandContract, ...] = (
     ),
     CommandContract(
         "cloudfall",
-        "add server-type",
-        CommandEffect.PROJECT,
-        "deprecated name of `add baseline`, removed in 0.9.0",
-        output=_ADDED,
-    ),
-    CommandContract(
-        "cloudfall",
         "add server",
         CommandEffect.PROJECT,
         "declare a `Server`, creating its baseline on first use",
@@ -275,7 +268,7 @@ CLI_COMMANDS: tuple[CommandContract, ...] = (
         "cloudfall",
         "config upgrade",
         CommandEffect.PROJECT,
-        "bring the project to the current format: rewrite its deprecated names "
+        "bring the project to the current format: rewrite its former names "
         "(`ServerType`, `server-types/`, `serverType`) to the current ones, "
         "move receipts and proposals from `tmp/` into `record/`, and write "
         "`[tool.cloudfall] format` into its `pyproject.toml`",
