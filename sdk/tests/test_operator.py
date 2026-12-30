@@ -763,6 +763,75 @@ def test_drift_pass_does_not_duplicate_open_proposals(tmp_path: Path) -> None:
     assert second.proposed == ()
 
 
+_CURL = "packages.required[curl]"
+_GIT = "packages.required[git]"
+
+
+def _drifted(*checks: str) -> AuditReport:
+    return _audit_report(*((check, AuditStatus.DRIFT) for check in checks))
+
+
+def test_drift_pass_does_not_propose_a_subset_an_open_proposal_covers(
+    tmp_path: Path,
+) -> None:
+    """Drift shrinking from {curl, git} to {curl} waits on the open proposal (#961)."""
+    store = _store(tmp_path)
+    first = drift_pass(lambda: _drifted(_CURL, _GIT), store)
+
+    second = drift_pass(lambda: _drifted(_CURL), store)
+
+    assert len(first.proposed) == 1
+    assert second.proposed == ()
+    assert len(store.list().records) == 1
+
+
+def test_drift_pass_does_not_propose_a_subset_a_failed_proposal_covers(
+    tmp_path: Path,
+) -> None:
+    """A failed proposal for {curl, git} covers drift left on {curl} (#961)."""
+    store = _store(tmp_path)
+    first = drift_pass(lambda: _drifted(_CURL, _GIT), store)
+    failed = approve(
+        store,
+        ResourceId.from_boundary(first.proposed[0]),
+        lambda _proposal: None,
+        drift_resolution_verifier(lambda: _drifted(_CURL)),
+        _FAST_APPROVE,
+        via=TERMINAL,
+    )
+
+    second = drift_pass(lambda: _drifted(_CURL), store)
+
+    assert failed.status is ProposalStatus.FAILED
+    assert second.proposed == ()
+
+
+def test_drift_pass_proposes_a_set_adding_a_check_no_proposal_names(
+    tmp_path: Path,
+) -> None:
+    """Drift on a check the open proposal doesn't name is proposed (#961)."""
+    store = _store(tmp_path)
+    drift_pass(lambda: _drifted(_CURL, _GIT), store)
+
+    second = drift_pass(lambda: _drifted(_CURL, "packages.required[jq]"), store)
+
+    assert len(second.proposed) == 1
+
+
+def test_drift_pass_covers_by_operation_kind_only(tmp_path: Path) -> None:
+    """A baseline proposal covers no service drift on the same server (#961)."""
+    store = _store(tmp_path)
+    drift_pass(lambda: _drifted(_CURL, _GIT), store)
+
+    second = drift_pass(
+        lambda: _drifted(_CURL, "services.bind[postgresql-main]"), store
+    )
+
+    assert len(second.proposed) == 1
+    services = store.load(ResourceId.from_boundary(second.proposed[0]))
+    assert services.operation_kind.value == "converge-services"
+
+
 @pytest.mark.parametrize(
     "check",
     [
@@ -2075,6 +2144,20 @@ def test_a_proposal_naming_server_type_id_blocks_its_baseline_id_twin(
             ("baseline.id", AuditStatus.DRIFT),
             ("packages.required[curl]", AuditStatus.DRIFT),
         ),
+        _store(tmp_path),
+    )
+
+    assert report.proposed == ()
+
+
+def test_a_proposal_naming_server_type_id_covers_a_baseline_id_subset(
+    tmp_path: Path,
+) -> None:
+    """An old proposal's renamed check covers drift left on its new id (#961)."""
+    _record_pre_baseline_proposal(tmp_path)
+
+    report = drift_pass(
+        lambda: _audit_report(("baseline.id", AuditStatus.DRIFT)),
         _store(tmp_path),
     )
 
