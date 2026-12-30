@@ -223,6 +223,28 @@ def _drift_fingerprint(
 
 
 @dataclass(frozen=True, slots=True)
+class DriftCover:
+    """The drift one open or failed proposal already answers (#961)."""
+
+    server: ResourceId
+    operation_kind: OperationKind
+    checks: frozenset[str]
+
+    def covers(
+        self,
+        server: ResourceId,
+        operation_kind: OperationKind,
+        checks: tuple[str, ...],
+    ) -> bool:
+        """Whether a drift set of the same server and operation is within it."""
+        return (
+            self.server == server
+            and self.operation_kind is operation_kind
+            and self.checks.issuperset(checks)
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class OperatorAlert:
     """One firing declared alert with the labels the operator acts on."""
 
@@ -918,6 +940,18 @@ class ProposalStore:
                 )
         return frozenset(fingerprints)
 
+    def blocking_drift(self) -> tuple[DriftCover, ...]:
+        """Name the drift each open or failed proposal covers, by current check ids."""
+        return tuple(
+            DriftCover(
+                server=proposal.drift.server,
+                operation_kind=proposal.operation_kind,
+                checks=frozenset(_current_checks(proposal.drift.checks)),
+            )
+            for proposal in self.list().records
+            if proposal.status in _BLOCKING_STATUSES and proposal.drift is not None
+        )
+
     def _path(self, proposal_id: ResourceId) -> Path:
         return self.directory / f"{proposal_id.value}.json"
 
@@ -1168,10 +1202,13 @@ def drift_pass(
 
     Drift of the logging stack's alerting gets no proposal: no operation
     the operator runs repairs it. The report lists it under ``manual``.
+    A drift set an open or failed proposal of the same server and operation
+    already names, every check of it, gets none either (#961).
     """
     timestamp = now if now is not None else _utc_now()
     report = auditor()
     blocking = store.blocking_fingerprints()
+    covers = store.blocking_drift()
     proposed: list[str] = []
     manual: list[ManualDrift] = []
     for server_audit in report.servers:
@@ -1208,11 +1245,17 @@ def drift_pass(
             if not checks:
                 continue
             proposal = propose_for_drift(server, checks, operation_kind, timestamp)
-            if proposal.fingerprint in blocking:
+            if proposal.fingerprint in blocking or any(
+                cover.covers(server, operation_kind, checks) for cover in covers
+            ):
                 continue
             store.save(proposal)
             proposed.append(proposal.resource_id.value)
             blocking = blocking | {proposal.fingerprint}
+            covers = (
+                *covers,
+                DriftCover(server, operation_kind, frozenset(checks)),
+            )
     return _run_report(store, tuple(proposed), (), tuple(manual))
 
 
