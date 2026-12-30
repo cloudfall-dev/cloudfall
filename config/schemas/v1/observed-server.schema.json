@@ -834,7 +834,31 @@
                     "type": "null"
                   }
                 ]
+              },
+              "caPath": {
+                "description": "The CA file beside the certificate (#798)",
+                "$ref": "common.schema.json#/$defs/absolutePath"
+              },
+              "ca": {
+                "description": "The certificates the CA file holds, null when the file is missing; an observation without it carries no CA evidence (#798)",
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 1048576
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
+            },
+            "dependentRequired": {
+              "caPath": [
+                "ca"
+              ],
+              "ca": [
+                "caPath"
+              ]
             },
             "required": [
               "name",

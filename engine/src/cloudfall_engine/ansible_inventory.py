@@ -434,13 +434,15 @@ def _certificates_by_server(
 ) -> dict[str, list[dict[str, str]]]:
     """Return, by server, the certificates its host requirements name (S-011).
 
-    ``inspect`` reads them, so ``audit`` can see each one's names and expiry.
+    ``inspect`` reads them, so ``audit`` can see each one's names and expiry,
+    and the CA file beside each, which ``audit`` checks a chain against (#798).
     """
     return {
         server.server_id.value: [
             {
                 "name": requirement.spec.name.value,
                 "path": requirement.spec.certificate_path.value,
+                "caPath": requirement.spec.ca_path.value,
             }
             for requirement in server.requirements
             if isinstance(requirement.spec, CertificateRequirement)

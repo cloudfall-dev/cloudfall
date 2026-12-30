@@ -6,7 +6,8 @@ cloudfall_inspect_log_rules: []
 cloudfall_inspect_components: []
 cloudfall_inspect_baseline: {}
 cloudfall_inspect_server_id: ""
-# The certificates the server's host requirements name (S-011): [{name, path}]
+# The certificates the server's host requirements name (S-011), each with the
+# CA file beside it (#798): [{name, path, caPath}]
 cloudfall_inspect_certificates: []
 # The hosts file the logging collector pins the gateway name in (S-011-2),
 # as cloudfall_logging_collector_hosts_file

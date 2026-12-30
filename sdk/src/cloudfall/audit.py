@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, cast
 
 import yaml
 from cryptography import x509
+from cryptography.exceptions import InvalidSignature
 
 from cloudfall.application_receivers import (
     config_sha256,
@@ -59,6 +60,7 @@ from cloudfall.requirements import (
     MARIADB_VOLUME_PATH,
     CertificateRequirement,
     PackageRequirement,
+    RequirementName,
     VolumeRequirement,
     requirements_of,
 )
@@ -71,7 +73,7 @@ from cloudfall.volumes import (
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
-    from cloudfall.domain import ResourceId
+    from cloudfall.domain import AbsolutePath, ResourceId
     from cloudfall.inventory import (
         AlertRuleInventory,
         BaselineInventory,
@@ -135,6 +137,10 @@ _KIBANA_HEAP_OPTION = "--max-old-space-size"
 _KIBANA_ROLE_BASES = {KIBANA_VIEW_ROLE: "read", KIBANA_EDIT_ROLE: "all"}
 """Kibana's base privilege each role the Kibana role keeps holds on every space."""
 _KIBANA_ELASTICSEARCH_PRIVILEGES = ("cluster", "indices", "run_as", "remote_indices")
+LOGGING_GATEWAY_CERTIFICATE = RequirementName("logging-gateway")
+"""The gateway's certificate on a logging backend; its collectors' CA files trust it."""
+LOGGING_COLLECTOR_CERTIFICATE = RequirementName("logging-collector")
+"""A collector's client certificate; the backend's client CA file trusts it."""
 
 
 class AuditStatus(StrEnum):
@@ -247,6 +253,20 @@ def audit_inventory(
         )
         for server in placed
     }
+    # The CA files each certificate must be trusted by, read from whichever
+    # server's observation holds them (#798)
+    certificate_trust = {
+        server_id: {
+            name: tuple(
+                (source, _ca_file(source, observations.for_server(source.server)))
+                for source in sources
+            )
+            for name, sources in by_name.items()
+        }
+        for server_id, by_name in _certificate_trust_sources(
+            inventory, certificates
+        ).items()
+    }
     volumes = {
         server.server_id.value: tuple(
             requirement.spec
@@ -295,6 +315,7 @@ def audit_inventory(
             snapshot=observations.for_server(server.resource_id),
             source_restricted_rules=source_restricted_rules(server, inventory),
             certificates=certificates.get(server.resource_id.value, ()),
+            certificate_trust=certificate_trust.get(server.resource_id),
             volumes=volumes.get(server.resource_id.value, ()),
             logging_packages=logging_packages.get(server.resource_id.value, ()),
             dashboards=dashboards if server.resource_id in stacks_by_backend else None,
@@ -366,6 +387,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
     snapshot: ObservedServerSnapshot | None,
     source_restricted_rules: tuple[SourceRestrictedFirewallRule, ...] = (),
     certificates: tuple[CertificateRequirement, ...] = (),
+    certificate_trust: Mapping[str, _TrustEvidence] | None = None,
     volumes: tuple[VolumeRequirement, ...] = (),
     logging_packages: tuple[PackageRequirement, ...] = (),
     dashboards: Mapping[str, str] | None = None,
@@ -417,7 +439,7 @@ def _audit_server(  # noqa: PLR0913 - one audit, many evidence sources.
                 server, baseline.firewall, source_restricted_rules, snapshot
             )
         )
-    checks.extend(_audit_certificates(certificates, snapshot))
+    checks.extend(_audit_certificates(certificates, snapshot, certificate_trust))
     checks.extend(_audit_volumes(volumes, snapshot))
     if baseline.alert_channel is not None:
         checks.append(_audit_alert_channel(baseline.alert_channel, snapshot))
@@ -778,14 +800,149 @@ def source_restricted_rules(
     return host_firewall_rules(server, baseline.firewall, inventory).all
 
 
+@dataclass(frozen=True, slots=True)
+class CaBundle:
+    """The certificates a CA file holds, as an observation recorded them (#798)."""
+
+    certificates: tuple[x509.Certificate, ...]
+
+    @classmethod
+    def from_pem(cls, pem: str) -> CaBundle:
+        """Read every certificate of a PEM bundle; none when it holds none.
+
+        Raises ``ValueError`` when a block in it is not a certificate.
+        """
+        if "-----BEGIN" not in pem:
+            return cls(())
+        return cls(tuple(x509.load_pem_x509_certificates(pem.encode())))
+
+    def trusts(self, held: x509.Certificate) -> bool:
+        """Say whether one of the bundle's certificates signed ``held``.
+
+        The issuer must name the CA and the CA's public key must verify the
+        signature; a bundle may hold several CAs.
+        """
+        for authority in self.certificates:
+            if held.issuer != authority.subject:
+                continue
+            try:
+                held.verify_directly_issued_by(authority)
+            except ValueError, TypeError, InvalidSignature:
+                continue
+            return True
+        return False
+
+
+@dataclass(frozen=True, slots=True)
+class _CaFile:
+    """A CA file that must trust a certificate: where, and what it held."""
+
+    server: ResourceId
+    path: AbsolutePath
+    bundle: CaBundle | None
+    """``None`` when the observation recorded no file at the path."""
+
+
+@dataclass(frozen=True, slots=True)
+class _TrustSource:
+    """The CA file beside ``certificate`` on ``server``, which must trust another."""
+
+    server: ResourceId
+    certificate: RequirementName
+    path: AbsolutePath
+
+    def label(self) -> str:
+        return f"{self.path.value} on {self.server.value}"
+
+
+_TrustEvidence = tuple[tuple[_TrustSource, _CaFile | None], ...]
+"""Each CA file that must trust a certificate, with its evidence or ``None``."""
+
+
+def _ca_file(
+    source: _TrustSource, snapshot: ObservedServerSnapshot | None
+) -> _CaFile | None:
+    """Read the CA file evidence ``snapshot`` holds for ``source``; ``None`` without.
+
+    An observation inspect took before #798, or one of another CA path,
+    carries no evidence for it.
+    """
+    if snapshot is None:
+        return None
+    raw = snapshot.spec.get("certificates")
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get("name") != source.certificate.value:
+            continue
+        if item.get("caPath") != source.path.value or "ca" not in item:
+            return None
+        content = item["ca"]
+        if content is None:
+            return _CaFile(source.server, source.path, None)
+        try:
+            bundle = CaBundle.from_pem(str(content))
+        except ValueError:
+            # A file whose blocks are no certificates trusts nothing
+            bundle = CaBundle(())
+        return _CaFile(source.server, source.path, bundle)
+    return None
+
+
+def _certificate_trust_sources(
+    inventory: PlatformInventory,
+    certificates: Mapping[str, tuple[CertificateRequirement, ...]],
+) -> dict[ResourceId, dict[str, tuple[_TrustSource, ...]]]:
+    """Return, by server and certificate, the CA files that must trust it (#798).
+
+    Each certificate is checked against the CA file beside it, except the
+    logging pair's: the gateway's certificate against every collector's CA
+    file, and each collector's against the backend's client CA file, since
+    the file beside each trusts the other side.
+    """
+    sources: dict[ResourceId, dict[str, tuple[_TrustSource, ...]]] = {}
+    for server in inventory.servers:
+        sources[server.resource_id] = {
+            requirement.name.value: (
+                _TrustSource(
+                    server.resource_id, requirement.name, requirement.ca_path
+                ),
+            )
+            for requirement in certificates.get(server.resource_id.value, ())
+        }
+
+    def beside(server: ResourceId, name: RequirementName) -> _TrustSource | None:
+        for requirement in certificates.get(server.value, ()):
+            if requirement.name == name:
+                return _TrustSource(server, name, requirement.ca_path)
+        return None
+
+    for stack in inventory.logging_stacks:
+        backend = stack.backend.server_id
+        gateway = beside(backend, LOGGING_GATEWAY_CERTIFICATE)
+        collectors = tuple(
+            source
+            for server in stack.collectors.server_ids
+            if (source := beside(server, LOGGING_COLLECTOR_CERTIFICATE)) is not None
+        )
+        if gateway is not None:
+            sources[backend][LOGGING_GATEWAY_CERTIFICATE.value] = collectors
+        for collector in collectors:
+            sources[collector.server][LOGGING_COLLECTOR_CERTIFICATE.value] = (
+                () if gateway is None else (gateway,)
+            )
+    return sources
+
+
 def _audit_certificates(
     certificates: tuple[CertificateRequirement, ...],
     snapshot: ObservedServerSnapshot,
+    trust: Mapping[str, _TrustEvidence] | None = None,
 ) -> tuple[AuditCheck, ...]:
     """Check each required certificate is there, for its names, and not due (S-011).
 
     Expiry is judged at the observation's own time, so the same snapshot
-    always audits the same way.
+    always audits the same way. ``trust`` holds, by certificate, the CA files
+    that must trust it with their evidence; a certificate it leaves out is
+    checked against the CA file beside it in ``snapshot`` (#798).
     """
     if not certificates:
         return ()
@@ -796,9 +953,24 @@ def _audit_certificates(
         for item in (raw if isinstance(raw, list) else [])
         if isinstance(item, dict)
     }
+    resolved = {} if trust is None else trust
+
+    def beside(requirement: CertificateRequirement) -> _TrustEvidence:
+        source = _TrustSource(
+            snapshot.server_id, requirement.name, requirement.ca_path
+        )
+        return ((source, _ca_file(source, snapshot)),)
+
     return tuple(
         _audit_certificate(
-            requirement, evidence.get(requirement.name.value), observed_at
+            requirement,
+            evidence.get(requirement.name.value),
+            observed_at,
+            (
+                resolved[requirement.name.value]
+                if requirement.name.value in resolved
+                else beside(requirement)
+            ),
         )
         for requirement in certificates
     )
@@ -1030,14 +1202,17 @@ def _audit_certificate(
     requirement: CertificateRequirement,
     evidence: Mapping[str, object] | None,
     observed_at: datetime,
+    trust: _TrustEvidence,
 ) -> AuditCheck:
     names = sorted(
         name.value.removesuffix(".").lower() for name in requirement.subject_names
     )
+    labels = [source.label() for source, _ in trust]
     desired = {
         "path": requirement.certificate_path.value,
         "names": names,
         "validForMoreThanDays": RENEW_BEFORE.days,
+        "trustedBy": labels,
     }
     check = f"certificate.{requirement.name.value}"
     if evidence is None:
@@ -1058,18 +1233,62 @@ def _audit_certificate(
         return _comparison(check, desired, unreadable, matches=False)
     held_names = sorted(certificate_names(held))
     remaining = held.not_valid_after_utc - observed_at
+    status, message = _chain_verdict(held, trust)
     observed = {
         "present": True,
         "names": held_names,
         "notAfter": held.not_valid_after_utc.isoformat(),
         "issuer": held.issuer.rfc4514_string(),
+        "trusted": {
+            AuditStatus.COMPLIANT: True,
+            AuditStatus.DRIFT: False,
+            AuditStatus.UNKNOWN: None,
+        }[status],
     }
-    return _comparison(
-        check,
-        desired,
-        observed,
-        matches=held_names == names and remaining > RENEW_BEFORE,
+    if held_names != names or remaining <= RENEW_BEFORE:
+        return _comparison(check, desired, observed, matches=False)
+    return AuditCheck(
+        check=check,
+        status=status,
+        desired=desired,
+        observed=observed,
+        message=message,
     )
+
+
+def _chain_verdict(
+    held: x509.Certificate, trust: _TrustEvidence
+) -> tuple[AuditStatus, str]:
+    """Judge whether the CA files that must trust ``held`` do (#798).
+
+    Drift when one with evidence does not; unknown when none carries any.
+    """
+    issuer = held.issuer.rfc4514_string()
+    known = [(source, file) for source, file in trust if file is not None]
+    distrust = [
+        _distrust(source, file, issuer)
+        for source, file in known
+        if file.bundle is None or not file.bundle.trusts(held)
+    ]
+    if distrust:
+        return AuditStatus.DRIFT, "; ".join(distrust)
+    if not known:
+        labels = ", ".join(source.label() for source, _ in trust) or "none is known"
+        message = (
+            "no observation carries the CA file that should trust this "
+            f"certificate: {labels}"
+        )
+        return AuditStatus.UNKNOWN, message
+    return AuditStatus.COMPLIANT, "desired state matches"
+
+
+def _distrust(source: _TrustSource, file: _CaFile, issuer: str) -> str:
+    """Say why the CA file ``file`` does not trust a certificate ``issuer`` signed."""
+    if file.bundle is None:
+        return f"the CA file {source.label()} is missing"
+    if not file.bundle.certificates:
+        return f"the CA file {source.label()} holds no certificate"
+    return f"issued by {issuer}, which the CA file {source.label()} does not trust"
 
 
 def _inbound_label(rule: _Inbound) -> str:

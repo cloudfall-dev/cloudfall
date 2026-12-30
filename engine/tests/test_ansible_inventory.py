@@ -281,8 +281,16 @@ def test_inventory_renders_ansible_host_variables() -> None:
         "cloudfall_server_id": "h1",
         "cloudfall_logging_gateway_address": "127.0.0.1",
         "cloudfall_certificates": [
-            {"name": "logging-gateway", "path": "/etc/cloudfall/logging/server.crt"},
-            {"name": "logging-collector", "path": "/etc/cloudfall/logging/client.crt"},
+            {
+                "name": "logging-gateway",
+                "path": "/etc/cloudfall/logging/server.crt",
+                "caPath": "/etc/cloudfall/logging/client-ca.crt",
+            },
+            {
+                "name": "logging-collector",
+                "path": "/etc/cloudfall/logging/client.crt",
+                "caPath": "/etc/cloudfall/logging/ca.crt",
+            },
         ],
         "cloudfall_volumes": [
             {

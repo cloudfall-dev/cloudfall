@@ -86,8 +86,12 @@ requirement type is a new provider, not new code in every role. v1 ships these b
 - Converge runs the providers first, then the workload's role. The role keeps checking its
   preconditions, so a provider bug still stops it before it mutates
 - `audit` checks every requirement as declared: the LV exists with its type and size, the
-  mount is active, the rule is in the ruleset, the certificate chains to the project CA and is
-  not near expiry
+  mount is active, the rule is in the ruleset, the certificate is not near expiry and is
+  signed by a CA in the CA file that should trust it: for ClickHouse, RabbitMQ and
+  Elasticsearch, the CA file beside it on the same node; for the logging gateway, the CA file
+  of every collector whose observation carries it; for a logging collector, the backend's
+  client CA file. A certificate that CA file does not sign is drift naming its issuer; with no
+  observation of that CA file the certificate is `unknown`, never drift
 - Off a terminal (an agent, CI), a requirement in `needs input` stops the command with exit 4
   and `error.context.code` `INPUT_REQUIRED` (the CLI framework's code for an answer no one can
   give; `PERSON_REQUIRED` shares exit 4, so branch on the code), naming each missing input and the command a person
