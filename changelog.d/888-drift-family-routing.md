@@ -1,0 +1,3 @@
+### Fixed
+
+- The operator's drift pass proposes `converge-baseline` only for the checks `baseline.yml` repairs: `firewall.*`, `alerting.channel`, and `packages.required[...]` for a package the bootstrap role installs and the Baseline pins no version of. Drift of `logging.packages[...]` and `logging.dashboards` is reported under `manual` for `cloudfall logging deploy`, and drift of `baseline.id`, `os.*`, `storage.*`, any other required package, `packages.forbidden[...]`, `services.required[...]`, `certificate.*`, `volume.*`, `environment.file[...]` and `configuration.files[...]` under `manual` for a person, instead of a `converge-baseline` that leaves it drifted and is proposed again (#888)
